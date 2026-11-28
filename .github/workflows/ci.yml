@@ -213,8 +213,11 @@ jobs:
       # its own target dir so exactly one `domq` rlib is on the path.
       - name: Test the book's Rust examples
         run: |
+          rm -rf target/book
           CARGO_TARGET_DIR=target/book cargo build --lib
-          mdbook test book -L target/book/debug/deps
+          LIB_DIR=$(dirname "$(find target/book/debug -name 'libdomq-*.rlib' | head -n 1)")
+          test -n "$LIB_DIR"
+          mdbook test book -L "$LIB_DIR"
       - name: Build the book
         run: mdbook build book
       # The JavaScript and Python reference pages must list every public name:
