@@ -13,20 +13,22 @@ use crate::serialize::walk;
 use crate::tags::{self, Display};
 use crate::tree::{Dom, NodeRef};
 
-pub(super) fn outline(dom: &Dom) -> PageOutline {
+pub(super) fn outline_with_ids(dom: &Dom) -> (PageOutline, Vec<NodeId>) {
     let mut nodes = Vec::new();
+    let mut ids = Vec::new();
     let mut container_stack: Vec<NodeId> = Vec::new();
     for root in dom.roots() {
-        extract_outline_tree(root, dom, &mut nodes, &mut container_stack);
+        extract_outline_tree(root, dom, &mut nodes, &mut ids, &mut container_stack);
     }
-    PageOutline { nodes }
+    (PageOutline { nodes }, ids)
 }
 
-pub(super) fn node_outline(node: NodeRef<'_>) -> PageOutline {
+pub(super) fn node_outline_with_ids(node: NodeRef<'_>) -> (PageOutline, Vec<NodeId>) {
     let mut nodes = Vec::new();
+    let mut ids = Vec::new();
     let mut container_stack: Vec<NodeId> = Vec::new();
-    extract_outline_tree(node, node.dom(), &mut nodes, &mut container_stack);
-    PageOutline { nodes }
+    extract_outline_tree(node, node.dom(), &mut nodes, &mut ids, &mut container_stack);
+    (PageOutline { nodes }, ids)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +156,7 @@ fn extract_outline_tree(
     root: NodeRef<'_>,
     dom: &Dom,
     nodes: &mut Vec<OutlineNode>,
+    ids: &mut Vec<NodeId>,
     container_stack: &mut Vec<NodeId>,
 ) {
     walk(root, |node, enter| {
@@ -190,6 +193,7 @@ fn extract_outline_tree(
                 let tag = node.tag_name().unwrap_or("").to_string();
                 let source_range = node.source_range().map(|r| (r.start, r.end));
 
+                ids.push(node.id());
                 nodes.push(OutlineNode {
                     ref_id,
                     role: role_str,
@@ -357,64 +361,65 @@ fn synthesize_selector(node: NodeRef<'_>, dom: &Dom) -> String {
     let tag = node.tag_name().unwrap_or("");
 
     // 1. Unique ID
-    if let Some(id) = node.attr("id") {
-        let id = id.trim();
-        if !id.is_empty() && is_unique_id(dom, id) {
-            if is_clean_css_ident(id) {
-                return format!("#{id}");
-            } else {
-                let mut out = String::from("[id=\"");
-                escape_css_attr_val(&mut out, id);
-                out.push_str("\"]");
-                return out;
-            }
-        }
+    if let Some(id) = node.attr("id")
+        && super::usable_attr_val(id)
+        && is_unique_id(dom, id)
+    {
+        return super::format_id_selector(id);
     }
 
     // 2. Unique data-testid / data-test-id
     for test_attr in &["data-testid", "data-test-id"] {
-        if let Some(tid) = node.attr(test_attr) {
-            let tid = tid.trim();
-            if !tid.is_empty() && is_unique_attr(dom, test_attr, tid) {
-                let mut out = format!("[{test_attr}=\"");
-                escape_css_attr_val(&mut out, tid);
-                out.push_str("\"]");
-                return out;
-            }
-        }
-    }
-
-    // 3. Unique name attribute (e.g. input[name="q"])
-    if let Some(name) = node.attr("name") {
-        let name = name.trim();
-        if !name.is_empty() && is_unique_tag_attr(dom, tag, "name", name) {
-            let mut out = format!("{tag}[name=\"");
-            escape_css_attr_val(&mut out, name);
+        if let Some(tid) = node.attr(test_attr)
+            && super::usable_attr_val(tid)
+            && is_unique_attr(dom, test_attr, tid)
+        {
+            let mut out = format!("[{test_attr}=\"");
+            super::escape_css_attr_val(&mut out, tid);
             out.push_str("\"]");
             return out;
         }
     }
 
+    // 3. Unique name attribute (e.g. input[name="q"])
+    if let Some(name) = node.attr("name")
+        && super::usable_attr_val(name)
+        && is_unique_tag_attr(dom, tag, "name", name)
+    {
+        let mut out = String::new();
+        super::write_css_ident(&mut out, tag);
+        out.push_str("[name=\"");
+        super::escape_css_attr_val(&mut out, name);
+        out.push_str("\"]");
+        return out;
+    }
+
     // 4. Unique type attribute for search / submit / reset
     if matches!(tag, "input" | "button")
         && let Some(ty) = node.attr("type")
+        && let Some(canon) = super::canonical_button_or_search_type(ty)
+        && is_unique_tag_type(dom, tag, canon)
     {
-        let ty = ty.trim();
-        if matches!(ty, "search" | "submit" | "reset") && is_unique_tag_attr(dom, tag, "type", ty) {
-            return format!("{tag}[type=\"{ty}\"]");
-        }
+        let mut out = String::new();
+        super::write_css_ident(&mut out, tag);
+        out.push_str("[type=\"");
+        out.push_str(canon);
+        out.push_str("\"]");
+        return out;
     }
 
     // 5. Unique class name or tag.class
-    if let Some(cls) = node.attr("class") {
-        for c in cls.split(is_space).filter(|s| !s.is_empty()) {
-            if is_clean_css_ident(c) {
-                if is_unique_class(dom, c) {
-                    return format!(".{c}");
-                }
-                if is_unique_tag_class(dom, tag, c) {
-                    return format!("{tag}.{c}");
-                }
+    for c in node.classes() {
+        if super::is_clean_css_ident(c) {
+            if is_unique_class(dom, c) {
+                return format!(".{c}");
+            }
+            if is_unique_tag_class(dom, tag, c) {
+                let mut out = String::new();
+                super::write_css_ident(&mut out, tag);
+                out.push('.');
+                out.push_str(c);
+                return out;
             }
         }
     }
@@ -426,52 +431,134 @@ fn synthesize_selector(node: NodeRef<'_>, dom: &Dom) -> String {
 fn build_path_selector(node: NodeRef<'_>, dom: &Dom) -> String {
     let mut segments = Vec::new();
     let mut cur = Some(node);
+    let mut unique = false;
+    let mut unique_len = 0usize;
 
     while let Some(el) = cur {
         let tag = el.tag_name().unwrap_or("");
-        if tag.is_empty() || tag == "html" || tag == "body" {
-            // Stop at root containers
-            if segments.is_empty() {
-                segments.push(tag.to_string());
-            }
+        if tag.is_empty() {
+            break;
+        }
+        if (tag == "html" || tag == "body") && unique && !segments.is_empty() {
             break;
         }
 
-        // If this ancestor has a clean unique ID, stop path here
-        if let Some(id) = el.attr("id") {
-            let id = id.trim();
-            if is_clean_css_ident(id) && is_unique_id(dom, id) {
-                segments.push(format!("#{id}"));
-                break;
-            }
+        // If an ancestor has a unique ID, stop path here
+        if !segments.is_empty()
+            && let Some(id) = el.attr("id")
+            && super::usable_attr_val(id)
+            && is_unique_id(dom, id)
+        {
+            segments.push(super::format_id_selector(id));
+            break;
         }
 
-        // Count index among same-tag siblings under parent
+        // Count index among same-tag siblings under parent (or roots)
         let mut index = 1;
         let mut same_tag_count = 0;
-        if let Some(parent) = el.parent() {
-            for sibling in parent.child_elements() {
-                if sibling.tag_name() == el.tag_name() {
-                    same_tag_count += 1;
-                    if sibling.id() == el.id() {
-                        index = same_tag_count;
+        match el.parent() {
+            Some(parent) => {
+                for sibling in parent.child_elements() {
+                    if sibling.tag_name() == Some(tag) {
+                        same_tag_count += 1;
+                        if sibling.id() == el.id() {
+                            index = same_tag_count;
+                        }
+                    }
+                }
+            }
+            None => {
+                for sibling in dom.roots() {
+                    if sibling.tag_name() == Some(tag) {
+                        same_tag_count += 1;
+                        if sibling.id() == el.id() {
+                            index = same_tag_count;
+                        }
                     }
                 }
             }
         }
 
-        let segment = if same_tag_count > 1 {
-            format!("{tag}:nth-of-type({index})")
-        } else {
-            tag.to_string()
-        };
+        if !unique
+            && (is_unique_tag(dom, tag) || (same_tag_count > 1 && is_unique_parent_group(dom, tag)))
+        {
+            unique = true;
+            unique_len = segments.len() + 1;
+        }
 
+        let parent = el.parent();
+        let mut segment = String::new();
+        super::write_css_ident(&mut segment, tag);
+        if parent.is_none() && !unique {
+            segment.push_str(":root");
+        }
+        if same_tag_count > 1 {
+            segment.push_str(&format!(":nth-of-type({index})"));
+        }
         segments.push(segment);
-        cur = el.parent();
+
+        let Some(p) = parent else {
+            break;
+        };
+        if unique
+            && segments.len() >= super::MAX_CONTEXT_STEPS
+            && p.parent().is_some()
+            && !matches!(p.tag_name(), Some("body" | "html"))
+        {
+            segments.truncate(unique_len);
+            break;
+        }
+        cur = Some(p);
     }
 
     segments.reverse();
     segments.join(" > ")
+}
+
+fn is_unique_tag(dom: &Dom, tag: &str) -> bool {
+    let mut count = 0;
+    for n in dom.nodes() {
+        if n.tag_name() == Some(tag) {
+            count += 1;
+            if count > 1 {
+                return false;
+            }
+        }
+    }
+    count == 1
+}
+
+fn is_unique_parent_group(dom: &Dom, tag: &str) -> bool {
+    let mut groups = 0;
+    if dom.roots().any(|r| r.tag_name() == Some(tag)) {
+        groups += 1;
+    }
+    for n in dom.nodes() {
+        if n.child_elements().any(|c| c.tag_name() == Some(tag)) {
+            groups += 1;
+            if groups > 1 {
+                return false;
+            }
+        }
+    }
+    groups == 1
+}
+
+fn is_unique_tag_type(dom: &Dom, tag: &str, canon: &str) -> bool {
+    let mut count = 0;
+    for n in dom.nodes() {
+        if n.tag_name() == Some(tag)
+            && n.attr("type")
+                .and_then(super::canonical_button_or_search_type)
+                == Some(canon)
+        {
+            count += 1;
+            if count > 1 {
+                return false;
+            }
+        }
+    }
+    count == 1
 }
 
 fn is_unique_id(dom: &Dom, id: &str) -> bool {
@@ -537,34 +624,4 @@ fn is_unique_tag_class(dom: &Dom, tag: &str, class: &str) -> bool {
         }
     }
     count == 1
-}
-
-fn is_clean_css_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if first.is_ascii_digit() {
-        return false;
-    }
-    if first == '-' {
-        if let Some(second) = chars.next() {
-            if second.is_ascii_digit() || second == '-' {
-                return false;
-            }
-        } else {
-            return false;
-        }
-    }
-    s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-fn escape_css_attr_val(out: &mut String, val: &str) {
-    for c in val.chars() {
-        if c == '"' || c == '\\' {
-            out.push('\\');
-        }
-        out.push(c);
-    }
 }

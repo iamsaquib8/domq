@@ -1,0 +1,1 @@
+Outline: guarantee every `OutlineNode::selector` uniquely resolves back to its element (fixing top-level siblings, nested landmarks, `<template>` collisions, trimmed/case-insensitive attributes, and CSS escaping) and keep selector length linear on deep wrapper trees ([#89](https://github.com/iamsaquib8/domq/issues/89)).

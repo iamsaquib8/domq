@@ -301,10 +301,14 @@ enum Key<'a> {
     Id(&'a str),
     /// An attribute that names an element for tests: its name and value.
     Attr(&'a str, &'a str),
-    /// A tag with an attribute: tag, attribute name, value.
-    TagAttr(&'a str, &'a str, &'a str),
+    /// A tag with an exact `name` attribute value.
+    TagName(&'a str, &'a str),
+    /// A tag (`input` / `button`) with a canonicalized `type` (`search` / `submit` / `reset`).
+    TagType(&'a str, &'static str),
     Class(&'a str),
     TagClass(&'a str, &'a str),
+    /// Any element of this tag name across the entire document.
+    Tag(&'a str),
 }
 
 /// What the outline asks of the whole document, answered from one pass over it
@@ -314,10 +318,13 @@ struct Cx<'a> {
     dom: &'a Dom,
     /// How many elements match each key, and the first one in document order.
     counts: BTreeMap<Key<'a>, (usize, NodeId)>,
+    /// How many distinct parent element lists (plus root) contain at least one
+    /// element of each tag name.
+    parent_groups: BTreeMap<&'a str, usize>,
     /// The `<label>`s with a `for` attribute, by its value, in document order.
     labels_for: BTreeMap<&'a str, Vec<NodeId>>,
     /// Per node (by arena index): its position among the siblings of its tag,
-    /// from 1, and how many there are. `(1, 0)` for a top-level node.
+    /// from 1, and how many there are. `(1, 0)` for a non-element node.
     siblings: Vec<(u32, u32)>,
     /// Names already worked out: the head of an element's text, by node, and
     /// the name a `for` value gives, so that many controls pointing at one
@@ -335,6 +342,7 @@ impl<'a> Cx<'a> {
         let mut cx = Cx {
             dom,
             counts: BTreeMap::new(),
+            parent_groups: BTreeMap::new(),
             labels_for: BTreeMap::new(),
             siblings: vec![(1, 0); dom.nodes.len()],
             texts: BTreeMap::new(),
@@ -344,25 +352,27 @@ impl<'a> Cx<'a> {
         };
         let mut classes: Vec<&str> = Vec::new();
         let mut tags: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut sib_buf: Vec<(usize, &str)> = Vec::new();
+        index_siblings(
+            dom.roots(),
+            &mut cx.siblings,
+            &mut cx.parent_groups,
+            &mut tags,
+            &mut sib_buf,
+        );
         for node in dom.nodes() {
-            for child in node.child_elements() {
-                let seen = tags.entry(child.tag_name().unwrap_or("")).or_insert(0);
-                *seen += 1;
-                if let Some(slot) = cx.siblings.get_mut(child.id().index()) {
-                    slot.0 = *seen;
-                }
-            }
-            for child in node.child_elements() {
-                let total = tags.get(child.tag_name().unwrap_or("")).copied();
-                if let Some(slot) = cx.siblings.get_mut(child.id().index()) {
-                    slot.1 = total.unwrap_or(0);
-                }
-            }
-            tags.clear();
+            index_siblings(
+                node.child_elements(),
+                &mut cx.siblings,
+                &mut cx.parent_groups,
+                &mut tags,
+                &mut sib_buf,
+            );
 
             let Some(tag) = node.tag_name() else {
                 continue;
             };
+            cx.count(Key::Tag(tag), node);
             if let Some(id) = node.attr("id") {
                 cx.count(Key::Id(id), node);
             }
@@ -371,10 +381,14 @@ impl<'a> Cx<'a> {
                     cx.count(Key::Attr(name, v), node);
                 }
             }
-            for name in ["name", "type"] {
-                if let Some(v) = node.attr(name) {
-                    cx.count(Key::TagAttr(tag, name, v), node);
-                }
+            if let Some(v) = node.attr("name") {
+                cx.count(Key::TagName(tag, v), node);
+            }
+            if matches!(tag, "input" | "button")
+                && let Some(v) = node.attr("type")
+                && let Some(canon) = canonical_button_or_search_type(v)
+            {
+                cx.count(Key::TagType(tag, canon), node);
             }
             // An element counts once for a class it names twice.
             classes.clear();
@@ -401,6 +415,11 @@ impl<'a> Cx<'a> {
     /// Whether exactly one element has `key`.
     fn unique(&self, key: Key<'_>) -> bool {
         self.counts.get(&key).is_some_and(|&(n, _)| n == 1)
+    }
+
+    /// Whether all elements of `tag` share one parent element list (or root).
+    fn unique_parent_group(&self, tag: &str) -> bool {
+        self.parent_groups.get(tag) == Some(&1)
     }
 
     /// The text of `node` as far as a name can use it: collapsed, and cut at
@@ -783,68 +802,130 @@ fn truncate_name(mut s: String) -> String {
     s
 }
 
+fn index_siblings<'a>(
+    children: impl Iterator<Item = NodeRef<'a>>,
+    siblings: &mut [(u32, u32)],
+    parent_groups: &mut BTreeMap<&'a str, usize>,
+    tags: &mut BTreeMap<&'a str, u32>,
+    buf: &mut Vec<(usize, &'a str)>,
+) {
+    tags.clear();
+    buf.clear();
+    for child in children {
+        let Some(tag) = child.tag_name() else {
+            continue;
+        };
+        let seen = tags.entry(tag).or_insert(0);
+        *seen += 1;
+        let idx = child.id().index();
+        if let Some(slot) = siblings.get_mut(idx) {
+            slot.0 = *seen;
+        }
+        buf.push((idx, tag));
+    }
+    for (&tag, &total) in tags.iter() {
+        if total > 0 {
+            *parent_groups.entry(tag).or_insert(0) += 1;
+        }
+    }
+    for &(idx, tag) in buf.iter() {
+        let total = tags.get(tag).copied().unwrap_or(0);
+        if let Some(slot) = siblings.get_mut(idx) {
+            slot.1 = total;
+        }
+    }
+}
+
+fn canonical_button_or_search_type(val: &str) -> Option<&'static str> {
+    if val.eq_ignore_ascii_case("search") {
+        Some("search")
+    } else if val.eq_ignore_ascii_case("submit") {
+        Some("submit")
+    } else if val.eq_ignore_ascii_case("reset") {
+        Some("reset")
+    } else {
+        None
+    }
+}
+
+fn usable_attr_val(val: &str) -> bool {
+    !val.trim_matches(is_space).is_empty() && !val.contains('\0')
+}
+
+fn format_id_selector(id: &str) -> String {
+    if is_clean_css_ident(id) {
+        format!("#{id}")
+    } else {
+        let mut out = String::from("[id=\"");
+        escape_css_attr_val(&mut out, id);
+        out.push_str("\"]");
+        out
+    }
+}
+
 fn synthesize_selector(node: NodeRef<'_>, cx: &Cx<'_>) -> String {
     let tag = node.tag_name().unwrap_or("");
 
     // 1. Unique ID
-    if let Some(id) = node.attr("id") {
-        let id = id.trim();
-        if !id.is_empty() && cx.unique(Key::Id(id)) {
-            if is_clean_css_ident(id) {
-                return format!("#{id}");
-            } else {
-                let mut out = String::from("[id=\"");
-                escape_css_attr_val(&mut out, id);
-                out.push_str("\"]");
-                return out;
-            }
-        }
+    if let Some(id) = node.attr("id")
+        && usable_attr_val(id)
+        && cx.unique(Key::Id(id))
+    {
+        return format_id_selector(id);
     }
 
     // 2. Unique data-testid / data-test-id
     for test_attr in &["data-testid", "data-test-id"] {
-        if let Some(tid) = node.attr(test_attr) {
-            let tid = tid.trim();
-            if !tid.is_empty() && cx.unique(Key::Attr(test_attr, tid)) {
-                let mut out = format!("[{test_attr}=\"");
-                escape_css_attr_val(&mut out, tid);
-                out.push_str("\"]");
-                return out;
-            }
-        }
-    }
-
-    // 3. Unique name attribute (e.g. input[name="q"])
-    if let Some(name) = node.attr("name") {
-        let name = name.trim();
-        if !name.is_empty() && cx.unique(Key::TagAttr(tag, "name", name)) {
-            let mut out = format!("{tag}[name=\"");
-            escape_css_attr_val(&mut out, name);
+        if let Some(tid) = node.attr(test_attr)
+            && usable_attr_val(tid)
+            && cx.unique(Key::Attr(test_attr, tid))
+        {
+            let mut out = format!("[{test_attr}=\"");
+            escape_css_attr_val(&mut out, tid);
             out.push_str("\"]");
             return out;
         }
     }
 
-    // 4. Unique type attribute for search / submit / reset
+    // 3. Unique name attribute (e.g. input[name="q"])
+    if let Some(name) = node.attr("name")
+        && usable_attr_val(name)
+        && cx.unique(Key::TagName(tag, name))
+    {
+        let mut out = String::new();
+        write_css_ident(&mut out, tag);
+        out.push_str("[name=\"");
+        escape_css_attr_val(&mut out, name);
+        out.push_str("\"]");
+        return out;
+    }
+
+    // 4. Unique type attribute for search / submit / reset (matched ASCII case-insensitively)
     if matches!(tag, "input" | "button")
         && let Some(ty) = node.attr("type")
+        && let Some(canon) = canonical_button_or_search_type(ty)
+        && cx.unique(Key::TagType(tag, canon))
     {
-        let ty = ty.trim();
-        if matches!(ty, "search" | "submit" | "reset") && cx.unique(Key::TagAttr(tag, "type", ty)) {
-            return format!("{tag}[type=\"{ty}\"]");
-        }
+        let mut out = String::new();
+        write_css_ident(&mut out, tag);
+        out.push_str("[type=\"");
+        out.push_str(canon);
+        out.push_str("\"]");
+        return out;
     }
 
     // 5. Unique class name or tag.class
-    if let Some(cls) = node.attr("class") {
-        for c in cls.split(is_space).filter(|s| !s.is_empty()) {
-            if is_clean_css_ident(c) {
-                if cx.unique(Key::Class(c)) {
-                    return format!(".{c}");
-                }
-                if cx.unique(Key::TagClass(tag, c)) {
-                    return format!("{tag}.{c}");
-                }
+    for c in node.classes() {
+        if is_clean_css_ident(c) {
+            if cx.unique(Key::Class(c)) {
+                return format!(".{c}");
+            }
+            if cx.unique(Key::TagClass(tag, c)) {
+                let mut out = String::new();
+                write_css_ident(&mut out, tag);
+                out.push('.');
+                out.push_str(c);
+                return out;
             }
         }
     }
@@ -853,45 +934,83 @@ fn synthesize_selector(node: NodeRef<'_>, cx: &Cx<'_>) -> String {
     build_path_selector(node, cx)
 }
 
+/// How many steps a path selector keeps as readable context once the suffix is
+/// already unique, before truncating deep wrapper chains back to that suffix.
+const MAX_CONTEXT_STEPS: usize = 8;
+
 /// One step of a path selector, from the element up.
 enum Step<'a> {
     Id(&'a str),
-    Tag(&'a str),
-    Nth(&'a str, u32),
+    Tag {
+        tag: &'a str,
+        nth: Option<u32>,
+        root: bool,
+    },
 }
 
 fn build_path_selector(node: NodeRef<'_>, cx: &Cx<'_>) -> String {
     let mut steps = Vec::new();
     let mut cur = Some(node);
+    let mut unique = false;
+    let mut unique_len = 0usize;
 
     while let Some(el) = cur {
         let tag = el.tag_name().unwrap_or("");
-        if tag.is_empty() || tag == "html" || tag == "body" {
-            // Stop at root containers
-            if steps.is_empty() {
-                steps.push(Step::Tag(tag));
-            }
+        if tag.is_empty() {
+            break;
+        }
+        if (tag == "html" || tag == "body") && unique && !steps.is_empty() {
+            // Keep readable short paths below `body`/`html` once already unique.
             break;
         }
 
-        // If this ancestor has a clean unique ID, stop path here
-        if let Some(id) = el.attr("id") {
-            let id = id.trim();
-            if is_clean_css_ident(id) && cx.unique(Key::Id(id)) {
-                steps.push(Step::Id(id));
-                break;
-            }
+        // If an ancestor has a unique ID, anchor the path there.
+        if !steps.is_empty()
+            && let Some(id) = el.attr("id")
+            && usable_attr_val(id)
+            && cx.unique(Key::Id(id))
+        {
+            steps.push(Step::Id(id));
+            break;
         }
 
-        // Position among same-tag siblings under the parent
+        // Position among same-tag siblings under the parent (or roots).
         let (index, same_tag_count) = cx.siblings.get(el.id().index()).copied().unwrap_or((1, 0));
+        let nth = (same_tag_count > 1).then_some(index);
 
-        steps.push(if same_tag_count > 1 {
-            Step::Nth(tag, index)
-        } else {
-            Step::Tag(tag)
+        if !unique
+            && (cx.unique(Key::Tag(tag)) || (same_tag_count > 1 && cx.unique_parent_group(tag)))
+        {
+            unique = true;
+            unique_len = steps.len() + 1;
+        }
+
+        let parent = el.parent();
+        let Some(p) = parent else {
+            steps.push(Step::Tag {
+                tag,
+                nth,
+                root: !unique,
+            });
+            break;
+        };
+
+        steps.push(Step::Tag {
+            tag,
+            nth,
+            root: false,
         });
-        cur = el.parent();
+
+        if unique
+            && steps.len() >= MAX_CONTEXT_STEPS
+            && p.parent().is_some()
+            && !matches!(p.tag_name(), Some("body" | "html"))
+        {
+            steps.truncate(unique_len);
+            break;
+        }
+
+        cur = Some(p);
     }
 
     // The path can be as long as the tree is deep: write it in one string.
@@ -902,15 +1021,25 @@ fn build_path_selector(node: NodeRef<'_>, cx: &Cx<'_>) -> String {
         }
         match *step {
             Step::Id(id) => {
-                out.push('#');
-                out.push_str(id);
+                if is_clean_css_ident(id) {
+                    out.push('#');
+                    out.push_str(id);
+                } else {
+                    out.push_str("[id=\"");
+                    escape_css_attr_val(&mut out, id);
+                    out.push_str("\"]");
+                }
             }
-            Step::Tag(tag) => out.push_str(tag),
-            Step::Nth(tag, index) => {
-                out.push_str(tag);
-                out.push_str(":nth-of-type(");
-                push_usize(&mut out, index as usize);
-                out.push(')');
+            Step::Tag { tag, nth, root } => {
+                write_css_ident(&mut out, tag);
+                if root {
+                    out.push_str(":root");
+                }
+                if let Some(index) = nth {
+                    out.push_str(":nth-of-type(");
+                    push_usize(&mut out, index as usize);
+                    out.push(')');
+                }
             }
         }
     }
@@ -938,13 +1067,57 @@ fn is_clean_css_ident(s: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+fn write_css_ident(out: &mut String, s: &str) {
+    if is_clean_css_ident(s) {
+        out.push_str(s);
+        return;
+    }
+    for (i, ch) in s.char_indices() {
+        let code = ch as u32;
+        if code <= 0x1f
+            || ch == '\x7f'
+            || (i == 0 && ch.is_ascii_digit())
+            || (i == 1 && ch.is_ascii_digit() && s.starts_with('-'))
+            || (i == 0 && ch == '-' && s.len() == 1)
+        {
+            push_hex_escape(out, code);
+        } else if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || !ch.is_ascii() {
+            out.push(ch);
+        } else {
+            out.push('\\');
+            out.push(ch);
+        }
+    }
+}
+
 fn escape_css_attr_val(out: &mut String, val: &str) {
     for c in val.chars() {
+        let code = c as u32;
         if c == '"' || c == '\\' {
             out.push('\\');
+            out.push(c);
+        } else if code <= 0x1f || c == '\x7f' {
+            push_hex_escape(out, code);
+        } else {
+            out.push(c);
         }
-        out.push(c);
     }
+}
+
+fn push_hex_escape(out: &mut String, code: u32) {
+    const HEX: [u8; 16] = *b"0123456789abcdef";
+    out.push('\\');
+    let mut started = false;
+    for shift in [28u32, 24, 20, 16, 12, 8, 4, 0] {
+        let nib = ((code >> shift) & 0xf) as usize;
+        if nib != 0 || started || shift == 0 {
+            started = true;
+            if let Some(&ch) = HEX.get(nib) {
+                out.push(ch as char);
+            }
+        }
+    }
+    out.push(' ');
 }
 
 fn push_usize(out: &mut String, mut n: usize) {
