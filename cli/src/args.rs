@@ -198,8 +198,10 @@ RULES:
     aria-labelledby names an element only when one of its ids exists.
 
 OPTIONS:
-        --format <FORMAT>       text (default) or json: one JSON array of
-                                {file, line, column, level, rule, message}
+        --format <FORMAT>       text (default); json: one JSON array of
+                                {file, line, column, level, rule, message}; or
+                                sarif: a SARIF 2.1.0 log, for GitHub code
+                                scanning (github/codeql-action/upload-sarif)
     -q, --quiet                 Do not print notes
         --allow <RULE>          Do not report RULE (repeatable; or a comma-
                                 separated list of rules)
@@ -301,6 +303,8 @@ pub enum LintFormat {
     #[default]
     Text,
     Json,
+    /// SARIF 2.1.0, for GitHub code scanning and other tools.
+    Sarif,
 }
 
 /// `domq lint` options.
@@ -463,15 +467,16 @@ fn parse_lint(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
                 for rule in value(inline)?.split(',').map(str::trim) {
                     let rule = crate::lint::rule(rule)
                         .ok_or_else(|| ArgError::lint(format!("unknown lint rule '{rule}'")))?;
-                    opts.levels.push((rule, level));
+                    opts.levels.push((rule.name, level));
                 }
             }
             "--format" => match value(inline)?.as_str() {
                 "text" => opts.format = LintFormat::Text,
                 "json" => opts.format = LintFormat::Json,
+                "sarif" => opts.format = LintFormat::Sarif,
                 other => {
                     return Err(ArgError::lint(format!(
-                        "--format must be 'text' or 'json', not '{other}'"
+                        "--format must be 'text', 'json' or 'sarif', not '{other}'"
                     )));
                 }
             },

@@ -38,34 +38,121 @@ impl Level {
     }
 }
 
+/// A lint rule: its name, the level it reports at, and what it finds.
+pub struct Rule {
+    pub name: &'static str,
+    pub level: Level,
+    pub summary: &'static str,
+}
+
 /// Every rule [`check`] can report, in the order `domq lint --help` lists
 /// them.
-pub const RULES: &[&str] = &[
-    "img-alt",
-    "empty-link",
-    "empty-button",
-    "duplicate-id",
-    "missing-id-ref",
-    "heading-order",
-    "missing-anchor",
-    "unclosed-element",
-    "mismatched-end-tag",
-    "stray-end-tag",
-    "unterminated-tag",
-    "unterminated-comment",
-    "unterminated-cdata",
-    "unexpected-eof",
-    "bogus-comment",
-    "unexpected-equals-sign",
-    "parse-error",
-    "implicitly-closed",
-    "unknown-entity",
-    "missing-semicolon",
+pub const RULES: &[Rule] = &[
+    Rule {
+        name: "img-alt",
+        level: Level::Error,
+        summary: "An <img> without alt, or an <input type=image> without alt text or an accessible name",
+    },
+    Rule {
+        name: "empty-link",
+        level: Level::Error,
+        summary: "An <a href> or <area href> without text or an accessible name",
+    },
+    Rule {
+        name: "empty-button",
+        level: Level::Error,
+        summary: "A <button> or <input type=button> without text or an accessible name",
+    },
+    Rule {
+        name: "duplicate-id",
+        level: Level::Error,
+        summary: "An id that is already used",
+    },
+    Rule {
+        name: "missing-id-ref",
+        level: Level::Error,
+        summary: "An aria-labelledby, aria-describedby or <label for> naming an id that no element has",
+    },
+    Rule {
+        name: "heading-order",
+        level: Level::Warning,
+        summary: "A skipped heading level",
+    },
+    Rule {
+        name: "missing-anchor",
+        level: Level::Warning,
+        summary: "An in-page link (href=\"#x\") to no id or <a name>",
+    },
+    Rule {
+        name: "unclosed-element",
+        level: Level::Warning,
+        summary: "An element whose required end tag is missing",
+    },
+    Rule {
+        name: "mismatched-end-tag",
+        level: Level::Warning,
+        summary: "An end tag that also closed elements whose end tag is required",
+    },
+    Rule {
+        name: "stray-end-tag",
+        level: Level::Warning,
+        summary: "An end tag with no matching open element",
+    },
+    Rule {
+        name: "unterminated-tag",
+        level: Level::Warning,
+        summary: "A tag that is never closed with >",
+    },
+    Rule {
+        name: "unterminated-comment",
+        level: Level::Warning,
+        summary: "A comment that is never closed with -->",
+    },
+    Rule {
+        name: "unterminated-cdata",
+        level: Level::Warning,
+        summary: "A CDATA section that is never closed with ]]>",
+    },
+    Rule {
+        name: "unexpected-eof",
+        level: Level::Warning,
+        summary: "Input that ends in the middle of a tag or attribute",
+    },
+    Rule {
+        name: "bogus-comment",
+        level: Level::Warning,
+        summary: "A <! ...> or <? ...> construct read as a comment",
+    },
+    Rule {
+        name: "unexpected-equals-sign",
+        level: Level::Warning,
+        summary: "An = where an attribute name starts",
+    },
+    Rule {
+        name: "parse-error",
+        level: Level::Warning,
+        summary: "Other markup the parser had to recover from",
+    },
+    Rule {
+        name: "implicitly-closed",
+        level: Level::Note,
+        summary: "An omitted optional end tag (valid HTML)",
+    },
+    Rule {
+        name: "unknown-entity",
+        level: Level::Note,
+        summary: "An &name; or &#... that is not a character reference, left as written",
+    },
+    Rule {
+        name: "missing-semicolon",
+        level: Level::Note,
+        summary: "A character reference without its ';', decoded anyway",
+    },
 ];
 
-/// The rule called `name`, as a `'static` name.
-pub fn rule(name: &str) -> Option<&'static str> {
-    RULES.iter().copied().find(|&r| r == name)
+/// The rule called `name`.
+pub fn rule(name: &str) -> Option<&'static Rule> {
+    RULES.iter().find(|r| r.name == name)
 }
 
 /// A finding with its position resolved.
@@ -188,6 +275,7 @@ pub fn run(opts: &LintOptions) -> Outcome {
     let report = match opts.format {
         LintFormat::Text => text_report(&checked),
         LintFormat::Json => json_report(&checked),
+        LintFormat::Sarif => sarif_report(&checked),
     };
     let reported = errors + warnings + notes + unreadable > 0;
     let summary = (opts.summary || (opts.format == LintFormat::Text && reported)).then(|| {
@@ -260,6 +348,117 @@ fn json_report(checked: &[Checked]) -> String {
         })
     });
     format!("{}\n", json::array(objects))
+}
+
+/// A SARIF 2.1.0 log of one run: the rules, then one result per finding
+/// with its file, line and column (in characters, as the text report
+/// counts them). For GitHub code scanning (`upload-sarif`) and other tools.
+fn sarif_report(checked: &[Checked]) -> String {
+    let text = |s: &str| {
+        let mut obj = json::Object::default();
+        obj.field("text", &json::string(s));
+        obj.finish()
+    };
+    let rules = RULES.iter().map(|r| {
+        let mut config = json::Object::default();
+        config.field("level", &json::string(r.level.as_str()));
+        let mut rule = json::Object::default();
+        rule.field("id", &json::string(r.name))
+            .field("shortDescription", &text(r.summary))
+            .field("defaultConfiguration", &config.finish());
+        rule.finish()
+    });
+    let mut driver = json::Object::default();
+    driver
+        .field("name", &json::string("domq"))
+        .field("version", &json::string(env!("CARGO_PKG_VERSION")))
+        .field(
+            "informationUri",
+            &json::string("https://github.com/iamsaquib8/domq"),
+        )
+        .field("rules", &json::array(rules));
+    let mut tool = json::Object::default();
+    tool.field("driver", &driver.finish());
+
+    let results = checked.iter().flat_map(|Checked { name, findings }| {
+        let mut artifact = json::Object::default();
+        artifact.field("uri", &json::string(&artifact_uri(name)));
+        let artifact = artifact.finish();
+        findings.iter().map(move |f| {
+            let mut region = json::Object::default();
+            region
+                .field("startLine", &f.line.to_string())
+                .field("startColumn", &f.column.to_string());
+            let mut physical = json::Object::default();
+            physical
+                .field("artifactLocation", &artifact)
+                .field("region", &region.finish());
+            let mut location = json::Object::default();
+            location.field("physicalLocation", &physical.finish());
+            let mut result = json::Object::default();
+            result.field("ruleId", &json::string(f.rule));
+            if let Some(index) = RULES.iter().position(|r| r.name == f.rule) {
+                result.field("ruleIndex", &index.to_string());
+            }
+            result
+                .field("level", &json::string(f.level.as_str()))
+                .field("message", &text(&f.message))
+                .field("locations", &json::array([location.finish()]));
+            result.finish()
+        })
+    });
+    let mut run = json::Object::default();
+    run.field("tool", &tool.finish())
+        .field("columnKind", &json::string("unicodeCodePoints"))
+        .field("results", &json::array(results));
+    let mut log = json::Object::default();
+    log.field(
+        "$schema",
+        &json::string("https://json.schemastore.org/sarif-2.1.0.json"),
+    )
+    .field("version", &json::string("2.1.0"))
+    .field("runs", &json::array([run.finish()]));
+    format!("{}\n", log.finish())
+}
+
+/// A file name as a SARIF artifact URI: a relative path stays relative
+/// (with `/` separators and without a leading `./`), so code scanning
+/// resolves it against the checkout; an absolute one becomes a `file://`
+/// URI. Characters outside a URI path are percent-encoded.
+fn artifact_uri(name: &str) -> String {
+    let path = if cfg!(windows) {
+        name.replace('\\', "/")
+    } else {
+        name.to_string()
+    };
+    let drive = path
+        .as_bytes()
+        .get(..3)
+        .is_some_and(|start| matches!(start, [letter, b':', b'/'] if letter.is_ascii_alphabetic()));
+    let (prefix, rest) = if drive {
+        ("file:///", path.as_str())
+    } else if path.starts_with('/') {
+        ("file://", path.as_str())
+    } else {
+        let mut rest = path.as_str();
+        while let Some(tail) = rest.strip_prefix("./") {
+            rest = tail.trim_start_matches('/');
+        }
+        ("", rest)
+    };
+    let mut uri = prefix.to_string();
+    for (i, &b) in rest.as_bytes().iter().enumerate() {
+        let keep = b.is_ascii_alphanumeric()
+            || b"-._~/!$&'()*+,;=@".contains(&b)
+            // A drive's `C:` in a `file:///C:/...` URI.
+            || (b == b':' && drive && i == 1);
+        if keep {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
 }
 
 /// Every finding in `src`, in document order.
@@ -1437,22 +1636,168 @@ mod tests {
                     </div></p><button><input type=button value=''><h1>x<h2>y</h2><!x>\
                     <h4>z</h4><p =x>&copy 2026<input type=image><label for=no>l</label>\
                     <a href=#no>n</a><![CDATA[x<div><x";
-        let mut seen: Vec<&str> = (0..=html.len())
+        let mut seen: Vec<&str> = Vec::new();
+        for f in (0..=html.len())
             .filter_map(|end| html.get(..end))
             .flat_map(check)
-            .map(|f| f.rule)
-            .collect();
+        {
+            let registered = rule(f.rule).map(|r| r.level);
+            assert_eq!(registered, Some(f.level), "{}", f.rule);
+            seen.push(f.rule);
+        }
         seen.sort_unstable();
         seen.dedup();
-        for name in &seen {
-            assert!(rule(name).is_some(), "{name} is not in RULES");
-        }
         // All occur above but the catch-all `parse-error` and
         // `unexpected-eof`, which the parser does not report today.
         assert_eq!(seen.len(), RULES.len() - 2, "{seen:?}");
-        for (i, name) in RULES.iter().enumerate() {
-            assert!(crate::args::LINT_HELP.contains(name), "{name}");
-            assert!(!RULES[..i].contains(name), "{name} is listed twice");
+        for (i, r) in RULES.iter().enumerate() {
+            assert!(crate::args::LINT_HELP.contains(r.name), "{}", r.name);
+            assert!(
+                RULES[..i].iter().all(|other| other.name != r.name),
+                "{} is listed twice",
+                r.name
+            );
+        }
+    }
+
+    #[test]
+    fn sarif_log() {
+        use crate::json::{Value, parse};
+        let array = |v: Option<&Value>| match v {
+            Some(Value::Array(items)) => items.clone(),
+            other => panic!("not an array: {other:?}"),
+        };
+        let string = |v: &Value, path: &[&str]| -> String {
+            let mut v = v;
+            for key in path {
+                v = v
+                    .get(key)
+                    .unwrap_or_else(|| panic!("no {key} in {}", v.to_json()));
+            }
+            v.as_str()
+                .unwrap_or_else(|| panic!("{path:?} is no string"))
+                .to_string()
+        };
+        let number = |v: &Value, path: &[&str]| -> String {
+            let mut v = v;
+            for key in path {
+                v = v
+                    .get(key)
+                    .unwrap_or_else(|| panic!("no {key} in {}", v.to_json()));
+            }
+            match v {
+                Value::Number(n) => n.clone(),
+                other => panic!("{path:?} is no number: {other:?}"),
+            }
+        };
+        let checked = [
+            Checked {
+                name: "./site/a b.html".to_string(),
+                findings: check("<h1>a</h1>\n  <h3>é</h3><img>"),
+            },
+            Checked {
+                name: "clean.html".to_string(),
+                findings: Vec::new(),
+            },
+        ];
+        let log = parse(&sarif_report(&checked)).expect("SARIF is JSON");
+        assert_eq!(
+            string(&log, &["$schema"]),
+            "https://json.schemastore.org/sarif-2.1.0.json"
+        );
+        assert_eq!(string(&log, &["version"]), "2.1.0");
+        let runs = array(log.get("runs"));
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        assert_eq!(string(run, &["tool", "driver", "name"]), "domq");
+        assert_eq!(
+            string(run, &["tool", "driver", "version"]),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(string(run, &["columnKind"]), "unicodeCodePoints");
+        let rules = array(run.get("tool").and_then(|t| t.get("driver")?.get("rules")));
+        assert_eq!(rules.len(), RULES.len());
+        for (rule, r) in rules.iter().zip(RULES) {
+            assert_eq!(string(rule, &["id"]), r.name);
+            assert_eq!(string(rule, &["shortDescription", "text"]), r.summary);
+            assert_eq!(
+                string(rule, &["defaultConfiguration", "level"]),
+                r.level.as_str()
+            );
+        }
+        let results = array(run.get("results"));
+        let got: Vec<_> = results
+            .iter()
+            .map(|r| {
+                let location = &array(r.get("locations"))[0];
+                let physical = location.get("physicalLocation").expect("physical");
+                let index: usize = number(r, &["ruleIndex"]).parse().expect("index");
+                assert_eq!(RULES[index].name, string(r, &["ruleId"]));
+                (
+                    string(r, &["ruleId"]),
+                    string(r, &["level"]),
+                    string(r, &["message", "text"]),
+                    string(physical, &["artifactLocation", "uri"]),
+                    number(physical, &["region", "startLine"]),
+                    number(physical, &["region", "startColumn"]),
+                )
+            })
+            .collect();
+        let row = |rule: &str, level: &str, message: &str, line: &str, column: &str| {
+            (
+                rule.to_string(),
+                level.to_string(),
+                message.to_string(),
+                "site/a%20b.html".to_string(),
+                line.to_string(),
+                column.to_string(),
+            )
+        };
+        assert_eq!(
+            got,
+            [
+                row(
+                    "heading-order",
+                    "warning",
+                    "heading level skipped: <h3> after <h1>",
+                    "2",
+                    "3"
+                ),
+                row(
+                    "img-alt",
+                    "error",
+                    "<img> has no alt attribute (use alt=\"\" for a decorative image)",
+                    "2",
+                    // Code points: the `é` counts once.
+                    "13"
+                ),
+            ]
+        );
+        // No findings: still a valid log, with no results.
+        let empty = parse(&sarif_report(&[])).expect("SARIF is JSON");
+        let runs = array(empty.get("runs"));
+        assert!(array(runs[0].get("results")).is_empty());
+    }
+
+    #[test]
+    fn artifact_uris() {
+        for (name, uri) in [
+            ("index.html", "index.html"),
+            ("./public/a.html", "public/a.html"),
+            (".//a.html", "a.html"),
+            ("../x/a.html", "../x/a.html"),
+            ("public/a b#1?.html", "public/a%20b%231%3F.html"),
+            ("café/ü.html", "caf%C3%A9/%C3%BC.html"),
+            ("a:b.html", "a%3Ab.html"),
+            ("100%.html", "100%25.html"),
+            ("/srv/site/a.html", "file:///srv/site/a.html"),
+            ("<stdin>", "%3Cstdin%3E"),
+        ] {
+            assert_eq!(artifact_uri(name), uri, "{name}");
+        }
+        if cfg!(windows) {
+            assert_eq!(artifact_uri(r"C:\site\a.html"), "file:///C:/site/a.html");
+            assert_eq!(artifact_uri(r"public\a.html"), "public/a.html");
         }
     }
 

@@ -233,7 +233,11 @@ public/post.html:112:9: error: <li> implicitly closed by <li> [implicitly-closed
 ```
 
 `--format json` prints one JSON array of
-`{"file", "line", "column", "level", "rule", "message"}` objects instead.
+`{"file", "line", "column", "level", "rule", "message"}` objects instead, and
+`--format sarif` a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
+log for GitHub code scanning (`github/codeql-action/upload-sarif`) and other
+SARIF viewers: every rule with its default level, and one result per finding
+with its rule, level, message, file (a relative URI) and start line and column.
 Columns count characters, and lines end at `\n`, `\r\n` or `\r`.
 `--encoding` works as above.
 

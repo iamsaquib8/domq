@@ -177,8 +177,10 @@ RULES:
     aria-labelledby names an element only when one of its ids exists.
 
 OPTIONS:
-        --format <FORMAT>       text (default) or json: one JSON array of
-                                {file, line, column, level, rule, message}
+        --format <FORMAT>       text (default); json: one JSON array of
+                                {file, line, column, level, rule, message}; or
+                                sarif: a SARIF 2.1.0 log, for GitHub code
+                                scanning (github/codeql-action/upload-sarif)
     -q, --quiet                 Do not print notes
         --allow <RULE>          Do not report RULE (repeatable; or a comma-
                                 separated list of rules)
