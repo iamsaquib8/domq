@@ -194,7 +194,9 @@ tests/pages/messy.html:7:54: warning: stray end tag with no matching open elemen
 | `empty-link` | error | `<a href>` / `<area href>` with no text, `aria-label`, `title` or image `alt` (hidden content does not count) |
 | `empty-button` | error | `<button>` / `<input type=button>` with no text or accessible name |
 | `duplicate-id` | error | an `id` already used — reported where it repeats, naming the first use |
+| `missing-id-ref` | error | an `aria-labelledby`, `aria-describedby` or `<label for>` naming an `id` no element has |
 | `heading-order` | warning | a skipped heading level (`<h4>` right after `<h2>`) |
+| `missing-anchor` | warning | an in-page link (`href="#x"`) to no `id` or `<a name>` (`#`, `#top`, `#/routes` and pages with a `<base href>` are not checked) |
 | `unclosed-element` | warning | an element whose end tag HTML requires, closed by another tag or never closed |
 | `mismatched-end-tag` | warning | an end tag that also closed such elements (`<b><i>x</b>`) |
 | `stray-end-tag`, `unterminated-tag`, `unterminated-comment`, `unterminated-cdata`, `unexpected-eof`, `bogus-comment`, `unexpected-equals-sign`, `parse-error` | warning | other markup the parser recovered from |
@@ -204,7 +206,9 @@ tests/pages/messy.html:7:54: warning: stray end tag with no matching open elemen
 
 Content inside a `hidden` or `aria-hidden="true"` element is skipped by the
 name, `alt` and heading checks (ids must still be unique), and `<template>`
-content is a separate fragment with its own ids and heading order.
+content is a separate fragment with its own ids and heading order. References
+may point into or out of templates (scripts stamp them into the page), and an
+`aria-labelledby` only names an element when one of its ids exists.
 
 Every parse error the parser recovers from is reported; the source positions of
 the elements it closed decide whether it was valid HTML (a note) or a real

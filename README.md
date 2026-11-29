@@ -337,8 +337,9 @@ domq --meta < page.html
 domq lint public/**/*.html
 ```
 
-`domq lint` reports images without `alt`, empty links and buttons, duplicate ids
-and skipped heading levels as errors or warnings, plus every parse recovery
+`domq lint` reports images without `alt`, empty links and buttons, duplicate ids,
+references to ids that do not exist and skipped heading levels as errors or
+warnings, plus every parse recovery
 (unclosed or stray tags, bad entities) as a warning or a note; notes never fail
 a run. [Rules →](./cli/README.md#lint)
 

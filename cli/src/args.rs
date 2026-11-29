@@ -165,7 +165,12 @@ RULES:
     empty-button        error    <button> / <input type=button> without a name
     duplicate-id        error    an id that is already used (reported where it
                                  repeats, naming the first use)
+    missing-id-ref      error    aria-labelledby, aria-describedby or <label
+                                 for> naming an id that no element has
     heading-order       warning  a skipped heading level (<h4> after <h2>)
+    missing-anchor      warning  an in-page link (href=\"#x\") to no id or <a
+                                 name> (#, #top, #/routes and pages with a
+                                 <base href> are not checked)
     unclosed-element    warning  an element whose end tag HTML requires was
                                  closed by another tag, or never closed
     mismatched-end-tag  warning  an end tag that also closed such elements
@@ -183,7 +188,8 @@ RULES:
 
     Content in a hidden or aria-hidden=true element needs no name or alt and
     is not part of the heading order; <template> content has its own ids and
-    heading order.
+    heading order (references may still point into or out of it). An
+    aria-labelledby names an element only when one of its ids exists.
 
 OPTIONS:
         --format <FORMAT>       text (default) or json: one JSON array of
