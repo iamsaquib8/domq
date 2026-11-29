@@ -30,6 +30,7 @@ EXAMPLES:
     curl -sL https://example.com/post | domq --main --markdown
     domq -e title=h1 -e price=.price -e 'tags=.tag[]' < product.html
     domq '.card' -e name=h2 -e url=a@href --jsonl < list.html
+    domq --main --chunks --max-chars 1500 < post.html
     domq --csv -1 < report.html > report.csv
     domq -c 'img:not([alt])' < page.html
     domq lint index.html docs/*.html
@@ -77,6 +78,10 @@ EXTRACT:
                                 canonical, OpenGraph, JSON-LD, ...) as JSON
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
+        --chunks                Print the Markdown in chunks for RAG: JSON Lines
+                                of {context, heading_path, markdown} (an array
+                                with --json); a SELECTOR chunks each match
+        --max-chars <N>         The largest chunk, in characters (default 2000)
 
 DOCUMENT:
     -r, --remove-nodes <SEL>    Remove nodes matching SEL before selecting
@@ -272,6 +277,9 @@ pub struct Options {
     pub links: bool,
     pub meta: bool,
     pub outline: bool,
+    pub chunks: bool,
+    /// `--max-chars`: the largest chunk.
+    pub max_chars: Option<usize>,
     pub remove: Vec<String>,
     pub main: bool,
     pub base: Option<String>,
@@ -666,9 +674,23 @@ fn parse_man(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError
     }
 }
 
+/// The default and the largest `--max-chars`, as for the MCP `chunks` tool.
+pub(crate) const DEFAULT_CHUNK_CHARS: usize = 2000;
+pub(crate) const MAX_CHUNK_CHARS: usize = 1_000_000;
+
 /// Reject flag combinations that have no sensible meaning.
 fn validate(opts: &mut Options) -> Result<(), ArgError> {
     let err = |msg: String| Err(ArgError::new(msg));
+    if opts.max_chars.is_some() && !opts.chunks {
+        return err("--max-chars needs --chunks".into());
+    }
+    if opts.chunks && opts.markdown_links.is_some() {
+        return err(
+            "--markdown-links cannot be combined with --chunks (chunks keep links inline, \
+             so each one stands alone)"
+                .into(),
+        );
+    }
     let markdown_option = [
         (opts.markdown_links.is_some(), "--markdown-links"),
         (opts.markdown_images.is_some(), "--markdown-images"),
@@ -676,7 +698,8 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
     ]
     .into_iter()
     .find_map(|(set, flag)| set.then_some(flag));
-    if let Some(flag) = markdown_option {
+    // With --chunks, they shape the chunks' Markdown.
+    if let Some(flag) = markdown_option.filter(|_| !opts.chunks) {
         match opts.mode {
             Mode::Html => opts.mode = Mode::Markdown,
             Mode::Markdown => {}
@@ -688,6 +711,7 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         (opts.links, "--links"),
         (opts.meta, "--meta"),
         (opts.outline, "--outline"),
+        (opts.chunks, "--chunks"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))
@@ -701,8 +725,10 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         }
         let fits = match opts.mode {
             Mode::Html | Mode::Json | Mode::Jsonl => true,
-            // Links and outline are text lines (`-t` is the default) and countable.
-            Mode::Text | Mode::Count => opts.links || opts.outline,
+            // Links and outline are text lines (`-t` is the default); they
+            // and chunks are countable.
+            Mode::Text => opts.links || opts.outline,
+            Mode::Count => opts.links || opts.outline || opts.chunks,
             Mode::Markdown | Mode::Csv => false,
         };
         if !fits {
@@ -828,6 +854,8 @@ const FLAGS: &[(Flag, Opt)] = &[
     (Flag::Links, switch("links", None)),
     (Flag::Meta, switch("meta", None)),
     (Flag::Outline, switch("outline", None)),
+    (Flag::Chunks, switch("chunks", None)),
+    (Flag::MaxChars, valued("max-chars", None, "N")),
     (
         Flag::Remove,
         valued("remove-nodes", Some('r'), "SEL").repeatable(),
@@ -978,6 +1006,8 @@ enum Flag {
     Links,
     Meta,
     Outline,
+    Chunks,
+    MaxChars,
     Remove,
     Main,
     Base,
@@ -1054,6 +1084,14 @@ fn apply_value(opts: &mut Options, flag: Flag, value: String) -> Result<(), ArgE
             opts.base = Some(value);
         }
         Flag::Filename => opts.inputs.push(value),
+        Flag::MaxChars => match value.trim().parse::<usize>() {
+            Ok(n) if (1..=MAX_CHUNK_CHARS).contains(&n) => opts.max_chars = Some(n),
+            _ => {
+                return Err(ArgError::new(format!(
+                    "--max-chars must be a whole number from 1 to {MAX_CHUNK_CHARS}, not '{value}'"
+                )));
+            }
+        },
         Flag::Output => opts.output = Some(value),
         Flag::Encoding => {
             if domq::lookup_encoding(&value).is_none() {
@@ -1127,6 +1165,10 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
         }
         Flag::Outline => {
             opts.outline = true;
+            return Ok(None);
+        }
+        Flag::Chunks => {
+            opts.chunks = true;
             return Ok(None);
         }
         Flag::Main => {
@@ -1581,6 +1623,62 @@ mod tests {
                 .map_err(|e| e.to_string()),
             Err("--count and --json cannot be combined (pick one output format)".into())
         );
+    }
+
+    #[test]
+    fn chunks_options() {
+        let o = run(&["--chunks", "--max-chars", "500", "--main", "article"]);
+        assert!(o.chunks && o.main);
+        assert_eq!(o.max_chars, Some(500));
+        assert_eq!(o.mode, Mode::Html);
+        assert_eq!(run(&["--chunks"]).max_chars, None);
+        // Markdown options shape the chunks, without picking -m.
+        let o = run(&["--chunks", "--markdown-images", "drop"]);
+        assert_eq!(
+            (o.mode, o.markdown_images.as_deref()),
+            (Mode::Html, Some("drop"))
+        );
+        for args in [
+            &["--chunks", "-j"][..],
+            &["--chunks", "--jsonl"],
+            &["--chunks", "-c"],
+        ] {
+            assert!(try_run(args).is_ok(), "{args:?}");
+        }
+        for (args, message) in [
+            (&["--max-chars", "10"][..], "--max-chars needs --chunks"),
+            (
+                &["--chunks", "--max-chars", "0"],
+                "--max-chars must be a whole number from 1 to 1000000, not '0'",
+            ),
+            (
+                &["--chunks", "--max-chars=lots"],
+                "--max-chars must be a whole number from 1 to 1000000, not 'lots'",
+            ),
+            (
+                &["--chunks", "-t"],
+                "--chunks cannot be combined with --text",
+            ),
+            (
+                &["--chunks", "-m"],
+                "--chunks cannot be combined with --markdown",
+            ),
+            (
+                &["--chunks", "--links"],
+                "--links and --chunks cannot be combined",
+            ),
+            (
+                &["--chunks", "-a", "href"],
+                "--chunks cannot be combined with --attribute",
+            ),
+            (
+                &["--chunks", "--markdown-links", "footer"],
+                "--markdown-links cannot be combined with --chunks",
+            ),
+        ] {
+            let err = try_run(args).unwrap_err().to_string();
+            assert!(err.starts_with(message), "{args:?}: {err}");
+        }
     }
 
     #[test]

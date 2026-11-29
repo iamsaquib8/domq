@@ -172,9 +172,9 @@ impl Layout {
             Mode::Json => Layout::Json,
             Mode::Jsonl => Layout::JsonLines,
             Mode::Count => Layout::Lines,
-            // `--meta` prints one object, and `-e` one object or (with a
-            // SELECTOR) an array of them.
-            _ if opts.meta => Layout::JsonLines,
+            // `--meta` prints one object, `--chunks` JSON Lines, and `-e`
+            // one object or (with a SELECTOR) an array of them.
+            _ if opts.meta || opts.chunks => Layout::JsonLines,
             _ if !opts.extract.is_empty() && opts.selector.is_empty() => Layout::JsonLines,
             _ if !opts.extract.is_empty() => Layout::Json,
             Mode::Html | Mode::Text | Mode::Markdown => Layout::Lines,
@@ -348,6 +348,9 @@ fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String
     }
     if opts.outline {
         return Ok(outline_output(dom, scope.as_ref(), opts));
+    }
+    if opts.chunks {
+        return Ok(chunks_output(dom, scope.as_ref(), opts));
     }
 
     let selector = match (scope, &opts.attribute, opts.mode) {
@@ -650,6 +653,47 @@ fn outline_output(dom: &Dom, scope: Option<&Selector>, opts: &Options) -> Output
         _ => with_newline(outline.to_text()),
     };
     Output { text, matched }
+}
+
+/// `--chunks`: the document's Markdown (or each match's) in chunks of at
+/// most `--max-chars` characters, as JSON Lines, a JSON array (`-j`) or a
+/// count (`-c`).
+fn chunks_output(dom: &Dom, scope: Option<&Selector>, opts: &Options) -> Output {
+    let max_chars = opts.max_chars.unwrap_or(args::DEFAULT_CHUNK_CHARS);
+    let md = opts.markdown_options();
+    let mut chunks: Vec<domq::Chunk> = match scope {
+        None => dom.to_markdown_chunks_with(max_chars, &md),
+        Some(sel) => dom
+            .select(sel)
+            .flat_map(|m| m.to_markdown_chunks_with(max_chars, &md))
+            .collect(),
+    };
+    if opts.ignore_whitespace {
+        chunks.retain(|c| !c.markdown.trim().is_empty());
+    }
+    if opts.first {
+        chunks.truncate(1);
+    }
+    let matched = !chunks.is_empty();
+    let text = match opts.mode {
+        Mode::Count => format!("{}\n", chunks.len()),
+        Mode::Json => format!("{}\n", json::array(chunks.iter().map(chunk_json))),
+        _ => lines(chunks.iter().map(chunk_json), "\n"),
+    };
+    Output { text, matched }
+}
+
+/// A chunk as the MCP `chunks` tool and `--chunks` give it:
+/// `{"context", "heading_path", "markdown"}`.
+pub(crate) fn chunk_json(chunk: &domq::Chunk) -> String {
+    let mut item = json::Object::default();
+    item.field("context", &json::string(&chunk.context()))
+        .field(
+            "heading_path",
+            &json::string_array(chunk.heading_path.iter().map(String::as_str)),
+        )
+        .field("markdown", &json::string(&chunk.markdown));
+    item.finish()
 }
 
 /// Which nodes are a match of `sel` or inside one, indexed by

@@ -77,6 +77,8 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `--links` | every link as `url<TAB>text` (JSON objects with `-j`/`--jsonl`) |
 | `--outline` | semantic page outline (landmarks, headings, controls) with selectors |
 | `--meta` | page metadata (title, description, canonical, OpenGraph, JSON-LD, …) as JSON |
+| `--chunks` | the page's Markdown (or each match's) in chunks for RAG, one `{context, heading_path, markdown}` object per line (an array with `-j`) |
+| `--max-chars <N>` | the largest `--chunks` chunk, in characters (default 2000) |
 | `-r, --remove-nodes <SEL>` | remove matching nodes first (repeatable) |
 | `--main` | keep only the main content (the article, without navigation, sidebars, footer); on a page with nothing to read (only links, say), nothing matches |
 | `-b, --base <URL>` | make relative `href`/`src`/`srcset`/… URLs absolute |
@@ -94,8 +96,9 @@ wins". The modifiers `-1`, `-w` and `-p` can be added to any of them; `-a`
 works with the default output, `-t`, `-j`, `--jsonl` and `-c`. `-e` prints JSON (`-j`, the default, or
 `--jsonl`); `--links` prints text lines (the default, or `-t`), `-c`, `-j` or
 `--jsonl`; `--outline` prints text lines (the default, or `-t`), `-c`, `-j` or
-`--jsonl`; `--meta` prints JSON. `-e`, `--links`, `--outline` and `--meta` are one task each
-and don't combine with each other or with `-a`.
+`--jsonl`; `--meta` prints JSON; `--chunks` prints JSON Lines (the default),
+`-j` or `-c`. `-e`, `--links`, `--outline`, `--meta` and `--chunks` are one task
+each and don't combine with each other or with `-a`.
 
 The document is prepared in this order: decode, parse, `-r` removals, `-b`/`-B`
 URL resolution, `--main`; then the selector runs. `--meta` always describes the
@@ -192,6 +195,25 @@ $ curl -sL https://www.rust-lang.org | domq --links --jsonl header
 `og` and `twitter` (arrays of `[property, value]` pairs, repeats kept),
 `json_ld` (blocks as written, minus any CDATA or comment wrapper) and `feeds`. Missing values are `null` or `[]`; with
 `-b`/`-B`, `canonical`, `image` and `feeds` are made absolute.
+
+## Chunks for RAG
+
+`--chunks` splits the Markdown into pieces of at most `--max-chars` characters
+(2000 by default) for embeddings: at blank lines, never inside a code block,
+with a new section at each heading. Each chunk is a JSON object with the
+headings it sits under, so it can be embedded on its own:
+
+```console
+$ curl -sL https://example.com/guide | domq --main --chunks --max-chars 1500
+{"context":"Guide","heading_path":["Guide"],"markdown":"# Guide\n\nIntro…"}
+{"context":"Guide > Install","heading_path":["Guide","Install"],"markdown":"## Install\n\n…"}
+```
+
+A SELECTOR chunks each of its matches; `-j` prints one array, `-c` the number
+of chunks. Links are always inline (a chunk must stand alone, so
+`--markdown-links` is refused), while `--markdown-images`,
+`--markdown-drop-data-uris` and `-b` apply. The objects are those of the MCP
+`chunks` tool.
 
 ## Encodings
 
