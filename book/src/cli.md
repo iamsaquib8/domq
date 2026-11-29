@@ -41,6 +41,7 @@ EXAMPLES:
     curl -sL https://example.com/post | domq --main --markdown
     domq -e title=h1 -e price=.price -e 'tags=.tag[]' < product.html
     domq '.card' -e name=h2 -e url=a@href --jsonl < list.html
+    domq --main --chunks --max-chars 1500 < post.html
     domq --csv -1 < report.html > report.csv
     domq -c 'img:not([alt])' < page.html
     domq lint index.html docs/*.html
@@ -88,6 +89,10 @@ EXTRACT:
                                 canonical, OpenGraph, JSON-LD, ...) as JSON
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
+        --chunks                Print the Markdown in chunks for RAG: JSON Lines
+                                of {context, heading_path, markdown} (an array
+                                with --json); a SELECTOR chunks each match
+        --max-chars <N>         The largest chunk, in characters (default 2000)
 
 DOCUMENT:
     -r, --remove-nodes <SEL>    Remove nodes matching SEL before selecting

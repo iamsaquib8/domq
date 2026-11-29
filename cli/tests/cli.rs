@@ -1831,6 +1831,53 @@ fn mcp_server_over_stdio() {
 }
 
 #[test]
+fn chunks_for_rag() {
+    let page = "<nav><a href=/>Home</a></nav><article><h1>Guide</h1><p>Intro text here.</p>\
+                <h2>Install</h2><p>Run the <a href=/i>installer</a> now.</p></article>";
+    let guide = r###"{"context":"Guide","heading_path":["Guide"],"markdown":"# Guide\n\nIntro text here."}"###;
+    let install = r###"{"context":"Guide > Install","heading_path":["Guide","Install"],"markdown":"## Install\n\nRun the [installer](https://e.com/i) now."}"###;
+    // JSON Lines by default, an array with -j, a count with -c.
+    assert_eq!(
+        ok(&["--chunks", "--main", "-b", "https://e.com/"], page),
+        format!("{guide}\n{install}\n")
+    );
+    assert_eq!(
+        ok(&["--chunks", "--main", "-b", "https://e.com/", "-j"], page),
+        format!("[{guide},{install}]\n")
+    );
+    assert_eq!(ok(&["--chunks", "-c"], page), "3\n");
+    assert_eq!(ok(&["--chunks", "-c", "--max-chars", "20"], page), "5\n");
+    assert_eq!(
+        ok(&["--chunks", "-1", "h2"], page),
+        "{\"context\":\"Install\",\"heading_path\":[\"Install\"],\"markdown\":\"## Install\"}\n"
+    );
+    let (out, _, code) = domq(&["--chunks", "--exit-status", "video"], page);
+    assert_eq!((out.as_str(), code), ("", 1));
+    // The same chunks as the MCP `chunks` tool, for the same arguments.
+    for (cli, mcp) in [
+        (&["--max-chars", "30"][..], r#""max_chars":30"#),
+        (
+            &["article", "--max-chars", "45"],
+            r#""max_chars":45,"selector":"article""#,
+        ),
+    ] {
+        let mut args = vec!["--chunks", "-j"];
+        args.extend(cli);
+        let array = ok(&args, page);
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"_meta":{{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{{}}}},"name":"chunks","arguments":{{"html":{},{mcp}}}}}}}"#,
+            json(page)
+        );
+        let response = ok(&["mcp"], &(request + "\n"));
+        let expected = format!("\"structuredContent\":{{\"chunks\":{}}}", array.trim_end());
+        assert!(
+            response.contains(&expected),
+            "{cli:?}:\n{response}\n{expected}"
+        );
+    }
+}
+
+#[test]
 fn mcp_help_and_usage() {
     assert!(ok(&["mcp", "--help"], "").contains("claude mcp add domq -- domq mcp"));
     let (_, err, code) = domq(&["mcp", "--port", "1"], "");

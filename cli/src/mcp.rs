@@ -939,18 +939,8 @@ fn chunks(args: &Args<'_>) -> Result<Output, String> {
             .flat_map(|n| n.to_markdown_chunks_with(max_chars, &opts))
             .collect(),
     };
-    let items = chunks.iter().map(|c| {
-        let mut item = json::Object::default();
-        item.field("context", &json::string(&c.context()))
-            .field(
-                "heading_path",
-                &json::string_array(c.heading_path.iter().map(String::as_str)),
-            )
-            .field("markdown", &json::string(&c.markdown));
-        item.finish()
-    });
     let mut out = json::Object::default();
-    out.field("chunks", &json::array(items));
+    out.field("chunks", &json::array(chunks.iter().map(crate::chunk_json)));
     Ok(Output::json(out.finish()))
 }
 
