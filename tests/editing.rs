@@ -1241,6 +1241,250 @@ fn unwrap_and_remove_keep_arena_order_fast_path_correct() {
     assert_consistent(&dom, &[b, d]);
 }
 
+// --- replace_with_html ---------------------------------------------------
+
+#[test]
+fn replace_with_html_in_place_and_at_the_top_level() {
+    let mut dom = parse("<ul><li>a</li><li class=x>b</li><li>c</li></ul>");
+    let x = dom.find_by_class("x").next().unwrap().id();
+    let ids = dom.replace_with_html(x, "<li>b1<li>b2");
+    assert_eq!(ids.len(), 2);
+    assert_eq!(
+        dom.to_html(),
+        "<ul><li>a</li><li>b1</li><li>b2</li><li>c</li></ul>"
+    );
+    assert_eq!(texts(&dom), ["a", "b1", "b2", "c"]);
+    assert!(dom.get(x).unwrap().is_detached());
+    assert_eq!(dom.get(x).unwrap().to_html(), r#"<li class="x">b</li>"#);
+    // The returned ids are the inserted top-level nodes, in order.
+    let kinds: Vec<_> = ids
+        .iter()
+        .map(|&id| dom.get(id).unwrap().outer_html())
+        .collect();
+    assert_eq!(kinds, ["<li>b1</li>", "<li>b2</li>"]);
+
+    // A top-level node: the first and the last.
+    let ul = dom.root().unwrap().id();
+    let ids = dom.replace_with_html(ul, "<!doctype html>text<p>p</p>");
+    assert_eq!(ids.len(), 3);
+    assert_eq!(dom.root().unwrap().id(), ids[0]);
+    assert_eq!(dom.to_html(), "<!doctype html>text<p>p</p>");
+    let p = tag_ids(&dom, "p")[0];
+    assert_eq!(dom.replace_with_html(p, "<hr>").len(), 1);
+    assert_eq!(dom.to_html(), "<!doctype html>text<hr>");
+    assert_eq!(dom.roots().last().unwrap().tag_name(), Some("hr"));
+    assert_consistent(&dom, &[x, ul, p]);
+}
+
+#[test]
+fn replace_with_empty_html_removes_the_node() {
+    let mut dom = parse("<p>a <b>b</b> c</p>");
+    let b = tag_ids(&dom, "b")[0];
+    assert!(dom.replace_with_html(b, "").is_empty());
+    assert_eq!(dom.to_html(), "<p>a  c</p>");
+    assert!(dom.get(b).unwrap().is_detached());
+    assert_consistent(&dom, &[b]);
+}
+
+#[test]
+fn replace_with_html_refuses_orphans() {
+    let mut dom = parse("<p>a</p>");
+    let orphan = dom.create_element("div").unwrap();
+    let p = dom.root().unwrap().id();
+    let len = dom.len();
+    assert!(dom.replace_with_html(orphan, "<b>x</b>").is_empty());
+    assert!(
+        dom.replace_with_html(unknown_id(&dom), "<b>x</b>")
+            .is_empty()
+    );
+    assert_eq!(dom.len(), len, "nothing was parsed in");
+    dom.remove(p);
+    assert!(dom.replace_with_html(p, "<b>x</b>").is_empty());
+    assert_eq!(dom.len(), len);
+    assert_eq!(dom.to_html(), "");
+    assert_consistent(&dom, &[orphan, p]);
+}
+
+#[test]
+fn replace_with_html_inside_a_removed_subtree() {
+    let mut dom = parse("<main>m</main><aside><p>old</p><i>i</i></aside>");
+    let aside = tag_ids(&dom, "aside")[0];
+    let p = tag_ids(&dom, "p")[0];
+    dom.remove(aside);
+    let ids = dom.replace_with_html(p, "<p>new</p><b>b</b>");
+    assert_eq!(ids.len(), 2);
+    assert!(ids.iter().all(|&id| dom.get(id).unwrap().is_detached()));
+    assert_eq!(
+        dom.get(aside).unwrap().to_html(),
+        "<aside><p>new</p><b>b</b><i>i</i></aside>"
+    );
+    assert_eq!(dom.to_html(), "<main>m</main>");
+    assert_eq!(dom.find_by_tag("b").count(), 0);
+    // Put back, the new nodes are part of the document.
+    let main = tag_ids(&dom, "main")[0];
+    assert!(dom.append_child(main, aside));
+    assert_eq!(dom.find_by_tag("b").count(), 1);
+    assert_consistent(&dom, &[p]);
+}
+
+// --- remove_attrs / remove_all_attrs / retain_attrs ----------------------
+
+#[test]
+fn remove_attrs_by_name_list() {
+    let mut dom = parse(r#"<p ID=a id=b Style="x" class=c data-x=1 onclick=go()>t</p>"#);
+    let p = dom.root().unwrap().id();
+    // Case-insensitive, duplicates each counted, unknown names ignored.
+    assert_eq!(dom.remove_attrs(p, &["id", "STYLE", "missing", ""]), 3);
+    assert_eq!(
+        dom.to_html(),
+        r#"<p class="c" data-x="1" onclick="go()">t</p>"#
+    );
+    assert_eq!(dom.remove_attrs(p, &[]), 0);
+    assert_eq!(dom.remove_attrs(p, &["id"]), 0);
+    // Editing goes on as usual afterwards.
+    dom.set_attr(p, "title", "t");
+    assert_eq!(dom.remove_attrs(p, &["onclick", "data-x"]), 2);
+    assert_eq!(dom.to_html(), r#"<p class="c" title="t">t</p>"#);
+    assert_eq!(dom.get(p).unwrap().attr("title"), Some("t"));
+}
+
+#[test]
+fn remove_all_attrs_and_retain_attrs() {
+    let mut dom = parse(
+        r#"<a href=/x HREF=/y onclick=f() style=s title=t>x</a><img src=i.png alt="" width=1>"#,
+    );
+    let a = tag_ids(&dom, "a")[0];
+    let img = tag_ids(&dom, "img")[0];
+    // An allow-list: every `href` stays, in order, whatever its case.
+    assert_eq!(dom.retain_attrs(a, &["HREF", "title"]), 2);
+    assert_eq!(
+        dom.get(a).unwrap().to_html(),
+        r#"<a href="/x" href="/y" title="t">x</a>"#
+    );
+    assert_eq!(dom.retain_attrs(a, &["href", "title"]), 0);
+    assert_eq!(dom.retain_attrs(img, &[]), 3); // an empty list keeps nothing
+    assert_eq!(dom.remove_all_attrs(a), 3);
+    assert_eq!(dom.remove_all_attrs(a), 0);
+    assert_eq!(dom.to_html(), "<a>x</a><img>");
+    // And attributes can be added again.
+    dom.set_attr(img, "src", "j.png");
+    dom.set_attr(a, "href", "/z");
+    assert_eq!(dom.to_html(), r#"<a href="/z">x</a><img src="j.png">"#);
+}
+
+#[test]
+fn attribute_list_edits_ignore_non_elements_and_work_when_detached() {
+    let mut dom = parse("text<!--c--><div><p class=x id=y>p</p></div>");
+    let t = dom.root().unwrap().id();
+    let c = dom.roots().nth(1).unwrap().id();
+    for id in [t, c] {
+        assert_eq!(dom.remove_attrs(id, &["class"]), 0);
+        assert_eq!(dom.remove_all_attrs(id), 0);
+        assert_eq!(dom.retain_attrs(id, &["id"]), 0);
+    }
+    // On a removed node and on a created one.
+    let div = tag_ids(&dom, "div")[0];
+    let p = tag_ids(&dom, "p")[0];
+    dom.remove(div);
+    assert_eq!(dom.retain_attrs(p, &["id"]), 1);
+    assert_eq!(
+        dom.get(div).unwrap().to_html(),
+        r#"<div><p id="y">p</p></div>"#
+    );
+    let made = dom.create_element("span").unwrap();
+    dom.set_attr(made, "a", "1");
+    dom.set_attr(made, "b", "2");
+    assert_eq!(dom.remove_attrs(made, &["a"]), 1);
+    assert_eq!(dom.get(made).unwrap().to_html(), r#"<span b="2"></span>"#);
+    assert_eq!(dom.to_html(), "text<!--c-->");
+    assert_consistent(&dom, &[div, made]);
+}
+
+// --- by selector: remove_matching / strip_tags ---------------------------
+
+#[cfg(feature = "query")]
+#[test]
+fn remove_matching_removes_every_match() {
+    let mut dom = parse(
+        "<div><script>a()</script><p>keep</p><div class=ad>buy <b class=ad>now</b></div></div>\
+         <style>s</style>",
+    );
+    let ad = dom.find_by_class("ad").next().unwrap().id();
+    let inner = dom.find_by_class("ad").nth(1).unwrap().id();
+    assert_eq!(dom.remove_matching("script, style, .ad"), 4);
+    assert_eq!(dom.to_html(), "<div><p>keep</p></div>");
+    // The nested match stays inside the removed subtree it went with.
+    assert_eq!(
+        dom.get(ad).unwrap().to_html(),
+        r#"<div class="ad">buy <b class="ad">now</b></div>"#
+    );
+    assert_eq!(dom.get(inner).unwrap().parent().map(|p| p.id()), Some(ad));
+    // Nothing left to match; an invalid selector matches nothing.
+    assert_eq!(dom.remove_matching(".ad"), 0);
+    assert_eq!(dom.remove_matching("p:hover"), 0);
+    let owned = String::from("p");
+    let sel = domq::Selector::parse("div").unwrap();
+    assert_eq!(dom.remove_matching(&owned), 1);
+    assert_eq!(dom.remove_matching(&sel), 1);
+    assert_eq!(dom.to_html(), "");
+    assert_consistent(&dom, &[ad]);
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn strip_tags_unwraps_every_match() {
+    let mut dom = parse(
+        "<font>top</font><p>a <span>b <span class=k>c</span></span> \
+         <a href=/x>link</a><br></p>",
+    );
+    assert_eq!(dom.strip_tags("span, font"), 3);
+    assert_eq!(
+        dom.to_html(),
+        r#"top<p>a b c <a href="/x">link</a><br></p>"#
+    );
+    assert_eq!(texts(&dom), ["top", "a ", "b ", "c", " ", "link"]);
+    // Void elements just go.
+    assert_eq!(dom.strip_tags("br"), 1);
+    // Invalid selectors and missing elements: nothing.
+    assert_eq!(dom.strip_tags("a["), 0);
+    assert_eq!(dom.strip_tags("table"), 0);
+    // Everything: only text is left, at the top level.
+    assert_eq!(dom.strip_tags("*"), 2);
+    assert_eq!(dom.to_html(), "topa b c link");
+    assert!(dom.roots().all(|n| n.is_text()));
+    assert_consistent(&dom, &[]);
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn strip_tags_matches_the_document_before_any_unwrapping() {
+    // `li + li` matches b and c up front; unwrapping one does not change
+    // which others are stripped.
+    let mut dom = parse("<ul><li>a</li><li>b</li><li>c</li></ul>");
+    assert_eq!(dom.strip_tags("li + li"), 2);
+    assert_eq!(dom.to_html(), "<ul><li>a</li>bc</ul>");
+    // Removed subtrees are not part of the document: never matched.
+    let mut dom = parse("<div><b>x</b></div><b>y</b>");
+    let div = tag_ids(&dom, "div")[0];
+    dom.remove(div);
+    assert_eq!(dom.strip_tags("b"), 1);
+    assert_eq!(dom.to_html(), "y");
+    assert_eq!(dom.get(div).unwrap().to_html(), "<div><b>x</b></div>");
+    assert_consistent(&dom, &[div]);
+}
+
+#[cfg(feature = "query")]
+#[test]
+fn selector_edits_on_deep_trees_do_not_recurse() {
+    let depth = 100_000;
+    let html = format!("{}x", "<div><span>".repeat(depth / 2));
+    let mut dom = parse(&html);
+    assert_eq!(dom.strip_tags("span"), depth / 2);
+    assert_eq!(dom.find_by_tag("div").count(), depth / 2);
+    assert_eq!(dom.remove_matching("div"), depth / 2);
+    assert_eq!(dom.nodes().count(), 0);
+}
+
 // --- serializers after edits ---------------------------------------------
 
 #[test]
