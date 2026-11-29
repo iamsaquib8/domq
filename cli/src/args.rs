@@ -269,6 +269,9 @@ pub struct Options {
     pub markdown_links: Option<String>,
     pub markdown_images: Option<String>,
     pub markdown_drop_data_uris: bool,
+    /// The subcommand the first argument looks like a misspelling of (it is
+    /// read as a selector), to suggest when that leaves nothing to read.
+    pub command_typo: Option<&'static str>,
 }
 
 impl Options {
@@ -325,7 +328,7 @@ pub struct LintOptions {
 
 #[derive(Debug)]
 pub enum Command {
-    Run(Options),
+    Run(Box<Options>),
     Lint(LintOptions),
     Mcp,
     Help,
@@ -354,14 +357,22 @@ pub fn terminal_input_hint(cmd: &Command, stdin_is_terminal: bool) -> Option<Arg
     if !stdin_is_terminal || !cmd.reads_stdin_implicitly() {
         return None;
     }
-    Some(match cmd {
-        Command::Lint(_) => ArgError::lint(
-            "no input: name the files to check or pipe HTML in ('-' reads the terminal)".into(),
-        ),
-        _ => ArgError::new(
-            "no input: pipe HTML in or use -f FILE ('-f -' reads the terminal)".into(),
-        ),
-    })
+    let typo = match cmd {
+        Command::Lint(_) => {
+            return Some(ArgError::lint(
+                "no input: name the files to check or pipe HTML in ('-' reads the terminal)".into(),
+            ));
+        }
+        Command::Run(opts) => opts.command_typo,
+        _ => None,
+    };
+    let hint = match typo {
+        Some(cmd) => format!("; did you mean 'domq {cmd}'?"),
+        None => String::new(),
+    };
+    Some(ArgError::new(format!(
+        "no input: pipe HTML in or use -f FILE ('-f -' reads the terminal){hint}"
+    )))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -412,7 +423,10 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
         _ => {}
     }
 
-    let mut opts = Options::default();
+    let mut opts = Options {
+        command_typo: args.first().and_then(|first| subcommand_typo(first)),
+        ..Options::default()
+    };
     let mut selector: Vec<String> = Vec::new();
     let mut args = args.into_iter();
 
@@ -426,8 +440,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
                 Some((n, v)) => (n, Some(v.to_string())),
                 None => (long, None),
             };
-            let flag = Flag::from_long(name)
-                .ok_or_else(|| ArgError::new(format!("unknown option '--{name}'")))?;
+            let flag = Flag::from_long(name).ok_or_else(|| unknown_long(name))?;
             if flag.takes_value() {
                 let value = match inline {
                     Some(v) => v,
@@ -442,11 +455,27 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
                 return Ok(cmd);
             }
         } else if arg.len() > 1 && arg.starts_with('-') {
+            let word = arg.get(1..).unwrap_or("");
+            // `-text` would read as `-t -e xt`, and `-output` as `-o utput`
+            // (writing a file named `utput`): a long option with one dash
+            // is a mistake, not a bundle.
+            if word.chars().count() > 1 && Flag::from_long(word).is_some() {
+                return Err(ArgError::new(format!(
+                    "unknown option '{arg}' (did you mean '-{arg}'?)"
+                )));
+            }
             // One or more bundled short flags: `-tw`, `-ahref`, `-a href`.
             let chars = arg.char_indices().skip(1);
             for (i, c) in chars {
-                let flag = Flag::from_short(c)
-                    .ok_or_else(|| ArgError::new(format!("unknown option '-{c}'")))?;
+                let flag = Flag::from_short(c).ok_or_else(|| {
+                    // `-jsno`: a misspelt long option with one dash.
+                    let longs: Vec<&'static str> = main_options().map(|o| o.long).collect();
+                    let hint = match closest(word, longs.iter().copied()) {
+                        Some(long) => format!(" (did you mean '--{long}'?)"),
+                        None => String::new(),
+                    };
+                    ArgError::new(format!("unknown option '-{c}'{hint}"))
+                })?;
                 if flag.takes_value() {
                     let rest = arg.get(i + c.len_utf8()..).unwrap_or("");
                     let value = if rest.is_empty() {
@@ -468,7 +497,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
 
     opts.selector = selector.join(" ").trim().to_string();
     validate(&mut opts)?;
-    Ok(Command::Run(opts))
+    Ok(Command::Run(Box::new(opts)))
 }
 
 /// Parse the arguments after `lint`.
@@ -521,7 +550,12 @@ fn parse_lint(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
             }
             "-" => opts.files.push(arg),
             _ if name.starts_with('-') => {
-                return Err(ArgError::lint(format!("unknown lint option '{arg}'")));
+                let longs: Vec<&'static str> = LINT_OPTIONS.iter().map(|o| o.long).collect();
+                let hint = match name.strip_prefix("--") {
+                    Some(long) => did_you_mean(long, &longs),
+                    None => String::new(),
+                };
+                return Err(ArgError::lint(format!("unknown lint option '{arg}'{hint}")));
             }
             _ => opts.files.push(arg),
         }
@@ -534,9 +568,18 @@ fn parse_mcp(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError
     match args.next().as_deref() {
         None => Ok(Command::Mcp),
         Some("-h" | "--help") => Ok(Command::McpHelp),
-        Some(arg) => Err(ArgError::mcp(format!(
-            "unexpected argument '{arg}' (domq mcp takes no options)"
-        ))),
+        Some(arg) => {
+            let hint = match arg
+                .strip_prefix("--")
+                .and_then(|a| suggest_long(a, &["help"]))
+            {
+                Some(long) => format!("; did you mean '--{long}'?"),
+                None => String::new(),
+            };
+            Err(ArgError::mcp(format!(
+                "unexpected argument '{arg}' (domq mcp takes no options{hint})"
+            )))
+        }
     }
 }
 
@@ -598,7 +641,180 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+/// One documented command-line option. The tables of them ([`FLAGS`],
+/// [`LINT_OPTIONS`]) are what parsing, "did you mean" suggestions and shell
+/// completions read, and tests hold them to the help text, so none of them
+/// can drift from `--help`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Opt {
+    /// Without the leading `--`.
+    pub long: &'static str,
+    pub short: Option<char>,
+    /// The value's name in the help (`NAME` in `--attribute <NAME>`), for an
+    /// option that takes one.
+    pub value: Option<&'static str>,
+}
+
+const fn switch(long: &'static str, short: Option<char>) -> Opt {
+    Opt {
+        long,
+        short,
+        value: None,
+    }
+}
+
+const fn valued(long: &'static str, short: Option<char>, value: &'static str) -> Opt {
+    Opt {
+        long,
+        short,
+        value: Some(value),
+    }
+}
+
+/// Every option of the main command, in `--help` order.
+const FLAGS: &[(Flag, Opt)] = &[
+    (Flag::Attribute, valued("attribute", Some('a'), "NAME")),
+    (Flag::Text, switch("text", Some('t'))),
+    (Flag::Markdown, switch("markdown", Some('m'))),
+    (Flag::Json, switch("json", Some('j'))),
+    (Flag::Jsonl, switch("jsonl", None)),
+    (Flag::Csv, switch("csv", None)),
+    (Flag::Count, switch("count", Some('c'))),
+    (Flag::Pretty, switch("pretty", Some('p'))),
+    (Flag::First, switch("first", Some('1'))),
+    (
+        Flag::IgnoreWhitespace,
+        switch("ignore-whitespace", Some('w')),
+    ),
+    (Flag::ExitStatus, switch("exit-status", None)),
+    (Flag::MarkdownLinks, valued("markdown-links", None, "STYLE")),
+    (
+        Flag::MarkdownImages,
+        valued("markdown-images", None, "STYLE"),
+    ),
+    (
+        Flag::MarkdownDropDataUris,
+        switch("markdown-drop-data-uris", None),
+    ),
+    (Flag::Extract, valued("extract", Some('e'), "NAME=SPEC")),
+    (Flag::Links, switch("links", None)),
+    (Flag::Meta, switch("meta", None)),
+    (Flag::Outline, switch("outline", None)),
+    (Flag::Remove, valued("remove-nodes", Some('r'), "SEL")),
+    (Flag::Main, switch("main", None)),
+    (Flag::Base, valued("base", Some('b'), "URL")),
+    (Flag::DetectBase, switch("detect-base", Some('B'))),
+    (Flag::Filename, valued("filename", Some('f'), "FILE")),
+    (Flag::Output, valued("output", Some('o'), "FILE")),
+    (Flag::Encoding, valued("encoding", None, "LABEL")),
+    (Flag::Help, switch("help", Some('h'))),
+    (Flag::Version, switch("version", Some('V'))),
+];
+
+/// Undocumented spellings kept for compatibility, and what they stand for.
+const ALIASES: &[(&str, &str)] = &[("remove", "remove-nodes"), ("file", "filename")];
+
+/// Every option of `domq lint`, in `domq lint --help` order.
+pub(crate) const LINT_OPTIONS: &[Opt] = &[
+    valued("format", None, "FORMAT"),
+    switch("quiet", Some('q')),
+    valued("encoding", None, "LABEL"),
+    switch("help", Some('h')),
+];
+
+/// The subcommands, each only recognised as the first argument.
+pub(crate) const SUBCOMMANDS: &[&str] = &["lint", "mcp"];
+
+/// The main command's options.
+pub(crate) fn main_options() -> impl Iterator<Item = &'static Opt> {
+    FLAGS.iter().map(|(_, opt)| opt)
+}
+
+/// The edit distance between `a` and `b` in characters, where inserting,
+/// deleting or replacing a character or swapping two adjacent ones each
+/// count 1 (the optimal string alignment distance).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let at = |row: &[usize], k: usize| row.get(k).copied().unwrap_or(usize::MAX - 1);
+    // Rows i-2 and i-1 of the dynamic programming table.
+    let mut before: Vec<usize> = Vec::new();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, &ca) in a.iter().enumerate() {
+        let mut row = Vec::with_capacity(b.len() + 1);
+        row.push(i + 1);
+        for (j, &cb) in b.iter().enumerate() {
+            let mut d = (at(&prev, j + 1) + 1)
+                .min(at(&row, j) + 1)
+                .min(at(&prev, j) + usize::from(ca != cb));
+            let swapped = i > 0 && j > 0 && a.get(i - 1) == Some(&cb) && b.get(j - 1) == Some(&ca);
+            if swapped {
+                d = d.min(at(&before, j - 1) + 1);
+            }
+            row.push(d);
+        }
+        before = std::mem::replace(&mut prev, row);
+    }
+    prev.last().copied().unwrap_or(0)
+}
+
+/// The candidate that `word` is most likely a typo of: the closest one, at
+/// most a third of `word`'s length away (1 or 2 edits).
+fn closest<'c>(word: &str, candidates: impl IntoIterator<Item = &'c str>) -> Option<&'c str> {
+    let limit = (word.chars().count() / 3).clamp(1, 2);
+    candidates
+        .into_iter()
+        .map(|c| (edit_distance(word, c), c))
+        .filter(|&(d, _)| d > 0 && d <= limit)
+        .min_by_key(|&(d, _)| d)
+        .map(|(_, c)| c)
+}
+
+/// The long option that `name` (an unknown one, without `--`) is most
+/// likely a typo or an abbreviation of.
+fn suggest_long(name: &str, options: &[&'static str]) -> Option<&'static str> {
+    closest(name, options.iter().copied()).or_else(|| {
+        let mut prefixed = options.iter().filter(|long| long.starts_with(name));
+        match (prefixed.next(), prefixed.next()) {
+            (Some(&long), None) if name.chars().count() >= 2 => Some(long),
+            _ => None,
+        }
+    })
+}
+
+/// ` (did you mean '--NAME'?)` for an unknown `--name`, or nothing.
+fn did_you_mean(name: &str, options: &[&'static str]) -> String {
+    match suggest_long(name, options) {
+        Some(long) => format!(" (did you mean '--{long}'?)"),
+        None => String::new(),
+    }
+}
+
+/// The error for an unknown long option of the main command.
+fn unknown_long(name: &str) -> ArgError {
+    let hint = match SUBCOMMANDS.iter().find(|&&cmd| cmd == name) {
+        Some(cmd) => format!(" (did you mean 'domq {cmd}'?)"),
+        None => {
+            let longs: Vec<&'static str> = main_options().map(|o| o.long).collect();
+            did_you_mean(name, &longs)
+        }
+    };
+    ArgError::new(format!("unknown option '--{name}'{hint}"))
+}
+
+/// Element names that are one typo away from a subcommand, so a selector,
+/// not a misspelt `domq lint` (`link`) or `domq mcp` (`map`).
+const NEAR_SUBCOMMANDS: &[&str] = &["link", "line", "map", "main"];
+
+/// The subcommand that a first argument (which is not one) looks like a
+/// typo of.
+fn subcommand_typo(first: &str) -> Option<&'static str> {
+    if NEAR_SUBCOMMANDS.contains(&first) {
+        return None;
+    }
+    closest(first, SUBCOMMANDS.iter().copied())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Flag {
     Attribute,
     Text,
@@ -631,73 +847,27 @@ enum Flag {
 
 impl Flag {
     fn from_long(name: &str) -> Option<Flag> {
-        Some(match name {
-            "attribute" => Flag::Attribute,
-            "text" => Flag::Text,
-            "markdown" => Flag::Markdown,
-            "json" => Flag::Json,
-            "jsonl" => Flag::Jsonl,
-            "csv" => Flag::Csv,
-            "count" => Flag::Count,
-            "pretty" => Flag::Pretty,
-            "first" => Flag::First,
-            "ignore-whitespace" => Flag::IgnoreWhitespace,
-            "exit-status" => Flag::ExitStatus,
-            "extract" => Flag::Extract,
-            "links" => Flag::Links,
-            "meta" => Flag::Meta,
-            "outline" => Flag::Outline,
-            "remove-nodes" | "remove" => Flag::Remove,
-            "main" => Flag::Main,
-            "base" => Flag::Base,
-            "detect-base" => Flag::DetectBase,
-            "filename" | "file" => Flag::Filename,
-            "output" => Flag::Output,
-            "encoding" => Flag::Encoding,
-            "markdown-links" => Flag::MarkdownLinks,
-            "markdown-images" => Flag::MarkdownImages,
-            "markdown-drop-data-uris" => Flag::MarkdownDropDataUris,
-            "help" => Flag::Help,
-            "version" => Flag::Version,
-            _ => return None,
-        })
+        let name = ALIASES
+            .iter()
+            .find(|(alias, _)| *alias == name)
+            .map_or(name, |(_, long)| long);
+        FLAGS
+            .iter()
+            .find(|(_, opt)| opt.long == name)
+            .map(|&(flag, _)| flag)
     }
 
     fn from_short(c: char) -> Option<Flag> {
-        Some(match c {
-            'a' => Flag::Attribute,
-            't' => Flag::Text,
-            'm' => Flag::Markdown,
-            'j' => Flag::Json,
-            'c' => Flag::Count,
-            'p' => Flag::Pretty,
-            '1' => Flag::First,
-            'w' => Flag::IgnoreWhitespace,
-            'e' => Flag::Extract,
-            'r' => Flag::Remove,
-            'b' => Flag::Base,
-            'B' => Flag::DetectBase,
-            'f' => Flag::Filename,
-            'o' => Flag::Output,
-            'h' => Flag::Help,
-            'V' => Flag::Version,
-            _ => return None,
-        })
+        FLAGS
+            .iter()
+            .find(|(_, opt)| opt.short == Some(c))
+            .map(|&(flag, _)| flag)
     }
 
     fn takes_value(self) -> bool {
-        matches!(
-            self,
-            Flag::Attribute
-                | Flag::Extract
-                | Flag::Remove
-                | Flag::Base
-                | Flag::Filename
-                | Flag::Output
-                | Flag::Encoding
-                | Flag::MarkdownLinks
-                | Flag::MarkdownImages
-        )
+        FLAGS
+            .iter()
+            .any(|(flag, opt)| *flag == self && opt.value.is_some())
     }
 }
 
@@ -846,7 +1016,7 @@ mod tests {
 
     fn run(args: &[&str]) -> Options {
         match try_run(args) {
-            Ok(Command::Run(o)) => o,
+            Ok(Command::Run(o)) => *o,
             other => panic!("unexpected: {other:?}"),
         }
     }
@@ -1021,6 +1191,171 @@ mod tests {
         assert_eq!(err.help, "domq lint --help");
         // Only the first argument names the subcommand.
         assert_eq!(run(&["-c", "lint"]).selector, "lint");
+    }
+
+    /// The `--name` words in `help`.
+    fn long_flags_in(help: &str) -> std::collections::BTreeSet<&str> {
+        help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter_map(|word| word.strip_prefix("--"))
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn option_tables_match_the_help() {
+        let longs: std::collections::BTreeSet<&str> = main_options().map(|o| o.long).collect();
+        assert_eq!(long_flags_in(HELP), longs, "FLAGS and HELP disagree");
+        let lint: std::collections::BTreeSet<&str> = LINT_OPTIONS.iter().map(|o| o.long).collect();
+        assert_eq!(long_flags_in(LINT_HELP), lint, "LINT_OPTIONS and LINT_HELP");
+        for (help, opts) in [
+            (HELP, main_options().collect::<Vec<_>>()),
+            (LINT_HELP, LINT_OPTIONS.iter().collect()),
+        ] {
+            for opt in opts {
+                let mut spelled = match opt.short {
+                    Some(c) => format!("-{c}, --{}", opt.long),
+                    None => format!("    --{}", opt.long),
+                };
+                if let Some(value) = opt.value {
+                    spelled.push_str(&format!(" <{value}>"));
+                }
+                assert!(help.contains(&spelled), "help lacks {spelled:?}");
+            }
+        }
+        // Every alias names a documented option, and parsing agrees with the
+        // table on which options take a value.
+        for (alias, long) in ALIASES {
+            assert!(Flag::from_long(alias).is_some() && longs.contains(long));
+        }
+        for (flag, opt) in FLAGS {
+            assert_eq!(flag.takes_value(), opt.value.is_some(), "{}", opt.long);
+        }
+    }
+
+    #[test]
+    fn edit_distances() {
+        for (a, b, d) in [
+            ("", "", 0),
+            ("json", "json", 0),
+            ("", "abc", 3),
+            ("mardown", "markdown", 1),
+            ("jsno", "json", 1),
+            ("mian", "main", 1),
+            ("txet", "text", 1),
+            ("kitten", "sitting", 3),
+            ("ca", "abc", 3),
+            ("héllo", "hello", 1),
+        ] {
+            assert_eq!(edit_distance(a, b), d, "{a} {b}");
+            assert_eq!(edit_distance(b, a), d, "{b} {a}");
+        }
+    }
+
+    #[test]
+    fn did_you_mean_for_unknown_options() {
+        let message = |args: &[&str]| try_run(args).unwrap_err().to_string();
+        for (args, expected) in [
+            (
+                &["--mardown"][..],
+                "unknown option '--mardown' (did you mean '--markdown'?)",
+            ),
+            (
+                &["--jsno"],
+                "unknown option '--jsno' (did you mean '--json'?)",
+            ),
+            (
+                &["--exit-staus", "p"],
+                "unknown option '--exit-staus' (did you mean '--exit-status'?)",
+            ),
+            (
+                &["--markdown-link=footer"],
+                "unknown option '--markdown-link' (did you mean '--markdown-links'?)",
+            ),
+            // An unambiguous abbreviation.
+            (
+                &["--extr"],
+                "unknown option '--extr' (did you mean '--extract'?)",
+            ),
+            (
+                &["--remov", "nav"],
+                "unknown option '--remov' (did you mean '--remove-nodes'?)",
+            ),
+            // Nothing close, or several equally close.
+            (&["--verbose"], "unknown option '--verbose'"),
+            (&["--mark"], "unknown option '--mark'"),
+            (&["--x"], "unknown option '--x'"),
+            // A subcommand written as an option.
+            (
+                &["--lint"],
+                "unknown option '--lint' (did you mean 'domq lint'?)",
+            ),
+            // A long option with one dash, which would otherwise read as a
+            // bundle of short ones (`-t -e xt`, `-o utput`).
+            (
+                &["-text"],
+                "unknown option '-text' (did you mean '--text'?)",
+            ),
+            (
+                &["-output"],
+                "unknown option '-output' (did you mean '--output'?)",
+            ),
+            (&["-jsno"], "unknown option '-s' (did you mean '--json'?)"),
+            (&["-x"], "unknown option '-x'"),
+            (
+                &["lint", "--fromat", "json"],
+                "unknown lint option '--fromat' (did you mean '--format'?)",
+            ),
+            (
+                &["lint", "--quite"],
+                "unknown lint option '--quite' (did you mean '--quiet'?)",
+            ),
+            (&["lint", "-x"], "unknown lint option '-x'"),
+            (
+                &["mcp", "--hlep"],
+                "unexpected argument '--hlep' (domq mcp takes no options; did you mean '--help'?)",
+            ),
+            (
+                &["mcp", "--port"],
+                "unexpected argument '--port' (domq mcp takes no options)",
+            ),
+        ] {
+            assert_eq!(message(args), expected, "{args:?}");
+        }
+        // Bundles and attached values still work.
+        assert_eq!(run(&["-ahref"]).attribute.as_deref(), Some("href"));
+        assert_eq!(run(&["-tw1", "p"]).mode, Mode::Text);
+    }
+
+    #[test]
+    fn subcommand_typos_are_suggested_when_there_is_no_input() {
+        let hint = |args: &[&str]| {
+            let cmd = try_run(args).expect("parses");
+            terminal_input_hint(&cmd, true).map(|e| e.to_string())
+        };
+        for (word, cmd) in [("lnit", "lint"), ("lnt", "lint"), ("mpc", "mcp")] {
+            let Command::Run(opts) = try_run(&[word]).expect("parses") else {
+                panic!("{word} is a selector");
+            };
+            assert_eq!(opts.selector, word);
+            assert_eq!(opts.command_typo, Some(cmd), "{word}");
+            let hint = hint(&[word]).expect("a hint");
+            assert!(
+                hint.ends_with(&format!("did you mean 'domq {cmd}'?")),
+                "{hint}"
+            );
+        }
+        // Real elements, distant words, and later arguments are selectors.
+        for args in [
+            &["link"][..],
+            &["main"],
+            &["map"],
+            &["p"],
+            &["li"],
+            &["-t", "lnt"],
+        ] {
+            let hint = hint(args).expect("a hint");
+            assert!(!hint.contains("did you mean"), "{args:?}: {hint}");
+        }
     }
 
     #[test]

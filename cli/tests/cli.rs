@@ -503,6 +503,29 @@ fn usage_errors_exit_2() {
 }
 
 #[test]
+fn unknown_options_suggest_the_closest() {
+    for (args, message) in [
+        (
+            &["--mardown"][..],
+            "domq: unknown option '--mardown' (did you mean '--markdown'?)\n\
+             Try 'domq --help' for more information.\n",
+        ),
+        (
+            &["-text", "h1"],
+            "domq: unknown option '-text' (did you mean '--text'?)\n\
+             Try 'domq --help' for more information.\n",
+        ),
+        (
+            &["lint", "--quite"],
+            "domq: unknown lint option '--quite' (did you mean '--quiet'?)\n\
+             Try 'domq lint --help' for more information.\n",
+        ),
+    ] {
+        assert_eq!(usage_error(args, PAGE), message, "{args:?}");
+    }
+}
+
+#[test]
 fn output_formats_do_not_combine() {
     for (args, message) in [
         (&["-t", "-j"][..], "--text and --json cannot be combined"),
