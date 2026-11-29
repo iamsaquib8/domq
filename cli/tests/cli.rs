@@ -77,6 +77,43 @@ fn exit_status_is_opt_in_and_tracks_matches() {
 }
 
 #[test]
+fn exit_status_tracks_extracted_values() {
+    let html = "<p>a</p><p></p><p> </p>";
+    // Unscoped: one object, a match only when some field has a value.
+    let (out, _, code) = domq(&["--exit-status", "-e", "x=h1"], html);
+    assert_eq!((out.as_str(), code), ("{\"x\":null}\n", 1));
+    let (out, _, code) = domq(&["--exit-status", "-e", "x=h1[]", "-e", "y=p@id"], html);
+    assert_eq!((out.as_str(), code), ("{\"x\":[],\"y\":null}\n", 1));
+    assert_eq!(domq(&["-e", "x=h1"], html).2, 0);
+    assert_eq!(
+        domq(&["--exit-status", "-e", "x=h1", "-e", "y=p"], html).2,
+        0
+    );
+    assert_eq!(domq(&["--exit-status", "-e", "x=p[]"], html).2, 0);
+    // An empty string is a value, unless `-w` skips it.
+    assert_eq!(domq(&["--exit-status", "-e", "x=p:empty"], html).2, 0);
+    let (out, _, code) = domq(
+        &["--exit-status", "-w", "-e", "x=p:not(:first-child)"],
+        html,
+    );
+    assert_eq!((out.as_str(), code), ("{\"x\":null}\n", 1));
+
+    // Scoped: the same rule over every object, so no scope match is no value.
+    let cards = "<div class=card><h2>A</h2></div><div class=card></div>";
+    assert_eq!(domq(&["--exit-status", ".card", "-e", "n=h2"], cards).2, 0);
+    let (out, _, code) = domq(&["--exit-status", ".card", "-e", "p=.price"], cards);
+    assert_eq!((out.as_str(), code), ("[{\"p\":null},{\"p\":null}]\n", 1));
+    let (out, _, code) = domq(
+        &["--exit-status", "--jsonl", ".card", "-e", "p=.price[]"],
+        cards,
+    );
+    assert_eq!((out.as_str(), code), ("{\"p\":[]}\n{\"p\":[]}\n", 1));
+    let (out, _, code) = domq(&["--exit-status", ".missing", "-e", "n=h2"], cards);
+    assert_eq!((out.as_str(), code), ("[]\n", 1));
+    assert_eq!(domq(&[".card", "-e", "p=.price"], cards).2, 0);
+}
+
+#[test]
 fn exit_status_tracks_text_after_ignoring_whitespace() {
     let whitespace = "<span>   </span>";
     assert_eq!(
@@ -174,6 +211,25 @@ fn base_keeps_commas_inside_srcset_urls() {
             r#"<img srcset="a.png 1x,">"#
         ),
         "https://x.dev/a.png 1x\n"
+    );
+}
+
+#[test]
+fn base_resolves_object_data_only() {
+    let html = r#"<object data="chart.svg"></object><div data="x.svg"></div>"#;
+    assert_eq!(
+        ok(&["-b", "https://e.com/a/", "object"], html),
+        "<object data=\"https://e.com/a/chart.svg\"></object>\n"
+    );
+    // `data` is a URL only on `<object>`.
+    assert_eq!(
+        ok(&["-b", "https://e.com/a/", "div"], html),
+        "<div data=\"x.svg\"></div>\n"
+    );
+    let detected = r#"<base href="https://e.com/b/"><object data="c.pdf"></object>"#;
+    assert_eq!(
+        ok(&["-B", "-a", "data", "object"], detected),
+        "https://e.com/b/c.pdf\n"
     );
 }
 
@@ -364,6 +420,65 @@ fn pretty_output() {
         ok(&["-p", "ul"], PAGE),
         "<ul>\n  <li>one</li>\n  <li>two</li>\n</ul>\n"
     );
+    // Empty values keep their `=""`, as in `to_html` (#38).
+    assert_eq!(
+        ok(&["-p"], "<input value='' disabled>"),
+        "<input value=\"\" disabled=\"\">\n"
+    );
+}
+
+#[test]
+fn pretty_breaks_lines_only_around_blocks() {
+    assert_eq!(
+        ok(
+            &["-p"],
+            "<div><p>Hello <b>world</b>!</p><ul><li>a<li><i>b</i> c</ul><span>x</span><span>y</span></div>"
+        ),
+        "<div>\n  <p>Hello <b>world</b>!</p>\n  <ul>\n    <li>a</li>\n    <li><i>b</i> c</li>\n  </ul>\n  \
+         <span>x</span><span>y</span>\n</div>\n"
+    );
+}
+
+/// `-p` adds or drops whitespace only where it cannot change the text (#153).
+#[test]
+fn pretty_keeps_the_text() {
+    let mut pages = vec![
+        (
+            "inline".to_string(),
+            "<div><span>a</span><span>b</span></div>".to_string(),
+        ),
+        (
+            "long".to_string(),
+            "<p>Hello <b>world</b>, this is a sentence that is long enough to exceed \
+             the eighty character inline limit<i>!</i></p>"
+                .to_string(),
+        ),
+    ];
+    // The sample pages (skipped outside the repository).
+    let samples = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/pages"));
+    let in_repo = samples.is_dir();
+    let mut dirs = vec![samples];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "html") {
+                let html = std::fs::read_to_string(&path).expect("read page");
+                pages.push((path.display().to_string(), html));
+            }
+        }
+    }
+    assert!(!in_repo || pages.len() > 2, "no sample pages found");
+    for (name, html) in &pages {
+        let pretty = ok(&["-p"], html);
+        assert_eq!(ok(&["-t"], &pretty), ok(&["-t"], html), "{name}:\n{pretty}");
+        // Pretty-printing its own output changes nothing.
+        assert_eq!(ok(&["-p"], &pretty), pretty, "{name}");
+    }
 }
 
 #[test]
@@ -704,11 +819,76 @@ fn main_narrows_the_document() {
 }
 
 #[test]
-fn main_falls_back_to_the_whole_document() {
-    assert_eq!(
-        ok(&["--main", "-t"], "<nav><a href=/>Home</a></nav>"),
-        "Home\n"
+fn main_is_the_whole_document() {
+    // Selectors see the main element itself, and it is the output when
+    // there is no selector.
+    let (out, _, code) = domq(&["--main", "--exit-status", "-c", ".post"], ARTICLE);
+    assert_eq!((out.as_str(), code), ("1\n", 0));
+    let html = ok(&["--main"], ARTICLE);
+    assert!(
+        html.starts_with("<div class=\"post\">\n  <h1>") && html.ends_with("</p>\n</div>\n"),
+        "{html}"
     );
+    assert_eq!(domq(&["--main", "--exit-status"], ARTICLE).2, 0);
+}
+
+#[test]
+fn main_keeps_input_positions() {
+    // Not positions in a re-serialized copy of the main element.
+    let link = r#"<a href="rc">nothing is reference-counted</a>"#;
+    let at = ARTICLE.find(link).expect("link in ARTICLE");
+    let range = format!("\"source_range\":[{},{}]", at, at + link.len());
+    for args in [
+        &["--main", "--outline", "--jsonl"][..],
+        &["--main", "--outline", "-j", "p"],
+        &["-r", "nav", "--main", "--outline", "-j"],
+    ] {
+        let out = ok(args, ARTICLE);
+        assert!(out.contains(&range), "{args:?}: {out}");
+    }
+}
+
+#[test]
+fn main_keeps_a_document_that_is_the_content() {
+    // Paragraphs at the top level: `main_content()` is `None`, but there is
+    // something to read, so the whole document is kept.
+    let html = "<h1>Arena trees</h1>\
+        <p>An arena stores every node in one vector, and links them by index.</p>\
+        <p>Traversal is cheap, removal is a flag, and nothing is reference-counted.</p>";
+    let (out, _, code) = domq(&["--main", "--exit-status", "-t"], html);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("Arena trees\n\nAn arena"), "{out}");
+    assert!(out.contains("reference-counted"), "{out}");
+    assert_eq!(ok(&["--main", "-c", "p"], html), "2\n");
+}
+
+#[test]
+fn main_without_main_content_matches_nothing() {
+    let nav = "<nav><a href=/>Home</a></nav>";
+    let (out, err, code) = domq(&["--main", "--exit-status"], nav);
+    assert_eq!((out.as_str(), err.as_str(), code), ("", "", 1));
+    let (out, err, code) = domq(&["--main"], nav);
+    assert_eq!((out.as_str(), err.as_str(), code), ("", "", 0));
+    for args in [
+        &["-t"][..],
+        &["-m"],
+        &["a"],
+        &["-a", "href"],
+        &["--links"],
+        &["--outline"],
+        &["--csv"],
+        &["--jsonl", "a"],
+    ] {
+        let (out, _, code) = domq(&[&["--main", "--exit-status"][..], args].concat(), nav);
+        assert_eq!((out.as_str(), code), ("", 1), "{args:?}");
+    }
+    // Formats that always print a value print the empty one.
+    let (out, _, code) = domq(&["--main", "--exit-status", "-c", "a"], nav);
+    assert_eq!((out.as_str(), code), ("0\n", 1));
+    let (out, _, code) = domq(&["--main", "--exit-status", "-j", "a"], nav);
+    assert_eq!((out.as_str(), code), ("[]\n", 1));
+    let (out, _, code) = domq(&["--main", "--exit-status", "-e", "x=a", "-e", "all="], nav);
+    assert_eq!((out.as_str(), code), ("{\"x\":null,\"all\":\"\"}\n", 1));
 }
 
 #[test]

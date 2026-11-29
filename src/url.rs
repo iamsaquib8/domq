@@ -3,10 +3,13 @@
 //! without pulling in a URL crate.
 //!
 //! This is *reference resolution*, not a URL parser: it does not validate,
-//! percent-encode or normalize hosts. Like a browser, it ignores leading and
-//! trailing whitespace (and control characters), drops tabs and line breaks
-//! inside a URL, and reads `\` as `/` in `http`, `https`, `ftp`, `ws`, `wss`
-//! and `file` URLs.
+//! and it normalizes only a few things. Like a browser, it ignores leading
+//! and trailing whitespace (and control characters), drops tabs and line
+//! breaks inside a URL, reads `\` as `/` in `http`, `https`, `ftp`, `ws`,
+//! `wss` and `file` URLs, lower-cases the scheme and (in those schemes) the
+//! host, reads `%2e` as `.` in dot segments, and percent-encodes spaces. It
+//! does not encode other characters, convert international hosts to punycode,
+//! or drop default ports.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,11 +18,18 @@ use alloc::vec::Vec;
 /// browsers use for `href` and `src`).
 ///
 /// Leading and trailing whitespace is ignored and tabs and line breaks inside
-/// either URL are dropped, as in a browser. If `base` has no scheme (it is
-/// itself relative, or empty) there is nothing to anchor to, and the cleaned-up
-/// `reference` is returned unchanged. An absolute `reference` (one with a
-/// scheme, such as `mailto:` or `javascript:`) is returned as is, apart from
-/// removing `.`/`..` path segments.
+/// either URL are dropped, as in a browser. An absolute `reference` (one with
+/// a scheme, such as `https:` or `mailto:`) needs no base. If `base` has no
+/// scheme (it is itself relative, or empty) a relative `reference` has
+/// nothing to anchor to, and is returned cleaned up but otherwise unchanged.
+///
+/// `.` and `..` path segments are removed, `%2e` counting as `.` in them. An
+/// *opaque* path — a scheme other than the special ones below, with no `//`
+/// and a path not starting with `/`, as in `data:`, `mailto:`,
+/// `javascript:` or `urn:` URLs — is not made of segments and is kept as
+/// written. The result's scheme is lower-cased, and its host too in the
+/// special schemes (other hosts are opaque, as in a browser); spaces in its
+/// path (unless opaque), query and fragment become `%20`.
 ///
 /// In the *special* schemes `http`, `https`, `ftp`, `ws`, `wss` and `file`,
 /// browsers read a backslash as a slash, so `\\evil.example\x` or
@@ -27,6 +37,15 @@ use alloc::vec::Vec;
 /// every `\` before the query (`?`) or fragment (`#`) of such a URL — the
 /// reference when its own scheme is special, or a relative reference against
 /// a special-scheme base — becomes `/` here, even when `base` is schemeless.
+/// And a reference in the base's special scheme with no `//`, such as
+/// `https:foo` on an `https` page, is relative.
+///
+/// This covers what pages commonly contain, not the whole WHATWG URL
+/// standard: other characters are not percent-encoded, international hosts
+/// are not converted to punycode, default ports are kept, an empty path after
+/// a host stays empty (`https://example.com`, where a browser adds `/`), and a
+/// special scheme with no `//` that differs from the base's (`http:foo` on an
+/// `https` page, a browser's `http://foo/`) is kept as written.
 ///
 /// ```
 /// use domq::resolve_url;
@@ -41,47 +60,70 @@ use alloc::vec::Vec;
 /// assert_eq!(resolve_url("/docs/", "a.html"), "a.html");
 /// // `\` is `/` in http(s) URLs, as in a browser:
 /// assert_eq!(resolve_url(base, "/\\evil.example/x"), "https://evil.example/x");
+/// // Normalized as a browser would:
+/// assert_eq!(resolve_url(base, "HTTPS://CDN.Example.com/a b"), "https://cdn.example.com/a%20b");
+/// assert_eq!(resolve_url(base, "%2e%2e/x"), "https://example.com/x");
+/// assert_eq!(resolve_url(base, "https:x"), "https://example.com/blog/x");
+/// // Opaque paths are kept:
+/// assert_eq!(resolve_url(base, "data:text/plain,a/../b"), "data:text/plain,a/../b");
 /// ```
 pub fn resolve_url(base: &str, reference: &str) -> String {
     let base = slashes(clean(base), None);
     let base_scheme = scheme(&base);
     let reference = slashes(clean(reference), base_scheme);
-    let b = Parts::split(&base);
-    if b.scheme.is_none() {
+    let mut b = Parts::split(&base);
+    // The base's own dot segments go first, so its directory is right
+    // (`/a/%2e%2e` is `/`, whose directory is `/`, not `/a/`).
+    if !b.is_opaque() {
+        b.path = remove_dot_segments(&b.path);
+    }
+    let mut r = Parts::split(&reference);
+    // `https:foo` on an `https` page is relative (RFC 3986's non-strict
+    // reading), but browsers only read it so in the special schemes.
+    if r.authority.is_none()
+        && let (Some(rs), Some(bs)) = (r.scheme, b.scheme)
+        && is_special(rs)
+        && rs.eq_ignore_ascii_case(bs)
+    {
+        r.scheme = None;
+    }
+    // An absolute reference needs no base; a relative one cannot be anchored
+    // to a base without a scheme.
+    if r.scheme.is_none() && b.scheme.is_none() {
         return reference;
     }
-    let r = Parts::split(&reference);
 
     let mut t = Parts {
         scheme: b.scheme,
         authority: b.authority,
-        path: String::new(),
+        path: r.path,
         query: r.query,
         fragment: r.fragment,
     };
     if r.scheme.is_some() {
         t.scheme = r.scheme;
         t.authority = r.authority;
-        t.path = remove_dot_segments(&r.path);
     } else if r.authority.is_some() {
         t.authority = r.authority;
-        t.path = remove_dot_segments(&r.path);
-    } else if r.path.is_empty() {
-        t.path = b.path.clone();
+    } else if t.path.is_empty() {
+        t.path = b.path;
         t.query = r.query.or(b.query);
-    } else if r.path.starts_with('/') {
-        t.path = remove_dot_segments(&r.path);
-    } else {
+    } else if !t.path.starts_with('/') {
         let mut merged = String::new();
         if b.authority.is_some() && b.path.is_empty() {
             merged.push('/');
         } else if let Some(dir) = b.path.rfind('/').and_then(|i| b.path.get(..=i)) {
             merged.push_str(dir);
         }
-        merged.push_str(&r.path);
-        t.path = remove_dot_segments(&merged);
+        merged.push_str(&t.path);
+        t.path = merged;
     }
-    t.join()
+    // An opaque path (`data:…`, `mailto:…`) is not made of segments.
+    let opaque = t.is_opaque();
+    if !opaque {
+        t.path = remove_dot_segments(&t.path);
+    }
+    t.join(opaque)
 }
 
 /// Resolve every URL in a `srcset` attribute value (`"a.png 1x, b.png 2x"`)
@@ -192,8 +234,9 @@ pub(crate) fn clean(url: &str) -> String {
         .collect()
 }
 
-/// A URL on its own, cleaned up as [`resolve_url`] does with a reference it
-/// cannot anchor: [`clean`], and `\` read as `/` if its scheme is special.
+/// A URL on its own, cleaned up as [`resolve_url`] does with a relative
+/// reference it cannot anchor: [`clean`], and `\` read as `/` if its scheme
+/// is special.
 pub(crate) fn normalize(url: &str) -> String {
     slashes(clean(url), None)
 }
@@ -281,27 +324,62 @@ impl<'a> Parts<'a> {
         }
     }
 
-    fn join(&self) -> String {
+    /// Whether the path is *opaque*, as in `data:`, `mailto:`, `javascript:`
+    /// or `urn:` URLs: a non-special scheme with no authority and a path that
+    /// does not start with `/`.
+    fn is_opaque(&self) -> bool {
+        self.authority.is_none()
+            && !self.path.starts_with('/')
+            && self.scheme.is_some_and(|s| !is_special(s))
+    }
+
+    /// The URL as a string, normalized as browsers serialize it: the scheme
+    /// lower-cased, the host too in special schemes (other hosts are opaque),
+    /// and spaces percent-encoded, except in the path if it is `opaque`.
+    fn join(&self, opaque: bool) -> String {
         let mut out = String::new();
+        let special = self.scheme.is_some_and(is_special);
         if let Some(s) = self.scheme {
             out.push_str(s);
+            out.make_ascii_lowercase(); // only the scheme so far
             out.push(':');
         }
         if let Some(a) = self.authority {
             out.push_str("//");
+            // The user name and password, up to the last `@`, keep their case.
+            let host = a.rfind('@').map_or(0, |at| at + 1);
+            let host = out.len() + host;
             out.push_str(a);
+            if special && let Some(host) = out.get_mut(host..) {
+                host.make_ascii_lowercase();
+            }
         }
-        out.push_str(&self.path);
+        if opaque {
+            out.push_str(&self.path);
+        } else {
+            // Without a host, a path starting `//` would read back as one:
+            // `/.` keeps it a path, as browsers serialize it.
+            if self.authority.is_none() && self.path.starts_with("//") {
+                out.push_str("/.");
+            }
+            push_spaces_encoded(&mut out, &self.path);
+        }
         if let Some(q) = self.query {
             out.push('?');
-            out.push_str(q);
+            push_spaces_encoded(&mut out, q);
         }
         if let Some(f) = self.fragment {
             out.push('#');
-            out.push_str(f);
+            push_spaces_encoded(&mut out, f);
         }
         out
     }
+}
+
+/// Push `s` with each space as `%20`, as browsers encode spaces in the path,
+/// query and fragment.
+fn push_spaces_encoded(out: &mut String, s: &str) {
+    out.push_str(&s.replace(' ', "%20"));
 }
 
 /// `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`
@@ -311,7 +389,8 @@ fn is_scheme(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// RFC 3986 §5.2.4, segment-wise.
+/// RFC 3986 §5.2.4, segment-wise. As in browsers, `%2e` (in any case) counts
+/// as a `.` in a dot segment, so `%2e%2e` and `.%2E` are `..`.
 fn remove_dot_segments(path: &str) -> String {
     let (absolute, body) = match path.strip_prefix('/') {
         Some(body) => (true, body),
@@ -320,13 +399,13 @@ fn remove_dot_segments(path: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let mut segments = body.split('/').peekable();
     while let Some(seg) = segments.next() {
-        match seg {
-            "." => {}
-            ".." => {
+        match strip_dot(seg) {
+            Some("") => {}
+            Some(rest) if strip_dot(rest) == Some("") => {
                 out.pop();
             }
-            s => {
-                out.push(s);
+            _ => {
+                out.push(seg);
                 continue;
             }
         }
@@ -345,4 +424,14 @@ fn remove_dot_segments(path: &str) -> String {
         joined.push_str(seg);
     }
     joined
+}
+
+/// `segment` after a leading `.` or `%2e` (any case), if it starts with one.
+fn strip_dot(segment: &str) -> Option<&str> {
+    segment.strip_prefix('.').or_else(|| {
+        segment
+            .get(..3)
+            .filter(|dot| dot.eq_ignore_ascii_case("%2e"))
+            .and_then(|_| segment.get(3..))
+    })
 }

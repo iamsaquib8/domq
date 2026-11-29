@@ -11,6 +11,11 @@
 //! into one. Such a `</script` is written `<\/script`, so the output never
 //! closes the element early. A parsed document never has one (the tokenizer
 //! ends the content at the end tag), so its output is unchanged.
+//!
+//! Nothing ends `<plaintext>`: everything after its start tag is its text.
+//! So no end tag is written for it or for the elements around it, and its
+//! content is written as it is. Nodes an edit put after it are still written,
+//! and read back as part of its text, as a browser would read them.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -79,7 +84,11 @@ impl<'a> NodeRef<'a> {
             child = c.prev_sibling();
         }
         process(&mut out, &mut stack);
-        if let Some(tag) = self.tag_name().filter(|t| tags::ends_only_at_end_tag(t)) {
+        // `<plaintext>` content is written as it is: nothing can end it.
+        if let Some(tag) = self
+            .tag_name()
+            .filter(|&t| tags::ends_only_at_end_tag(t) && t != "plaintext")
+        {
             neutralize_end_tags(&mut out, 0, tag);
         }
         out
@@ -145,14 +154,15 @@ fn write_open<'a>(
         NodeKind::Element { tag } => {
             out.push('<');
             out.push_str(tag);
+            // Always `name="value"`, as browsers serialize: the tree keeps
+            // `alt` and `alt=""` alike, and `alt=""` is the form that says
+            // "decorative" to linters. `disabled=""` is still `disabled`.
             for (k, v) in node.attributes() {
                 out.push(' ');
                 out.push_str(k);
-                if !v.is_empty() {
-                    out.push_str("=\"");
-                    escape_attr(out, v);
-                    out.push('"');
-                }
+                out.push_str("=\"");
+                escape_attr(out, v);
+                out.push('"');
             }
             out.push('>');
             if tags::is_void(tag) {
@@ -168,12 +178,19 @@ fn write_open<'a>(
             {
                 out.push('\n');
             }
-            stack.push(if text_only.is_none() && tags::ends_only_at_end_tag(tag) {
+            if text_only.is_none() && tags::ends_only_at_end_tag(tag) {
                 *text_only = Some(out.len());
-                Step::CloseTextOnly(tag)
+                if tag == "plaintext" {
+                    // The rest of the output is its text, which never ends:
+                    // an end tag, its own or an ancestor's, would be text.
+                    // It stays `text_only`, so nothing in it is rewritten.
+                    stack.retain(|s| matches!(s, Step::Open(_)));
+                } else {
+                    stack.push(Step::CloseTextOnly(tag));
+                }
             } else {
-                Step::Close(tag)
-            });
+                stack.push(Step::Close(tag));
+            }
             // Push children in reverse so they emit in document order.
             let mut child = node.last_child();
             while let Some(c) = child {

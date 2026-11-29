@@ -304,6 +304,52 @@ fn author_sources() {
 }
 
 #[test]
+fn relative_article_author_is_a_link() {
+    // A relative or protocol-relative `article:author` is a profile link, not
+    // a name: the byline's text wins, and the link is the last resort (#35).
+    let author = |html: &str| parse(html).metadata().author;
+    let links = [
+        "/author/alice",
+        "//example.com/author/alice",
+        "./alice",
+        "../authors/alice",
+        "?author=alice",
+        "#alice",
+        "www.example.com/alice",
+        "example.com/author/alice",
+        " /author/alice ",
+    ];
+    for link in links {
+        let meta = format!(r#"<meta property="article:author" content="{link}">"#);
+        let byline = r#"<p>By <a rel=author href="/author/alice">Alice Smith</a></p>"#;
+        assert_eq!(
+            author(&format!("{meta}{byline}")),
+            s("Alice Smith"),
+            "{link:?}"
+        );
+        assert_eq!(author(&meta), s(link.trim()), "{link:?}");
+        // `<meta name=author>` still comes first.
+        let named = format!(r#"<meta name=author content="Ann">{meta}{byline}"#);
+        assert_eq!(author(&named), s("Ann"), "{link:?}");
+    }
+    // Names stay names, even next to a byline.
+    for name in [
+        "Alice Smith",
+        "José Álvarez",
+        "李小龙",
+        "Smith, J. & Lee, K.",
+        "@alice",
+        "Dr. A. Smith",
+        "alice@example.com",
+        "Smith / Jones",
+    ] {
+        let html =
+            format!(r#"<meta property="article:author" content="{name}"><a rel=author>Bob</a>"#);
+        assert_eq!(author(&html), s(name), "{name:?}");
+    }
+}
+
+#[test]
 fn published_sources() {
     let date = |html: &str| parse(html).metadata().published;
     assert_eq!(

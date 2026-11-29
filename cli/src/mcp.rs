@@ -747,14 +747,22 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-/// The parsed `html`: URLs made absolute when `base_url` is given, then
-/// narrowed to the main content with `main`.
+/// The URL that `dom`'s relative URLs resolve against: [`Dom::base_url`],
+/// the page's `<base href>` resolved against `page` (the `base_url`
+/// argument). Without `page` it is the `<base href>` alone, when that is
+/// absolute, as in `links`; a relative one has nothing to anchor to.
+fn base(dom: &Dom, page: Option<&str>) -> Option<String> {
+    dom.base_url(page)
+        .filter(|base| page.is_some() || crate::args::is_absolute_url(base))
+}
+
+/// The parsed `html`: URLs made absolute when there is a base URL (see
+/// [`base`]), then narrowed to the main content with `main`.
 fn document(args: &Args<'_>) -> Result<Dom, String> {
     let mut dom = domq::parse(args.required_str("html")?);
-    if let Some(page) = args.base_url()?
-        && let Some(base) = dom.base_url(Some(page))
-    {
-        crate::absolutize(&mut dom, &base, Some(page));
+    let page = args.base_url()?;
+    if let Some(base) = base(&dom, page) {
+        crate::absolutize(&mut dom, &base, page);
     }
     if args.flag("main")?
         && let Some(main) = dom.main_content().map(|m| m.to_html())
@@ -911,8 +919,8 @@ fn extract_fields(args: &Args<'_>) -> Result<Output, String> {
     let compiled = extract::compile(&fields).map_err(|e| e.replacen("--extract ", "field ", 1))?;
     let dom = document(args)?;
     let results = match selected(&dom, args)? {
-        None => vec![extract::object(&dom, &compiled, false)],
-        Some(scopes) => extract::scoped_objects(&dom, &scopes, &compiled, false),
+        None => vec![extract::object(&dom, &compiled, false).0],
+        Some(scopes) => extract::scoped_objects(&dom, &scopes, &compiled, false).0,
     };
     let mut out = json::Object::default();
     out.field("results", &json::array(results));
@@ -975,7 +983,7 @@ fn links(args: &Args<'_>) -> Result<Output, String> {
 
 fn metadata(args: &Args<'_>) -> Result<Output, String> {
     let dom = domq::parse(args.required_str("html")?);
-    let base = args.base_url()?.and_then(|page| dom.base_url(Some(page)));
+    let base = base(&dom, args.base_url()?);
     Ok(Output::json(crate::meta_json(&dom, base.as_deref())))
 }
 
@@ -1509,6 +1517,73 @@ mod tests {
             lint.to_json()
         );
         assert!(lint.to_json().contains("img-alt"));
+    }
+
+    /// Without `base_url`, an absolute `<base href>` resolves URLs in every
+    /// tool, as `links` already did; a relative one, or none, leaves them as
+    /// written (#42).
+    #[test]
+    fn base_href_counts_without_base_url() {
+        let page = |base: &str| {
+            format!(
+                r#"<head>{base}<link rel=canonical href="c.html"></head><p><a href="x.html">X</a></p>"#
+            )
+        };
+        let args = |html: &str, extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(html));
+        let canonical = |html: &str, extra: &str| {
+            let meta = call("metadata", &args(html, extra));
+            let meta = meta.get("structuredContent").unwrap();
+            meta.get("canonical")
+                .and_then(Value::as_str)
+                .map(String::from)
+        };
+        // The tools that take `base_url`, and `select`, which does not.
+        let tools = |html: &str, extra: &str| {
+            [
+                text_of(&call("markdown", &args(html, extra))),
+                text_of(&call(
+                    "extract",
+                    &args(html, &format!(r#","fields":{{"u":"a@href"}}{extra}"#)),
+                )),
+                text_of(&call("chunks", &args(html, extra))),
+                text_of(&call("links", &args(html, extra))),
+            ]
+        };
+        let select = |html: &str| {
+            text_of(&call(
+                "select",
+                &args(html, r#","selector":"a","include_html":true"#),
+            ))
+        };
+
+        let absolute = page(r#"<base href="https://e.com/d/">"#);
+        assert_eq!(
+            canonical(&absolute, "").as_deref(),
+            Some("https://e.com/d/c.html")
+        );
+        for out in tools(&absolute, "").into_iter().chain([select(&absolute)]) {
+            assert!(out.contains("https://e.com/d/x.html"), "{out}");
+        }
+        // With `base_url`, a relative `<base href>` resolves against it.
+        let relative = page(r#"<base href="/d/">"#);
+        let with_page = r#","base_url":"https://p.com/a/b""#;
+        assert_eq!(
+            canonical(&relative, with_page).as_deref(),
+            Some("https://p.com/d/c.html")
+        );
+        for out in tools(&relative, with_page) {
+            assert!(out.contains("https://p.com/d/x.html"), "{out}");
+        }
+        // Without it, a relative `<base href>` or none changes nothing.
+        for html in [relative, page("")] {
+            assert_eq!(canonical(&html, "").as_deref(), Some("c.html"));
+            let [markdown, extract, chunks, _] = tools(&html, "");
+            assert_eq!(markdown, "[X](x.html)");
+            assert_eq!(extract, r#"{"results":[{"u":"x.html"}]}"#);
+            assert!(chunks.contains("[X](x.html)"), "{chunks}");
+            let select = select(&html);
+            assert!(select.contains(r#"href=\"x.html\""#), "{select}");
+        }
     }
 
     #[test]

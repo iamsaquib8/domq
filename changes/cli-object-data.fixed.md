@@ -1,0 +1,1 @@
+CLI: `-b` / `-B` (and the MCP server's `base_url`) also make `<object data="...">` absolute, as `Dom::resources` already reads it. A `data` attribute on any other element is left alone ([#39](https://github.com/iamsaquib8/domq/issues/39)).

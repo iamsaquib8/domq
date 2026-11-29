@@ -87,18 +87,22 @@ pub fn compile(fields: &[Field]) -> Result<Vec<Compiled<'_>>, String> {
         .collect()
 }
 
-/// The JSON object for `fields`, evaluated over the whole document. With
-/// `skip_blank`, empty or whitespace-only values are skipped (`-w`).
-pub fn object(dom: &Dom, fields: &[Compiled<'_>], skip_blank: bool) -> String {
+/// The JSON object for `fields`, evaluated over the whole document, and
+/// whether any field [has a value](has_value). With `skip_blank`, empty or
+/// whitespace-only values are skipped (`-w`).
+pub fn object(dom: &Dom, fields: &[Compiled<'_>], skip_blank: bool) -> (String, bool) {
     let mut obj = json::Object::default();
+    let mut found = false;
     for f in fields {
-        obj.field(&f.field.name, &field_json(dom, None, f, skip_blank));
+        let value = field_json(dom, None, f, skip_blank);
+        found |= has_value(&value);
+        obj.field(&f.field.name, &value);
     }
-    obj.finish()
+    (obj.finish(), found)
 }
 
 /// One JSON object per scope element, with `fields` evaluated inside it
-/// (see [`object`]).
+/// (see [`object`]), and whether any field of any object has a value.
 ///
 /// Scopes may nest (`div` on nested `<div>`s), so a field's selector does not
 /// search each scope's subtree — that is O(nodes × depth). It runs once over
@@ -111,9 +115,9 @@ pub fn scoped_objects<'d>(
     scopes: &[NodeRef<'d>],
     fields: &[Compiled<'_>],
     skip_blank: bool,
-) -> Vec<String> {
+) -> (Vec<String>, bool) {
     if scopes.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let layout = Layout::new(dom);
     let mut indexes: Vec<Option<Index<'d>>> = fields
@@ -123,7 +127,8 @@ pub fn scoped_objects<'d>(
             _ => None,
         })
         .collect();
-    scopes
+    let mut found = false;
+    let objects = scopes
         .iter()
         .map(|&scope| {
             let mut obj = json::Object::default();
@@ -132,11 +137,19 @@ pub fn scoped_objects<'d>(
                     Some(index) => index.json(layout.inside(scope), f, skip_blank),
                     None => field_json(dom, Some(scope), f, skip_blank),
                 };
+                found |= has_value(&value);
                 obj.field(&f.field.name, &value);
             }
             obj.finish()
         })
-        .collect()
+        .collect();
+    (objects, found)
+}
+
+/// Whether a field's JSON value is a value: neither `null` (no match, or
+/// none with the attribute) nor `[]` (no matches at all).
+fn has_value(json: &str) -> bool {
+    json != "null" && json != "[]"
 }
 
 /// One field's JSON value inside `scope` (the whole document when `None`).
@@ -453,15 +466,19 @@ mod tests {
         scopes: &[NodeRef<'_>],
         fields: &[Compiled<'_>],
         ws: bool,
-    ) -> Vec<String> {
-        let object = |scope| {
+    ) -> (Vec<String>, bool) {
+        let mut found = false;
+        let mut object = |scope| {
             let mut obj = json::Object::default();
             for f in fields {
-                obj.field(&f.field.name, &field_json(dom, Some(scope), f, ws));
+                let value = field_json(dom, Some(scope), f, ws);
+                found |= has_value(&value);
+                obj.field(&f.field.name, &value);
             }
             obj.finish()
         };
-        scopes.iter().map(|&s| object(s)).collect()
+        let objects = scopes.iter().map(|&s| object(s)).collect();
+        (objects, found)
     }
 
     #[test]

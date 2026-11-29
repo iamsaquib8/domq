@@ -208,11 +208,9 @@ fn to_html(tree: &Replay) -> String {
                     for (k, v) in attrs {
                         out.push(' ');
                         out.push_str(k);
-                        if !v.is_empty() {
-                            out.push_str("=\"");
-                            escape(&mut out, v, true);
-                            out.push('"');
-                        }
+                        out.push_str("=\"");
+                        escape(&mut out, v, true);
+                        out.push('"');
                     }
                     out.push('>');
                     if is_void(name) {

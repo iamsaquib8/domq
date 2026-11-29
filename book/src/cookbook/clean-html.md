@@ -129,9 +129,9 @@ domq -r 'style, header, footer, #comments, .share, [style*="display:none"]' \
      -b https://blog.example/arena-trees article < post.html
 ```
 
-It prints the same article. Add `-p` to pretty-print it (each element on its
-own line, indented) when whitespace does not matter; the CLI cannot strip
-attributes or unwrap elements.
+It prints the same article. Add `-p` to pretty-print it (each block on its own
+line, indented; text and inline elements stay together, so it reads the
+same); the CLI cannot strip attributes or unwrap elements.
 
 ## Unwrap, rename, wrap
 

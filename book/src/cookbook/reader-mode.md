@@ -123,8 +123,11 @@ Traversal is cheap, removal is a flag, and nothing is reference-counted.
 ```
 
 When no container stands out, `main_content()` gives `None` (`undefined` in
-JavaScript, and the CLI keeps the whole page): fall back to the whole
-document, as the Rust line above does.
+JavaScript): fall back to the whole document, as the Rust line above does.
+`domq --main` does the same when the page's top level holds the text, and
+prints nothing (exiting 1 with `--exit-status`) when there is nothing to
+read, such as a page of only links; `Dom::has_main_content()` tells the two
+apart.
 
 ## Chunks for embeddings
 

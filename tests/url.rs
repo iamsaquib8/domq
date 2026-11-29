@@ -51,7 +51,9 @@ fn rfc3986_examples() {
         ("g?y/../x", "http://a/b/c/g?y/../x"),
         ("g#s/./x", "http://a/b/c/g#s/./x"),
         ("g#s/../x", "http://a/b/c/g#s/../x"),
-        ("http:g", "http:g"), // strict parsers
+        // RFC 3986 allows `http:g` for strict parsers; browsers read a special
+        // scheme that matches the base's as relative.
+        ("http:g", "http://a/b/c/g"),
     ];
     for (reference, want) in cases {
         assert_eq!(
@@ -109,6 +111,158 @@ fn other_schemes_pass_through() {
     assert_eq!(resolve_url(base, "a/b:c"), "https://x.dev/a/b:c");
 }
 
+/// Opaque paths — a non-special scheme with no `//` authority and a path that
+/// does not start with `/` — are not hierarchical, so browsers keep `.` and
+/// `..` in them (#71).
+#[test]
+fn opaque_paths_are_kept_verbatim() {
+    let base = "https://example.com/a/b?q#f";
+    for url in [
+        "data:text/plain,a/../b",
+        "data:text/plain,a/./b",
+        "data:image/svg+xml,<svg><path d='M0/./1'/></svg>",
+        "data:text/plain,a b/../c",
+        "javascript:void(0)/../x",
+        "javascript:a/./b",
+        "mailto:x/../y@z",
+        "mailto:a/./b@c?subject=x/../y",
+        "urn:a/./b/../c",
+        "urn:isbn:0-486-27557-4",
+        "tel:1234567890",
+        "foo:",
+    ] {
+        assert_eq!(resolve_url(base, url), url, "resolving {url:?}");
+        assert_eq!(resolve_url("", url), url, "{url:?} without a base");
+    }
+    // Only the scheme is lower-cased, and spaces are encoded in the query and
+    // fragment as in any URL, but not in the path.
+    assert_eq!(resolve_url(base, "MAILTO:X/../Y@Z"), "mailto:X/../Y@Z");
+    assert_eq!(
+        resolve_url(base, "data:text/plain,a b/../c?d e#f g"),
+        "data:text/plain,a b/../c?d%20e#f%20g"
+    );
+    // A non-special scheme with a path that starts with `/`, or with an
+    // authority, is hierarchical: dot segments go.
+    assert_eq!(resolve_url(base, "foo:/a/../b"), "foo:/b");
+    assert_eq!(resolve_url(base, "foo://h/a/./b/../c"), "foo://h/a/c");
+    // A fragment or query on an opaque base keeps its path too.
+    assert_eq!(resolve_url("about:blank", "#x"), "about:blank#x");
+    assert_eq!(
+        resolve_url("data:text/plain,a/../b", "#x"),
+        "data:text/plain,a/../b#x"
+    );
+}
+
+/// Rows modeled on the web-platform-tests `urltestdata.json` suite that
+/// browsers run against the WHATWG URL standard (#109).
+#[test]
+fn whatwg_url_rows() {
+    let page = "https://example.com/dir/page.html?x=1#frag";
+    let wpt = "http://example.org/foo/bar"; // urltestdata's usual base
+    let cases = [
+        // The scheme is always lower-cased, the host in special schemes.
+        (page, "HTTP://A.COM/x", "http://a.com/x"),
+        (wpt, "http://ExAmPlE.CoM/x", "http://example.com/x"),
+        (
+            wpt,
+            "HTTPS://User:Pass@EXAMPLE.com:8080/P",
+            "https://User:Pass@example.com:8080/P",
+        ),
+        (wpt, "FILE://HOST/X", "file://host/X"),
+        // Other hosts are opaque: only the scheme changes.
+        (wpt, "SC://EXAMPLE.com/X", "sc://EXAMPLE.com/X"),
+        // A special scheme that matches the base's, with no `//`, is relative.
+        (page, "https:foo", "https://example.com/dir/foo"),
+        (page, "HTTPS:foo", "https://example.com/dir/foo"),
+        (wpt, "http:foo.com", "http://example.org/foo/foo.com"),
+        (
+            wpt,
+            "http:example.com/",
+            "http://example.org/foo/example.com/",
+        ),
+        (wpt, "http:/example.com/", "http://example.org/example.com/"),
+        (wpt, "http::@c:29", "http://example.org/foo/:@c:29"),
+        (wpt, "http:", "http://example.org/foo/bar"),
+        (wpt, "http:?q", "http://example.org/foo/bar?q"),
+        (wpt, "http://example.com/x", "http://example.com/x"),
+        // ... but not in other schemes.
+        ("foo://h/p", "foo:bar", "foo:bar"),
+        (
+            wpt,
+            "madeupscheme:/example.com/",
+            "madeupscheme:/example.com/",
+        ),
+        (wpt, "mailto:/example.com/", "mailto:/example.com/"),
+        (wpt, "data:/example.com/", "data:/example.com/"),
+        (wpt, "javascript:/example.com/", "javascript:/example.com/"),
+        (
+            wpt,
+            "ssh://example.com/foo/bar.git",
+            "ssh://example.com/foo/bar.git",
+        ),
+        (wpt, "data:text/html,test#test", "data:text/html,test#test"),
+        // `%2e` is a `.` in a dot segment, in any case; not inside a name.
+        (page, "%2e%2e/x", "https://example.com/x"),
+        (page, "%2E%2E/x", "https://example.com/x"),
+        (page, ".%2e/x", "https://example.com/x"),
+        (page, "%2e./x", "https://example.com/x"),
+        (page, "%2e/x", "https://example.com/dir/x"),
+        (wpt, "http://example.com/foo/%2e", "http://example.com/foo/"),
+        (
+            wpt,
+            "http://example.com/foo/%2e%2",
+            "http://example.com/foo/%2e%2",
+        ),
+        (
+            wpt,
+            "http://example.com/foo/%2e./%2e%2e/.%2e/%2e.bar",
+            "http://example.com/%2e.bar",
+        ),
+        (wpt, "http://www/foo%2Ehtml", "http://www/foo%2Ehtml"),
+        (wpt, "http://example.com////../..", "http://example.com//"),
+        (
+            wpt,
+            "http://example.com/foo/bar//../..",
+            "http://example.com/foo/",
+        ),
+        (wpt, "/a%2fc", "http://example.org/a%2fc"),
+        // Spaces in the path, query and fragment are percent-encoded.
+        (page, "https://x.com/a b", "https://x.com/a%20b"),
+        (page, "a b?c d", "https://example.com/dir/a%20b?c%20d"),
+        (wpt, "/a/ /c", "http://example.org/a/%20/c"),
+        (
+            wpt,
+            "http://f:21/ b ? d # e ",
+            "http://f:21/%20b%20?%20d%20#%20e",
+        ),
+        ("https://x.com/a b", "#c", "https://x.com/a%20b#c"),
+        // The base is read the same way.
+        ("HTTP://X.COM/a/./b/../c", "#d", "http://x.com/a/c#d"),
+    ];
+    for (base, input, want) in cases {
+        assert_eq!(
+            resolve_url(base, input),
+            want,
+            "resolving {input:?} against {base:?}"
+        );
+    }
+}
+
+/// An absolute reference does not need a base, so it is normalized the same
+/// way without one; a relative reference that cannot be anchored is returned
+/// as written.
+#[test]
+fn absolute_references_are_normalized_without_a_base() {
+    for base in ["", "/docs/"] {
+        assert_eq!(
+            resolve_url(base, "HTTP://A.COM/x/../y z"),
+            "http://a.com/y%20z"
+        );
+        assert_eq!(resolve_url(base, "https:foo"), "https:foo");
+        assert_eq!(resolve_url(base, "a b/../c"), "a b/../c");
+    }
+}
+
 #[test]
 fn backslashes_are_slashes_in_special_schemes() {
     // Browsers read `\` as `/` in http(s), ftp, ws(s) and file URLs, so these
@@ -126,7 +280,7 @@ fn backslashes_are_slashes_in_special_schemes() {
             r"https://evil.example\@good.example/",
             "https://evil.example/@good.example/",
         ),
-        (r"HTTPS:\\X.example\p", "HTTPS://X.example/p"),
+        (r"HTTPS:\\X.example\p", "https://x.example/p"),
         (r"ws:\\h\p", "ws://h/p"),
         (r"file:\\server\share", "file://server/share"),
         // Not in the query or fragment.
@@ -247,4 +401,28 @@ fn srcset_descriptors_keep_parentheses() {
         resolve_srcset("https://x.dev/", "a.png\t\n 2x"),
         "https://x.dev/a.png 2x"
     );
+}
+
+#[test]
+fn base_dot_segments_and_hostless_double_slash_paths() {
+    // The base's own dot segments are removed before its directory is taken.
+    assert_eq!(
+        resolve_url("https://example.com/a/%2e%2e", "child"),
+        "https://example.com/child"
+    );
+    assert_eq!(
+        resolve_url("https://example.com/a/..", "child"),
+        "https://example.com/child"
+    );
+    assert_eq!(
+        resolve_url("https://example.com/a/b/.", "c"),
+        "https://example.com/a/b/c"
+    );
+    // An opaque base path is not made of segments.
+    assert_eq!(resolve_url("data:a/../b", "#x"), "data:a/../b#x");
+    // A host-less path that starts `//` after dot removal keeps a `/.` so it
+    // does not read back as a host.
+    assert_eq!(resolve_url("", "foo:/%2e//host/path"), "foo:/.//host/path");
+    assert_eq!(resolve_url("", "foo:/.//host/path"), "foo:/.//host/path");
+    assert_eq!(resolve_url("", "foo://host/path"), "foo://host/path");
 }

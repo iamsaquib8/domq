@@ -61,6 +61,7 @@ strip = true
 # …); without them wasm-opt rejects the module.
 wasm-opt = [
     "-Oz",
+    "--converge",
     "--enable-bulk-memory",
     "--enable-sign-ext",
     "--enable-nontrapping-float-to-int",

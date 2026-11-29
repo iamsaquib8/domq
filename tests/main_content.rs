@@ -463,3 +463,29 @@ fn wide_documents_are_fine() {
     let html = format!("<body>{}</body>", "<div><p>a, b</p></div>".repeat(50_000));
     let _ = parse(&html).main_content();
 }
+
+#[test]
+fn has_main_content_tells_the_none_cases_apart() {
+    // An element wins: both say there is content.
+    let dom = parse(&format!(
+        "<body><nav><a href=/>Home</a></nav><div>{}</div></body>",
+        paras(3)
+    ));
+    assert!(dom.main_content().is_some());
+    assert!(dom.has_main_content());
+    // The document itself is the container: content, but no element.
+    let dom = parse(&paras(3));
+    assert!(dom.main_content().is_none());
+    assert!(dom.has_main_content());
+    // Nothing to read.
+    for html in [
+        "",
+        "   ",
+        "<nav><a href=/a>A</a> <a href=/b>B</a></nav>",
+        "<p>short</p>",
+    ] {
+        let dom = parse(html);
+        assert!(dom.main_content().is_none(), "{html:?}");
+        assert!(!dom.has_main_content(), "{html:?}");
+    }
+}

@@ -24,7 +24,7 @@ expression: parse(html).to_html()
   </p><details><summary>More</summary>Hidden</details>
   <p>Before a centered block
   </p><center>Centered</center>
-  <p>Before a dialog</p><dialog open>Hi</dialog>
+  <p>Before a dialog</p><dialog open="">Hi</dialog>
   <p>Before a search</p><search>q</search>
 </body>
 </html>

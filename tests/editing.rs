@@ -166,7 +166,7 @@ fn set_and_remove_attributes() {
     let img = dom.root().unwrap().id();
     dom.set_attr(img, "src", "b.png");
     dom.set_attr(img, "Loading", "lazy");
-    assert_eq!(dom.to_html(), r#"<img src="b.png" alt loading="lazy">"#);
+    assert_eq!(dom.to_html(), r#"<img src="b.png" alt="" loading="lazy">"#);
     assert_eq!(dom.root().unwrap().attr("loading"), Some("lazy"));
 
     dom.remove_attr(img, "ALT");
