@@ -241,6 +241,18 @@ with its rule, level, message, file (a relative URI) and start line and column.
 Columns count characters, and lines end at `\n`, `\r\n` or `\r`.
 `--encoding` works as above.
 
+For [pre-commit](https://pre-commit.com), the repository ships a `domq-lint`
+hook that runs `domq lint -q` on staged HTML files with the `domq` on your
+`PATH`:
+
+```yaml
+repos:
+  - repo: https://github.com/iamsaquib8/domq
+    rev: vX.Y.Z   # a release tag; `pre-commit autoupdate` picks the latest
+    hooks:
+      - id: domq-lint
+```
+
 Exit codes: `0` no errors or warnings, `1` errors or warnings found (after
 `--allow` and `--deny`), `2` bad usage or an unreadable file (the other files
 are still checked). To query an

@@ -78,6 +78,27 @@ public/post.html:140:22: error: character reference without its ';' [missing-sem
 The last line, on stderr, sums up the run whenever anything was reported;
 `--summary` prints it in every format, also on a clean run.
 
+## pre-commit
+
+The repository ships a [pre-commit](https://pre-commit.com) hook, `domq-lint`,
+that runs `domq lint -q` on the staged `.html` and `.htm` files. It uses the
+`domq` on your `PATH` ([install it](../install.md#command-line) with Homebrew, a release
+binary or `cargo install domq-cli`). In `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/iamsaquib8/domq
+    rev: vX.Y.Z   # a release tag; `pre-commit autoupdate` picks the latest
+    hooks:
+      - id: domq-lint
+        # args: [--allow=heading-order]   # any `domq lint` option
+```
+
+Then `pre-commit run domq-lint --all-files` checks every HTML file in the
+repository, and `pre-commit install` runs the hook on each commit. To try it
+before adding it: `pre-commit try-repo https://github.com/iamsaquib8/domq
+domq-lint --all-files`.
+
 ## GitHub Actions
 
 Turn the JSON report into annotations on the pull request's lines:
