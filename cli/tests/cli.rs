@@ -366,8 +366,8 @@ fn pretty_output() {
     );
     // Empty values keep their `=""`, as in `to_html` (#38).
     assert_eq!(
-        ok(&["-p"], "<div><img src=a.png alt=''><input disabled></div>"),
-        "<div>\n  <img src=\"a.png\" alt=\"\">\n  <input disabled=\"\">\n</div>\n"
+        ok(&["-p"], "<input value='' disabled>"),
+        "<input value=\"\" disabled=\"\">\n"
     );
 }
 
