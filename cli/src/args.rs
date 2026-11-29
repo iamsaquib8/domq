@@ -86,6 +86,11 @@ EXTRACT:
                                 links inside its matches
         --meta                  Print the page metadata (title, description,
                                 canonical, OpenGraph, JSON-LD, ...) as JSON
+        --article               Print reader mode's article as JSON: title,
+                                byline, published, excerpt, lang, word count,
+                                reading time, a 0-1 confidence with its
+                                reasons, and the main content as Markdown
+                                (null when there is nothing to read)
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
         --chunks                Print the Markdown in chunks for RAG: JSON Lines
@@ -100,6 +105,10 @@ DOCUMENT:
         --main                  Keep only the main content (the article, without
                                 navigation, sidebars and footer); on a page with
                                 nothing to read, nothing matches
+        --min-confidence <SCORE>
+                                With --main or --article, exit 1 when reader
+                                mode's confidence that the page is an article
+                                is below SCORE (0 to 1; 0.5 is a good start)
     -b, --base <URL>            Resolve relative href/src/... URLs against URL
     -B, --detect-base           Use the document's <base href>, itself resolved
                                 against --base (falls back to --base)
@@ -459,12 +468,15 @@ pub struct Options {
     pub extract: Vec<Field>,
     pub links: bool,
     pub meta: bool,
+    pub article: bool,
     pub outline: bool,
     pub chunks: bool,
     /// `--max-chars`: the largest chunk.
     pub max_chars: Option<usize>,
     pub remove: Vec<String>,
     pub main: bool,
+    /// `--min-confidence`: exit 1 below this reader-mode confidence.
+    pub min_confidence: Option<f64>,
     pub base: Option<String>,
     pub detect_base: bool,
     /// `--strip-tracking`: remove `utm_*`, `gclid`, … from every URL.
@@ -1088,8 +1100,17 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
     ]
     .into_iter()
     .find_map(|(set, flag)| set.then_some(flag));
-    // With --chunks, they shape the chunks' Markdown.
-    if let Some(flag) = markdown_option.filter(|_| !opts.chunks) {
+    if opts.article && opts.frontmatter {
+        return err(
+            "--frontmatter cannot be combined with --article (its JSON has the metadata)".into(),
+        );
+    }
+    if opts.min_confidence.is_some() && !opts.main && !opts.article {
+        return err("--min-confidence needs --main or --article".into());
+    }
+    // With --chunks and --article, they shape the chunks' or article's
+    // Markdown.
+    if let Some(flag) = markdown_option.filter(|_| !opts.chunks && !opts.article) {
         match opts.mode {
             Mode::Html => opts.mode = Mode::Markdown,
             Mode::Markdown => {}
@@ -1103,6 +1124,7 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         (!opts.extract.is_empty(), "--extract"),
         (opts.links, "--links"),
         (opts.meta, "--meta"),
+        (opts.article, "--article"),
         (opts.outline, "--outline"),
         (opts.chunks, "--chunks"),
     ]
@@ -1132,6 +1154,9 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         }
         if opts.meta && !opts.selector.is_empty() {
             return err("--meta takes no SELECTOR (it describes the whole page)".into());
+        }
+        if opts.article && !opts.selector.is_empty() {
+            return err("--article takes no SELECTOR (it reads the whole page)".into());
         }
     }
     if matches!(opts.mode, Mode::Csv | Mode::Markdown) && opts.attribute.is_some() {
@@ -1249,6 +1274,7 @@ const FLAGS: &[(Flag, Opt)] = &[
     ),
     (Flag::Links, switch("links", None)),
     (Flag::Meta, switch("meta", None)),
+    (Flag::Article, switch("article", None)),
     (Flag::Outline, switch("outline", None)),
     (Flag::Chunks, switch("chunks", None)),
     (Flag::MaxChars, valued("max-chars", None, "N")),
@@ -1257,6 +1283,7 @@ const FLAGS: &[(Flag, Opt)] = &[
         valued("remove-nodes", Some('r'), "SEL").repeatable(),
     ),
     (Flag::Main, switch("main", None)),
+    (Flag::MinConfidence, valued("min-confidence", None, "SCORE")),
     (Flag::Base, valued("base", Some('b'), "URL")),
     (Flag::DetectBase, switch("detect-base", Some('B'))),
     (Flag::StripTracking, switch("strip-tracking", None)),
@@ -1448,11 +1475,13 @@ enum Flag {
     Extract,
     Links,
     Meta,
+    Article,
     Outline,
     Chunks,
     MaxChars,
     Remove,
     Main,
+    MinConfidence,
     Base,
     DetectBase,
     StripTracking,
@@ -1540,6 +1569,14 @@ fn apply_value(opts: &mut Options, flag: Flag, value: String) -> Result<(), ArgE
             }
         },
         Flag::Output => opts.output = Some(value),
+        Flag::MinConfidence => match value.trim().parse::<f64>() {
+            Ok(score) if (0.0..=1.0).contains(&score) => opts.min_confidence = Some(score),
+            _ => {
+                return Err(ArgError::new(format!(
+                    "--min-confidence must be a number from 0 to 1, not '{value}'"
+                )));
+            }
+        },
         Flag::Encoding => {
             if domq::lookup_encoding(&value).is_none() {
                 return Err(ArgError::new(format!(
@@ -1620,6 +1657,10 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
         }
         Flag::Meta => {
             opts.meta = true;
+            return Ok(None);
+        }
+        Flag::Article => {
+            opts.article = true;
             return Ok(None);
         }
         Flag::Outline => {

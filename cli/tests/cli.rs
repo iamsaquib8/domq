@@ -1229,6 +1229,178 @@ fn main_applies_after_base_and_remove() {
     assert_eq!(ok(&["-r", "a", "--main", "-c", "a"], ARTICLE), "0\n");
 }
 
+// --- --article / --min-confidence --------------------------------------------
+
+/// A blog post long enough for reader mode to be confident about it.
+fn long_article() -> String {
+    format!(
+        r#"<html lang="en"><head><title>Arena trees | Field Notes</title>
+        <meta property="og:site_name" content="Field Notes"></head><body>
+        <nav><a href="/">Home</a> <a href="/blog">Blog</a></nav>
+        <article><h1>Arena trees</h1><p class="byline">By Maya Lindqvist</p>{}</article>
+        <footer><a href="/about">About</a></footer></body></html>"#,
+        "<p>An arena stores every node in one vector, and links them by index, so the \
+         whole tree is two allocations.</p>"
+            .repeat(12)
+    )
+}
+
+#[test]
+fn article_prints_reader_mode_as_json() {
+    let out = ok(&["--article"], &long_article());
+    assert!(out.ends_with("}\n") && out.lines().count() == 1, "{out}");
+    for field in [
+        r#""title":"Arena trees""#,
+        r#""byline":"Maya Lindqvist""#,
+        r#""published":null"#,
+        r#""lang":"en""#,
+        r#""site_name":"Field Notes""#,
+        r#""word_count":245,"reading_minutes":2"#,
+        r#""readable":true"#,
+        r#""reasons":["article-element"]"#,
+        r##""markdown":"# Arena trees\n\nBy Maya Lindqvist\n\nAn arena"##,
+    ] {
+        assert!(out.contains(field), "{field} in {out}");
+    }
+    // Page-level: `--main` changes nothing; markdown options shape it.
+    assert_eq!(ok(&["--article", "--main"], &long_article()), out);
+    let html =
+        "<article><p>See <a href=/docs>the docs</a> for more on arenas and trees.</p></article>";
+    let reference = ok(
+        &[
+            "--article",
+            "--markdown-links",
+            "reference",
+            "-b",
+            "https://e.com/",
+        ],
+        html,
+    );
+    assert!(
+        reference.contains(r#""markdown":"See [the docs][1] for more on arenas and trees.\n\n[1]: https://e.com/docs""#),
+        "{reference}"
+    );
+    let inline = ok(&["--article", "-b", "https://e.com/"], html);
+    assert!(
+        inline.contains("[the docs](https://e.com/docs)"),
+        "{inline}"
+    );
+}
+
+#[test]
+fn article_on_a_page_with_nothing_to_read() {
+    let nav = "<nav><a href=/>Home</a></nav>";
+    assert_eq!(
+        domq(&["--article"], nav),
+        ("null\n".into(), String::new(), 0)
+    );
+    assert_eq!(domq(&["--article", "--exit-status"], nav).2, 1);
+    // Several files: one object per file, with its name.
+    let dir = std::env::temp_dir().join(format!("domq-article-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.html"), dir.join("b.html"));
+    std::fs::write(&a, long_article()).unwrap();
+    std::fs::write(&b, nav).unwrap();
+    let out = ok(
+        &[
+            "--article",
+            "-f",
+            a.to_str().unwrap(),
+            "-f",
+            b.to_str().unwrap(),
+        ],
+        "",
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert!(lines[0].starts_with("{\"file\":") && lines[0].contains("\"title\":\"Arena trees\""));
+    assert!(lines[1].ends_with(",\"value\":null}"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn min_confidence_fails_doubtful_pages() {
+    // A listing: links and a cookie notice, not an article.
+    let listing = format!(
+        "<body><ul>{}</ul><p>We use cookies to improve your experience here.</p></body>",
+        "<li><a href=/p>A product name</a> <a href=/c>Add to cart</a></li>".repeat(30)
+    );
+    let (out, err, code) = domq(&["--main", "-t", "--min-confidence", "0.5"], &listing);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("Add to cart"),
+        "the output is still printed: {out}"
+    );
+    assert!(
+        err.starts_with("domq: <stdin>: reader mode's confidence 0.")
+            && err.contains("is below --min-confidence 0.5"),
+        "{err}"
+    );
+    let (_, _, code) = domq(&["--article", "--min-confidence", "0.5"], &listing);
+    assert_eq!(code, 1);
+    // A good article passes; so does a low bar.
+    assert_eq!(
+        domq(
+            &["--main", "-t", "--min-confidence", "0.5"],
+            &long_article()
+        )
+        .2,
+        0
+    );
+    assert_eq!(
+        domq(&["--main", "-t", "--min-confidence", "0"], &listing).2,
+        0
+    );
+    // Nothing to read is a confidence of 0.
+    let (_, err, code) = domq(
+        &["--main", "--min-confidence", "0.1"],
+        "<nav><a href=/>x</a></nav>",
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("confidence 0.00"), "{err}");
+}
+
+#[test]
+fn article_and_min_confidence_usage_errors() {
+    for (args, message) in [
+        (
+            &["--min-confidence", "0.5"][..],
+            "--min-confidence needs --main or --article",
+        ),
+        (
+            &["--main", "--min-confidence", "2"],
+            "--min-confidence must be a number from 0 to 1, not '2'",
+        ),
+        (
+            &["--main", "--min-confidence", "x"],
+            "--min-confidence must be a number from 0 to 1, not 'x'",
+        ),
+        (
+            &["--article", "p"],
+            "--article takes no SELECTOR (it reads the whole page)",
+        ),
+        (
+            &["--article", "--meta"],
+            "--meta and --article cannot be combined",
+        ),
+        (
+            &["--article", "-t"],
+            "--article cannot be combined with --text",
+        ),
+        (
+            &["--article", "--frontmatter"],
+            "--frontmatter cannot be combined with --article (its JSON has the metadata)",
+        ),
+    ] {
+        let (out, err, code) = domq(args, "<p>x</p>");
+        assert_eq!((out.as_str(), code), ("", 2), "{args:?}");
+        assert!(
+            err.starts_with(&format!("domq: {message}\n")),
+            "{args:?}: {err}"
+        );
+    }
+}
+
 // --- --links / --meta --------------------------------------------------------
 
 #[test]

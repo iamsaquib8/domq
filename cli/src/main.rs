@@ -124,13 +124,23 @@ fn main() -> ExitCode {
     let several = paths.len() > 1;
     let mut outputs: Vec<(&str, Output)> = Vec::new();
     let mut failed = false;
+    let mut doubtful = false;
     for path in paths {
         // An unreadable file is reported, and the others still run.
         match read_input(path, opts.encoding.as_deref())
             .and_then(|html| run(&html, &opts))
-            .map(|out| tokens_output(out, &opts))
+            .map(|(out, low)| (tokens_output(out, &opts), low))
         {
-            Ok(out) => outputs.push((input_name(path), out)),
+            Ok((out, low)) => {
+                if let (Some(confidence), Some(min)) = (low, opts.min_confidence) {
+                    warn!(
+                        "domq: {}: reader mode's confidence {confidence:.2} is below --min-confidence {min}",
+                        input_name(path)
+                    );
+                    doubtful = true;
+                }
+                outputs.push((input_name(path), out));
+            }
             Err(e) => {
                 warn!("domq: {e}");
                 failed = true;
@@ -146,7 +156,7 @@ fn main() -> ExitCode {
         _ => combine(&outputs, &opts),
     };
     match write_output(opts.output.as_deref(), &text) {
-        Ok(()) if failed || (opts.exit_status && !matched) => ExitCode::FAILURE,
+        Ok(()) if failed || doubtful || (opts.exit_status && !matched) => ExitCode::FAILURE,
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             warn!("domq: {e}");
@@ -200,7 +210,7 @@ impl Layout {
             Mode::Count => Layout::Lines,
             // `--meta` prints one object, `--chunks` JSON Lines, and `-e`
             // one object or (with a SELECTOR) an array of them.
-            _ if opts.meta || opts.chunks => Layout::JsonLines,
+            _ if opts.meta || opts.article || opts.chunks => Layout::JsonLines,
             _ if !opts.extract.is_empty() && opts.selector.is_empty() => Layout::JsonLines,
             _ if !opts.extract.is_empty() => Layout::Json,
             Mode::Html | Mode::Text | Mode::Markdown => Layout::Lines,
@@ -302,8 +312,9 @@ fn csv_with_file(csv: &str, file: &str) -> String {
     out
 }
 
-/// The output for one input's HTML.
-fn run(html: &str, opts: &Options) -> Result<Output, String> {
+/// The output for one input's HTML, and reader mode's confidence when
+/// `--min-confidence` is set and it is below that.
+fn run(html: &str, opts: &Options) -> Result<(Output, Option<f64>), String> {
     let mut dom = domq::parse(html);
 
     for remove in &opts.remove {
@@ -324,10 +335,28 @@ fn run(html: &str, opts: &Options) -> Result<Output, String> {
 
     if opts.meta {
         // Page-level, so read before `--main` narrows the document.
-        return Ok(Output {
-            text: meta_output(&dom, base.as_deref()),
-            matched: true,
-        });
+        let text = meta_output(&dom, base.as_deref());
+        return Ok((
+            Output {
+                text,
+                matched: true,
+            },
+            None,
+        ));
+    }
+    // `--article` and `--min-confidence`: reader mode, before `--main`
+    // narrows the document.
+    let mut low = None;
+    if opts.article || opts.min_confidence.is_some() {
+        let article = dom.article();
+        let confidence = article.as_ref().map_or(0.0, |a| a.confidence);
+        low = opts
+            .min_confidence
+            .filter(|min| confidence < *min)
+            .map(|_| confidence);
+        if opts.article {
+            return Ok((article_output(&dom, article.as_ref(), opts), low));
+        }
     }
     let frontmatter = opts.frontmatter.then(|| metadata(&dom, base.as_deref()));
     let has_main = !opts.main || narrow_to_main(&mut dom);
@@ -338,7 +367,48 @@ fn run(html: &str, opts: &Options) -> Result<Output, String> {
     // Without main content, nothing matches: the output is that of an empty
     // document.
     out.matched &= has_main;
-    Ok(out)
+    Ok((out, low))
+}
+
+/// `--article`: [`Dom::article`] as one JSON object (`null` when the page
+/// has nothing to read), its content as Markdown.
+fn article_output(dom: &Dom, article: Option<&domq::Article<'_>>, opts: &Options) -> Output {
+    let Some(a) = article else {
+        return Output {
+            text: "null\n".into(),
+            matched: false,
+        };
+    };
+    let md = opts.markdown_options();
+    let markdown = match a.node {
+        Some(node) => node.to_markdown_with(&md),
+        None => dom.to_markdown_with(&md),
+    };
+    let opt = |v: &Option<String>| json::opt_string(v.as_deref());
+    let mut obj = json::Object::default();
+    obj.field("title", &opt(&a.title))
+        .field("byline", &opt(&a.byline))
+        .field("published", &opt(&a.published))
+        .field("excerpt", &opt(&a.excerpt))
+        .field("lang", &opt(&a.lang))
+        .field("site_name", &opt(&a.metadata.site_name))
+        .field("word_count", &a.word_count.to_string())
+        .field("reading_minutes", &a.reading_minutes.to_string())
+        .field("confidence", &format!("{:.3}", a.confidence))
+        .field(
+            "readable",
+            if a.is_probably_readable() {
+                "true"
+            } else {
+                "false"
+            },
+        )
+        .field("reasons", &json::string_array(a.reasons.iter().copied()))
+        .field("markdown", &json::string(&markdown));
+    Output {
+        text: format!("{}\n", obj.finish()),
+        matched: true,
+    }
 }
 
 /// `--tokens`: [`domq::estimated_tokens`] of the output, instead of it.
