@@ -308,7 +308,7 @@ pub use node::{NodeId, NodeKind};
 pub use source::line_col;
 pub use token::{AttrValue, Token};
 pub use tokenizer::Tokenizer;
-pub use tree::{Descendants, Dom, NodeRef};
+pub use tree::{Descendants, Dom, NodeIterExt, NodeRef};
 pub use url::{resolve_srcset, resolve_url};
 
 #[cfg(feature = "markdown")]

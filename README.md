@@ -147,10 +147,13 @@ lol_html 3.0, tl 0.7).</sub>
 <summary><b>Scrape links, titles, and attributes</b></summary>
 
 ```rust
+use domq::NodeIterExt; // .attrs() and .texts() on any iterator of nodes
+
 let dom = domq::parse(html);
 
 let title = dom.select_first("title").map(|t| t.to_text());
-let links: Vec<&str> = dom.select("a[href^='https://']").filter_map(|a| a.attr("href")).collect();
+let links: Vec<&str> = dom.select("a[href^='https://']").attrs("href").collect();
+let tags: Vec<String> = dom.select(".tags li").texts().collect();
 let price = dom.select_first(".product:has(.in-stock) .price").map(|p| p.to_text());
 ```
 </details>

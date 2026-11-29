@@ -602,6 +602,58 @@ fn accepts_str_string_and_selector() {
     assert_eq!(items.count(), 2);
 }
 
+#[test]
+fn selection_helpers_read_attributes_and_text() {
+    use domq::NodeIterExt;
+
+    let dom = parse(
+        r#"<nav><a href="/a" id=x>One</a><a>Two &amp; a <b>half</b></a><a HREF='' title=T>Three</a>
+           <img src=i.png></nav><p class=note>Hi <i>there</i></p>"#,
+    );
+    // `attrs` skips the nodes without the attribute; names are ASCII
+    // case-insensitive, and an empty value is still a value.
+    assert_eq!(
+        dom.select("a").attrs("href").collect::<Vec<_>>(),
+        ["/a", ""]
+    );
+    assert_eq!(dom.select("a").attrs("HREF").count(), 2);
+    assert_eq!(
+        dom.select("nav *").attrs("title").collect::<Vec<_>>(),
+        ["T"]
+    );
+    assert_eq!(dom.select("a").attrs("rel").next(), None);
+    assert_eq!(dom.select("table").attrs("id").count(), 0);
+    // `texts` is each node's text content, entity-decoded.
+    assert_eq!(
+        dom.select("a").texts().collect::<Vec<_>>(),
+        ["One", "Two & a half", "Three"]
+    );
+    // The borrowed values outlive the iterator and the attribute name.
+    let hrefs: Vec<&str> = {
+        let name = String::from("href");
+        dom.select("a[href]").attrs(&name).collect()
+    };
+    assert_eq!(hrefs, ["/a", ""]);
+    // Any node iterator: scoped selections, the finders and tree walks.
+    let nav = dom.select_first("nav").unwrap();
+    assert_eq!(
+        nav.select("[src]").attrs("src").collect::<Vec<_>>(),
+        ["i.png"]
+    );
+    assert_eq!(
+        dom.find_by_class("note").texts().next().unwrap(),
+        "Hi there"
+    );
+    assert_eq!(nav.child_elements().attrs("id").collect::<Vec<_>>(), ["x"]);
+    assert_eq!(nav.children().texts().count(), nav.children().count());
+    let i = dom.select_first("i").unwrap();
+    assert_eq!(i.ancestors().attrs("class").collect::<Vec<_>>(), ["note"]);
+    // Pre-parsed selectors, chained with the usual adapters.
+    let sel = Selector::parse("nav > a").unwrap();
+    let firsts: Vec<_> = dom.select(&sel).texts().filter(|t| t.len() > 3).collect();
+    assert_eq!(firsts, ["Two & a half", "Three"]);
+}
+
 // --- robustness & performance ---------------------------------------------
 
 fn nested_divs(depth: usize) -> String {
