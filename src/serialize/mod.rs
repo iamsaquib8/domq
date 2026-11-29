@@ -18,6 +18,7 @@
 //! Every serializer is iterative (an explicit stack, or the link-following
 //! `walk` below), so arbitrarily deep trees cannot overflow the call stack.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 
 use crate::tree::NodeRef;
@@ -111,6 +112,15 @@ pub(crate) fn walk<'a>(root: NodeRef<'a>, mut f: impl FnMut(NodeRef<'a>, bool) -
                 None => return,
             }
         }
+    }
+}
+
+/// Remove discretionary line-break markers from readable prose.
+pub(crate) fn without_soft_hyphens(text: &str) -> Cow<'_, str> {
+    if text.contains('\u{ad}') {
+        Cow::Owned(text.replace('\u{ad}', ""))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 

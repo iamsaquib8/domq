@@ -8,7 +8,7 @@
 
 use alloc::string::String;
 
-use super::{is_space, push_verbatim, skip_newline, walk};
+use super::{is_space, push_verbatim, skip_newline, walk, without_soft_hyphens};
 use crate::node::{NodeId, NodeKind};
 use crate::tags::{self, Display};
 use crate::tree::{Dom, NodeRef};
@@ -229,6 +229,7 @@ impl Text {
     }
 
     fn collapse(&mut self, text: &str) {
+        let text = without_soft_hyphens(text);
         for (i, word) in text.split(is_space).enumerate() {
             if i > 0 {
                 self.space = true;
