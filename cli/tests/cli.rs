@@ -623,6 +623,112 @@ fn reads_file_and_writes_output() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn several_files_are_told_apart() {
+    let dir = scratch("several");
+    let path = |name: &str| dir.join(name).to_str().expect("path").to_string();
+    let (a, b) = (path("a.html"), path("b.html"));
+    std::fs::write(
+        &a,
+        "<h1>A</h1><p><a href=/x>x</a></p><table><tr><td>a,1<td>\"q\"</table>",
+    )
+    .expect("write");
+    std::fs::write(&b, "<h1>B</h1><table><tr><td>b</table>").expect("write");
+    let run = |args: &[&str]| {
+        let mut all: Vec<&str> = args.to_vec();
+        all.extend(["-f", &a, "-f", &b]);
+        ok(&all, "")
+    };
+    // Lines start with FILE:, as in grep.
+    assert_eq!(run(&["-t", "h1"]), format!("{a}:A\n{b}:B\n"));
+    assert_eq!(run(&["h1"]), format!("{a}:<h1>A</h1>\n{b}:<h1>B</h1>\n"));
+    assert_eq!(run(&["-c", "a"]), format!("{a}:1\n{b}:0\n"));
+    assert_eq!(run(&["-a", "href", "a"]), format!("{a}:/x\n"));
+    assert_eq!(run(&["--links"]), format!("{a}:/x\tx\n"));
+    assert_eq!(run(&["-1", "-t", "h1, a"]), format!("{a}:A\n{b}:B\n"));
+    // JSON Lines get a "file" field; JSON an array of {"file", "matches"}.
+    assert_eq!(
+        run(&["-e", "t=h1"]),
+        format!(
+            "{{\"file\":{},\"t\":\"A\"}}\n{{\"file\":{},\"t\":\"B\"}}\n",
+            json(&a),
+            json(&b)
+        )
+    );
+    assert_eq!(
+        run(&["-a", "href", "--jsonl", "a"]),
+        format!("{{\"file\":{},\"value\":\"/x\"}}\n", json(&a))
+    );
+    assert_eq!(
+        run(&["-a", "href", "-j", "a"]),
+        format!(
+            "[{{\"file\":{},\"matches\":[\"/x\"]}},{{\"file\":{},\"matches\":[]}}]\n",
+            json(&a),
+            json(&b)
+        )
+    );
+    assert!(run(&["--meta"]).starts_with(&format!("{{\"file\":{},\"title\":", json(&a))));
+    // CSV gets a first column.
+    assert_eq!(
+        run(&["--csv"]),
+        format!("{a},\"a,1\",\"\"\"q\"\"\"\r\n\r\n{b},b\r\n")
+    );
+    // --no-filename: each output as is, one after another.
+    assert_eq!(run(&["--no-filename", "-t", "h1"]), "A\nB\n");
+    assert_eq!(run(&["--no-filename", "-c", "a"]), "1\n0\n");
+    assert_eq!(run(&["--no-filename", "-m", "h1"]), "# A\n\n# B\n");
+    assert_eq!(
+        run(&["--no-filename", "--csv"]),
+        "\"a,1\",\"\"\"q\"\"\"\r\n\r\nb\r\n"
+    );
+    // --exit-status looks at every file.
+    let (_, _, code) = domq(&["--exit-status", "a", "-f", &a, "-f", &b], "");
+    assert_eq!(code, 0);
+    let (out, _, code) = domq(&["--exit-status", "-c", "img", "-f", &a, "-f", &b], "");
+    assert_eq!((out, code), (format!("{a}:0\n{b}:0\n"), 1));
+    // An unreadable file is reported and skipped; the run fails.
+    let missing = path("missing.html");
+    let (out, err, code) = domq(&["-t", "h1", "-f", &a, "-f", &missing, "-f", &b], "");
+    assert_eq!((out, code), (format!("{a}:A\n{b}:B\n"), 1));
+    assert!(
+        err.starts_with(&format!("domq: reading {missing}: ")),
+        "{err}"
+    );
+    // -o writes one combined output; stdin is "<stdin>".
+    let output = path("out.txt");
+    let (_, err, code) = domq(
+        &["-t", "h1", "-f", "-", "-f", &b, "-o", &output],
+        "<h1>S</h1>",
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&output).expect("read"),
+        format!("<stdin>:S\n{b}:B\n")
+    );
+    // One -f is exactly stdin.
+    for args in [
+        &["h1"][..],
+        &["-t"],
+        &["-j"],
+        &["--jsonl", "h1"],
+        &["--csv"],
+        &["-e", "t=h1"],
+        &["--meta"],
+        &["-c", "a"],
+    ] {
+        let mut with_file = args.to_vec();
+        with_file.extend(["-f", &a]);
+        let html = std::fs::read_to_string(&a).expect("read");
+        assert_eq!(ok(&with_file, ""), ok(args, &html), "{args:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `s` as a JSON string.
+fn json(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 fn usage_error(args: &[&str], stdin: &str) -> String {
     let (out, err, code) = domq(args, stdin);
     assert_eq!((code, out.as_str()), (2, ""), "{args:?}: {err}");

@@ -14,9 +14,10 @@ domq — query HTML with CSS selectors
 
 USAGE:
     domq [OPTIONS] [SELECTOR]...
+    domq [OPTIONS] [SELECTOR]... -f FILE -f FILE...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
-    domq completions SHELL           Print completions for bash, zsh, fish or powershell
+    domq completions SHELL           Shell completions: bash, zsh, fish or powershell
     domq man                         Print the man page (roff)
 
     Reads HTML from stdin (or --filename) and prints every element matching
@@ -32,6 +33,7 @@ EXAMPLES:
     domq --csv -1 < report.html > report.csv
     domq -c 'img:not([alt])' < page.html
     domq lint index.html docs/*.html
+    domq -t h1 -f a.html -f b.html
 
 OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
 --csv and -c each pick the format, so give at most one):
@@ -87,7 +89,10 @@ DOCUMENT:
                                 against --base (falls back to --base)
 
 INPUT / OUTPUT:
-    -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin)
+    -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin);
+                                repeat it to read several files (see below)
+        --no-filename           With several files, print each one's output
+                                as is, one after another (no FILE: or \"file\")
     -o, --output <FILE>         Write to FILE instead of stdout
         --encoding <LABEL>      Decode the input as LABEL: utf-8, utf-16le,
                                 utf-16be or windows-1252 (default: detected from
@@ -96,6 +101,12 @@ INPUT / OUTPUT:
 
     -h, --help                  Print this help
     -V, --version               Print the version
+
+Several files: each output line starts with FILE: (so -c prints FILE:N),
+--jsonl adds a \"file\" field, --json prints [{\"file\": FILE, \"matches\": ...}],
+and --csv adds a first column with FILE. -1 applies to each file, and
+--exit-status to all of them. An unreadable file is reported and skipped (exit
+code 1).
 
 Selectors: type, .class, #id, [attr op value], descendant/child/sibling
 combinators, :nth-child(), :not(), :is(), :has(), :contains(\"text\"), and more.
@@ -265,7 +276,9 @@ pub struct Options {
     pub main: bool,
     pub base: Option<String>,
     pub detect_base: bool,
-    pub input: Option<String>,
+    /// The files to read, in order; empty = stdin.
+    pub inputs: Vec<String>,
+    pub no_filename: bool,
     pub output: Option<String>,
     pub encoding: Option<String>,
     pub markdown_links: Option<String>,
@@ -347,7 +360,7 @@ impl Command {
     /// `domq mcp` speaks its protocol on stdin, so it is not "input" here.
     pub fn reads_stdin_implicitly(&self) -> bool {
         match self {
-            Command::Run(opts) => opts.input.is_none(),
+            Command::Run(opts) => opts.inputs.is_empty(),
             Command::Lint(opts) => opts.files.is_empty(),
             _ => false,
         }
@@ -822,7 +835,11 @@ const FLAGS: &[(Flag, Opt)] = &[
     (Flag::Main, switch("main", None)),
     (Flag::Base, valued("base", Some('b'), "URL")),
     (Flag::DetectBase, switch("detect-base", Some('B'))),
-    (Flag::Filename, valued("filename", Some('f'), "FILE")),
+    (
+        Flag::Filename,
+        valued("filename", Some('f'), "FILE").repeatable(),
+    ),
+    (Flag::NoFilename, switch("no-filename", None)),
     (Flag::Output, valued("output", Some('o'), "FILE")),
     (Flag::Encoding, choice("encoding", "LABEL", ENCODINGS)),
     (Flag::Help, switch("help", Some('h'))),
@@ -966,6 +983,7 @@ enum Flag {
     Base,
     DetectBase,
     Filename,
+    NoFilename,
     Output,
     Encoding,
     MarkdownLinks,
@@ -1035,7 +1053,7 @@ fn apply_value(opts: &mut Options, flag: Flag, value: String) -> Result<(), ArgE
             }
             opts.base = Some(value);
         }
-        Flag::Filename => opts.input = Some(value),
+        Flag::Filename => opts.inputs.push(value),
         Flag::Output => opts.output = Some(value),
         Flag::Encoding => {
             if domq::lookup_encoding(&value).is_none() {
@@ -1119,6 +1137,10 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
             opts.detect_base = true;
             return Ok(None);
         }
+        Flag::NoFilename => {
+            opts.no_filename = true;
+            return Ok(None);
+        }
         Flag::Help => return Ok(Some(Command::Help)),
         Flag::Version => return Ok(Some(Command::Version)),
         _ => return Ok(None),
@@ -1180,6 +1202,15 @@ mod tests {
             run(&["-r", "nav", "-r", "footer"]).remove,
             ["nav", "footer"]
         );
+    }
+
+    #[test]
+    fn repeatable_filename() {
+        let o = run(&["-f", "a.html", "--filename=b.html", "-fc.html", "h1"]);
+        assert_eq!(o.inputs, ["a.html", "b.html", "c.html"]);
+        assert!(!o.no_filename);
+        assert!(run(&["--no-filename", "-f", "a", "-f", "b"]).no_filename);
+        assert!(run(&[]).inputs.is_empty());
     }
 
     #[test]
