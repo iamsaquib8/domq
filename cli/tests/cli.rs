@@ -1667,7 +1667,7 @@ fn lint_sarif() {
             r#""message":{"text":"<img> has no alt attribute (use alt=\"\" for a decorative image)"},"#,
             r#""locations":[{"physicalLocation":{"artifactLocation":{"uri":"site/a.html"},"#,
             r#""region":{"startLine":2,"startColumn":3}}}]},"#,
-            r#"{"ruleId":"implicitly-closed","ruleIndex":27,"level":"error","#,
+            r#"{"ruleId":"implicitly-closed","ruleIndex":28,"level":"error","#,
             r#""message":{"text":"<p> implicitly closed by the end of input"},"#,
             r#""locations":[{"physicalLocation":{"artifactLocation":{"uri":"site/a.html"},"#,
             r#""region":{"startLine":2,"startColumn":25}}}]}]}]}"#,
@@ -1975,6 +1975,101 @@ fn lint_config_file() {
     assert!(err.starts_with("domq: reading missing.domqlint: "), "{err}");
     let err = usage_error(&["lint", "--config=a", "--no-config"], "");
     assert!(err.contains("cannot be combined"), "{err}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn lint_links_in_a_static_site() {
+    let dir = std::env::temp_dir().join(format!("domq-lint-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let page = |title: &str, body: &str| {
+        format!("<!doctype html><html lang=en><title>{title}</title>{body}</html>")
+    };
+    for (file, content) in [
+        ("public/css/site.css", "x".to_string()),
+        ("public/img/logo one.png", "x".to_string()),
+        ("public/img/a.png", "x".to_string()),
+        ("public/about.html", page("About", "")),
+        (
+            "public/guide.html",
+            page(
+                "Guide",
+                "<h1 id=install>I</h1><a name=old></a><h2 id=café>C</h2>",
+            ),
+        ),
+        (
+            "public/docs/index.html",
+            page(
+                "Docs",
+                "<a href=../index.html>h</a><a href=./>s</a><a href=../guide#old>g</a>",
+            ),
+        ),
+        (
+            "public/index.html",
+            page(
+                "Home",
+                "\n<link rel=stylesheet href=/css/site.css><link rel=stylesheet href=/css/gone.css>\
+                 \n<a href=about>a</a><a href=docs/>d</a><a href=docs>d</a><a href=blog/>b</a>\
+                 \n<img src='img/logo%20one.png' alt=''><img src=img/nope.png alt=''>\
+                 \n<img srcset='img/a.png 1x, img/gone@2x.png 2x' src=img/a.png alt=''>\
+                 \n<a href='guide.html?x=1#install'>g</a><a href=guide.html#nope>g</a>\
+                 <a href='guide#caf%C3%A9'>g</a>\
+                 \n<a href=https://example.com/>x</a><a href=mailto:a@b.c>m</a><a href=#top>t</a>\
+                 <a href='{{ url }}'>t</a><a href=?page=2>p</a><a href=/../../about.html>a</a>\
+                 \n<a href=missing>m</a>\
+                 \n<!-- domq-disable-next-line broken-link -->\n<a href=also-missing.html>m</a>",
+            ),
+        ),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, content).expect("write");
+    }
+    let sep = std::path::MAIN_SEPARATOR;
+    let p = |path: &str| path.replace('/', &sep.to_string());
+    let relative = format!(
+        "{index}:3:57: error: href=\"blog/\" is a broken link (no {blog}) [broken-link]
+{index}:4:38: error: src=\"img/nope.png\" is a broken link (no {nope}) [broken-link]
+{index}:5:1: error: srcset=\"img/gone@2x.png\" is a broken link (no {gone}) [broken-link]
+{index}:6:39: warning: link to \"guide.html#nope\" has no target ({guide} has no such id or <a name>) [missing-anchor]
+{index}:8:1: error: href=\"missing\" is a broken link (no {missing} or {missing}.html) [broken-link]
+",
+        index = p("public/index.html"),
+        blog = p("public/blog/index.html"),
+        nope = p("public/img/nope.png"),
+        gone = p("public/img/gone@2x.png"),
+        guide = p("public/guide.html"),
+        missing = p("public/missing"),
+    );
+    // Without --root, paths starting with / are not checked.
+    let (out, err, code) = domq_in(&dir, &["lint", "-q", "public"], "");
+    assert_eq!((out.as_str(), code), (relative.as_str(), 1), "{err}");
+    // With it, they are (and `..` stops at the root).
+    let (out, _, _) = domq_in(&dir, &["lint", "-q", "--root", "public", "public"], "");
+    assert_eq!(
+        out,
+        format!(
+            "{}:2:41: error: href=\"/css/gone.css\" is a broken link (no {}) [broken-link]\n{relative}",
+            p("public/index.html"),
+            p("public/css/gone.css")
+        )
+    );
+    // A rule like the others: --allow turns it off; stdin has no links to
+    // check; a --root that is no directory is a usage error.
+    let (out, _, code) = domq_in(
+        &dir,
+        &["lint", "-q", "--allow=broken-link,missing-anchor", "public"],
+        "",
+    );
+    assert_eq!((out.as_str(), code), ("", 0));
+    let html = std::fs::read_to_string(dir.join("public/index.html")).expect("read");
+    let (out, _, code) = domq_in(&dir, &["lint", "-q"], &html);
+    assert_eq!((out.as_str(), code), ("", 0));
+    let (_, err, code) = domq_in(&dir, &["lint", "--root", "nope", "public"], "");
+    assert_eq!(
+        (err.as_str(), code),
+        ("domq: --root: no directory 'nope'\n", 2)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

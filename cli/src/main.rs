@@ -17,6 +17,7 @@ mod extract;
 mod files;
 mod hints;
 mod json;
+mod links;
 mod lint;
 mod manpage;
 mod mcp;

@@ -261,6 +261,7 @@ tests/pages/messy.html:7:54: warning: stray end tag with no matching open elemen
 | `nested-interactive` | error | a link, button, form control or element with `tabindex` inside `<a href>` or `<button>` |
 | `invalid-role` | error | a `role` with no valid ARIA role (WAI-ARIA, DPub and Graphics roles; abstract ones such as `widget` do not count, fallbacks after a valid one are fine) |
 | `invalid-aria-attr` | error | an `aria-*` attribute that ARIA does not define, with the likely one (`aria-labeledby` → `aria-labelledby`) |
+| `broken-link` | error | a relative `href`, `src`, `srcset`, `poster` or `data` URL to a file that does not exist (in files, not stdin; see [links](#check-the-links-of-a-static-site)) |
 | `heading-order` | warning | a skipped heading level (`<h4>` right after `<h2>`) |
 | `missing-anchor` | warning | an in-page link (`href="#x"`) to no `id` or `<a name>` (`#`, `#top`, `#/routes` and pages with a `<base href>` are not checked) |
 | `positive-tabindex` | warning | a `tabindex` above 0, which moves the element ahead of the page's focus order |
@@ -304,6 +305,31 @@ public/post.html:112:9: error: <li> implicitly closed by <li> [implicitly-closed
 2 errors, 0 warnings, 0 notes in 12 files
 ```
 
+### Check the links of a static site
+
+In files (not stdin), `domq lint` resolves every relative URL in `href`, `src`,
+`srcset`, `poster` and `data` against the file's directory (or its
+`<base href>`) and reports those that name no file (`broken-link`, an error),
+the way a static host would serve them: the `?query` and `#fragment` are left
+off, `%XX` escapes are decoded, a directory or a URL ending in `/` stands for
+its `index.html`, and `about` may also be `about.html` (pretty URLs). Paths
+starting with `/` are checked against `--root DIR`, the directory the site is
+served from, and left alone without it. A `#fragment` into another page must
+name an `id` or `<a name>` there (`missing-anchor`). Nothing goes over the
+network: URLs with a scheme (`https:`, `mailto:`), `//host` URLs, template
+placeholders (`{{ }}`, `{% %}`, `${ }`) and pages whose `<base href>` has a
+scheme are skipped.
+
+```console
+$ domq lint -q --root public public/
+public/index.html:12:5: error: href="/css/theme.css" is a broken link (no public/css/theme.css) [broken-link]
+public/blog/post.html:40:9: error: href="../about" is a broken link (no public/about or public/about.html) [broken-link]
+public/blog/post.html:52:3: warning: link to "../guide.html#install" has no target (public/guide.html has no such id or <a name>) [missing-anchor]
+2 errors, 1 warning in 31 files
+```
+
+### Suppressions and `.domqlint`
+
 To keep a known finding without turning its rule off everywhere, suppress it
 with an HTML comment. `domq-disable-next-line` covers the line after the
 comment, and `domq-disable` everything up to a `domq-enable` (or the end of the
@@ -338,6 +364,8 @@ Precedence, lowest first: each rule's default level, then `.domqlint`, then
 suppressions then drop single findings, whatever level their rule ends up with.
 An unknown rule or level in the file stops the run with exit code 2, naming the
 file and line.
+
+### Formats, pre-commit and exit codes
 
 `--format json` prints one JSON array of
 `{"file", "line", "column", "level", "rule", "message"}` objects instead, and

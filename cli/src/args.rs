@@ -218,6 +218,9 @@ RULES:
                                  such as widget do not count)
     invalid-aria-attr   error    an aria-* attribute that ARIA does not define
                                  (aria-labeledby)
+    broken-link         error    a relative href, src, srcset, poster or data
+                                 URL to a file that does not exist (in FILEs,
+                                 not stdin: see LINKS)
     heading-order       warning  a skipped heading level (<h4> after <h2>)
     missing-anchor      warning  an in-page link (href=\"#x\") to no id or <a
                                  name> (#, #top, #/routes and pages with a
@@ -257,6 +260,18 @@ RULES:
     may still point into or out of it). An aria-labelledby names an element
     only when one of its ids exists. html-lang and missing-title only check
     documents, not fragments.
+
+LINKS:
+    In a FILE (not stdin), each relative URL in href, src, srcset, poster
+    and data is resolved against the file's directory (or its <base href>)
+    and must name a file that exists, as a static host serves it: without
+    its ?query and #fragment, with %XX escapes decoded, a directory (or a
+    URL ending in /) standing for its index.html, and NAME for NAME.html
+    too. URLs starting with / are checked with --root DIR, the directory the
+    site is served from. A #fragment into another page must name an id or
+    <a name> in it (missing-anchor). URLs with a scheme (https:, mailto:),
+    //host URLs, template placeholders ({{ }}, {% %}, ${ }) and pages whose
+    <base href> has a scheme are not checked; the network never is.
 
 SUPPRESSIONS:
     An HTML comment turns rules off in part of a file, to keep a known
@@ -299,6 +314,9 @@ OPTIONS:
         --config <FILE>         Read rule levels from FILE, not the nearest
                                 .domqlint (see CONFIGURATION)
         --no-config             Do not read a .domqlint file
+        --root <DIR>            Check links that start with / against DIR,
+                                the directory the site is served from (see
+                                LINKS)
         --summary               Print the summary in every format, also when
                                 nothing is found
         --encoding <LABEL>      Decode the input as LABEL (see 'domq --help')
@@ -432,6 +450,8 @@ pub struct LintOptions {
     pub config: Option<String>,
     /// `--no-config`: read no `.domqlint`.
     pub no_config: bool,
+    /// `--root`: the directory links starting with `/` resolve against.
+    pub root: Option<String>,
 }
 
 #[derive(Debug)]
@@ -643,6 +663,7 @@ fn parse_lint(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
             }
             "--config" => opts.config = Some(value(inline)?),
             "--no-config" if inline.is_none() => opts.no_config = true,
+            "--root" => opts.root = Some(value(inline)?),
             "--format" => match value(inline)?.as_str() {
                 "text" => opts.format = LintFormat::Text,
                 "json" => opts.format = LintFormat::Json,
@@ -984,6 +1005,7 @@ pub(crate) const LINT_OPTIONS: &[Opt] = &[
     valued("deny", None, "RULE"),
     valued("config", None, "FILE"),
     switch("no-config", None),
+    valued("root", None, "DIR"),
     switch("summary", None),
     switch("quiet", Some('q')),
     choice("encoding", "LABEL", ENCODINGS),
