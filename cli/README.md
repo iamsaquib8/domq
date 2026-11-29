@@ -176,7 +176,12 @@ decoded as UTF-8 if it is valid UTF-8, else as Windows-1252 with a warning.
 
 `domq lint [FILE]...` checks HTML (stdin when no file is given, or for `-`)
 and prints one line per finding, in document order — the format editors and CI
-problem matchers understand:
+problem matchers understand. A directory stands for its `.html` and `.htm`
+files at any depth, and a quoted glob pattern (`'public/**/*.html'`: `*` and
+`?` within a name, `**` for any number of directories) is expanded by `domq`
+itself, the same in every shell and on Windows. Both skip names starting with
+a dot (unless the pattern spells the dot out) and go in sorted order; a
+directory or pattern without files is an error (exit 2).
 
 ```console
 $ domq lint post.html

@@ -131,6 +131,12 @@ USAGE:
 
         FILE:LINE:COLUMN: LEVEL: MESSAGE [RULE]
 
+    A directory stands for its .html and .htm files at any depth. A quoted
+    pattern is expanded by domq itself, the same in every shell: * and ?
+    match within a name, ** any number of directories
+    ('public/**/*.html'). Both skip names that start with a dot (unless the
+    pattern does) and go in sorted order.
+
     When anything was reported, a summary follows on stderr:
 
         2 errors, 1 warning, 0 notes in 4 files
@@ -187,7 +193,8 @@ OPTIONS:
 EXIT CODES:
     0  no errors or warnings (notes do not count)
     1  errors or warnings found (after --allow and --deny)
-    2  bad usage, or a FILE could not be read
+    2  bad usage, a FILE could not be read, or a directory or pattern has no
+       files (the other FILEs are still checked)
 ```
 
 ## `domq mcp`

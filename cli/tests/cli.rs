@@ -1339,6 +1339,53 @@ fn lint_files() {
 }
 
 #[test]
+fn lint_directories_and_globs() {
+    let dir = std::env::temp_dir().join(format!("domq-lint-dirs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (file, html) in [
+        ("index.html", "<img>"),
+        ("docs/b.html", "<a href=/></a>"),
+        ("docs/a.htm", "<button></button>"),
+        ("docs/notes.md", "<img>"),
+        ("docs/deep/er/c.HTML", "<p>fine</p>"),
+        (".git/x.html", "<img>"),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, html).expect("write");
+    }
+    let d = dir.to_str().expect("path");
+    let sep = std::path::MAIN_SEPARATOR;
+    let expected = format!(
+        "{d}{sep}docs{sep}a.htm:1:1: error: <button> has no text or accessible name [empty-button]\n\
+         {d}{sep}docs{sep}b.html:1:1: error: <a> link has no text or accessible name [empty-link]\n\
+         {d}{sep}index.html:1:1: error: <img> has no alt attribute (use alt=\"\" for a decorative image) [img-alt]\n"
+    );
+    // A directory: its HTML files at any depth, sorted, hidden ones skipped.
+    let (out, err, code) = domq(&["lint", d], "");
+    assert_eq!((out.as_str(), code), (expected.as_str(), 1), "{err}");
+    assert_eq!(err, "3 errors, 0 warnings, 0 notes in 4 files\n");
+    // A quoted glob, expanded by domq itself: the same files.
+    let (out, _, code) = domq(&["lint", &format!("{d}{sep}**{sep}*.htm*")], "");
+    assert_eq!((out.as_str(), code), (expected.as_str(), 1));
+    let (out, _, _) = domq(&["lint", &format!("{d}{sep}*{sep}?.html")], "");
+    assert!(
+        out.starts_with(&format!("{d}{sep}docs{sep}b.html:1:1:")) && out.lines().count() == 1,
+        "{out}"
+    );
+    // A pattern that matches nothing: exit 2, the other inputs still checked.
+    let pattern = format!("{d}{sep}**{sep}*.xml");
+    let (out, err, code) = domq(&["lint", &pattern, "-"], "<img>");
+    assert_eq!(code, 2);
+    assert!(
+        err.contains(&format!("domq: no files match '{pattern}'")),
+        "{err}"
+    );
+    assert!(out.starts_with("<stdin>:1:1: error:"), "{out}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn lint_usage() {
     let err = usage_error(&["lint", "--format", "xml"], "");
     assert!(
@@ -1469,7 +1516,7 @@ fn lint_summary() {
     let (_, err, code) = domq(&["lint", "no-such-file.html", "-"], "<img>");
     assert_eq!(code, 2);
     assert!(
-        err.ends_with("1 error, 0 warnings, 0 notes in 1 file; 1 file could not be read\n"),
+        err.ends_with("1 error, 0 warnings, 0 notes in 1 file; 1 input could not be checked\n"),
         "{err}"
     );
 }
