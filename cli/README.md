@@ -308,6 +308,11 @@ Type, `*`, `.class`, `#id`, `[attr]`, `[attr=v]`, `^=`, `$=`, `*=`, `~=`, `|=`
 `:last-child`, `:nth-child(2n+1)`, `:nth-of-type()`, `:not()`, `:is()`, `:has()`,
 `:empty`, `:root`, and the scraping-friendly `:contains("text")`.
 
+An invalid selector is reported with a caret under the problem, and habits
+from other tools get a hint: jQuery's `:first` or `:eq(2)` (use
+`:first-of-type`, `:nth-of-type(3)` or `-1`), Scrapy's `::text` and
+`::attr(href)` (use `-t` and `-a href`, or `@href` in an `-e` field), and XPath.
+
 ## Coming from htmlq?
 
 `-a`, `-t`, `-p`, `-w`, `-r`, `-b`, `-B`, `-f`, `-o` work the same way. Two

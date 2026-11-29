@@ -496,6 +496,46 @@ fn invalid_selector_points_at_problem() {
 }
 
 #[test]
+fn invalid_selector_hints_at_other_tools_habits() {
+    let (out, err, code) = domq(&["li:first"], PAGE);
+    assert_eq!((out.as_str(), code), ("", 1));
+    assert_eq!(
+        err,
+        "domq: invalid selector: unsupported pseudo-class ':first'\n  li:first\n    ^\n\
+         hint: ':first' is jQuery, not CSS: use :first-of-type (or :first-child), or -1 for the first match\n"
+    );
+    for (args, hint) in [
+        (
+            &["a::attr(href)"][..],
+            "hint: '::attr(href)' is Scrapy (parsel), not CSS: drop it and add -a href (--attribute href)\n",
+        ),
+        (
+            &["-e", "t=h1::text"],
+            "hint: '::text' is Scrapy (parsel), not CSS: drop it: a field's value is the text of its match\n",
+        ),
+        (
+            &["-e", "u=a::attr(href)"],
+            "hint: '::attr(href)' is Scrapy (parsel), not CSS: write a@href\n",
+        ),
+        (
+            &["-r", "nav:first", "-t"],
+            "hint: ':first' is jQuery, not CSS: use :first-of-type (or :first-child)\n",
+        ),
+        (&["//article/h1"], "hint: this looks like XPath"),
+    ] {
+        let (_, err, code) = domq(args, PAGE);
+        assert_eq!(code, 1, "{args:?}");
+        assert!(
+            err.contains("^\nhint: ") && err.contains(hint),
+            "{args:?}: {err}"
+        );
+    }
+    // Other errors keep the bare message.
+    let (_, err, _) = domq(&["a:hover"], PAGE);
+    assert!(!err.contains("hint"), "{err}");
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let (_, err, code) = domq(&["--bogus"], "");
     assert_eq!(code, 2);

@@ -14,6 +14,7 @@ macro_rules! warn {
 mod args;
 mod extract;
 mod files;
+mod hints;
 mod json;
 mod lint;
 mod mcp;
@@ -26,6 +27,7 @@ use std::process::ExitCode;
 use domq::{Dom, NodeId, NodeRef, Selector};
 
 use args::{Command, Mode, Options};
+use hints::Use;
 
 /// Write a message to stderr, ignoring any write failure (such as a closed
 /// pipe).
@@ -103,7 +105,7 @@ fn run(opts: &Options) -> Result<Output, String> {
     let mut dom = domq::parse(&html);
 
     for remove in &opts.remove {
-        let sel = compile(remove)?;
+        let sel = compile_for(remove, Some(Use::Remove))?;
         let ids: Vec<_> = dom.select(&sel).map(|n| n.id()).collect();
         for id in ids {
             dom.remove(id);
@@ -160,7 +162,7 @@ fn narrow_to_main(dom: &mut Dom) -> bool {
 fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String> {
     let scope = match opts.selector.as_str() {
         "" => None,
-        s => Some(compile(s)?),
+        s => Some(compile_for(s, Some(Use::Query))?),
     };
     if !opts.extract.is_empty() {
         return extract_output(dom, scope.as_ref(), opts);
@@ -347,7 +349,7 @@ fn outermost_tables<'a>(node: NodeRef<'a>) -> Vec<NodeRef<'a>> {
 /// `-e`: one object, or one per match of the scope selector. It matched when
 /// some field (of some object) has a value: one that is not `null` or `[]`.
 fn extract_output(dom: &Dom, scope: Option<&Selector>, opts: &Options) -> Result<Output, String> {
-    let fields = extract::compile(&opts.extract)?;
+    let fields = extract::compile_with(&opts.extract, |s| compile_for(s, Some(Use::Field)))?;
     let ws = opts.ignore_whitespace;
     let Some(scope) = scope else {
         let (object, matched) = extract::object(dom, &fields, ws);
@@ -570,15 +572,26 @@ fn with_newline(mut s: String) -> String {
 
 /// Parse a selector, turning errors into a message that points at the problem.
 fn compile(selector: &str) -> Result<Selector, String> {
+    compile_for(selector, None)
+}
+
+/// [`compile`], adding a hint line to the error when the selector is
+/// written for another tool (jQuery, Scrapy, XPath) and used as `usage`.
+fn compile_for(selector: &str, usage: Option<Use>) -> Result<Selector, String> {
     Selector::parse(selector).map_err(|e| {
         let col = selector
             .get(..e.position())
             .map_or(0, |s| s.chars().count());
-        format!(
+        let mut message = format!(
             "invalid selector: {}\n  {selector}\n  {}^",
             e.message(),
             " ".repeat(col)
-        )
+        );
+        if let Some(hint) = usage.and_then(|u| hints::hint(selector, e.position(), u)) {
+            message.push_str("\nhint: ");
+            message.push_str(&hint);
+        }
+        message
     })
 }
 

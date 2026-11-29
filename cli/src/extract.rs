@@ -71,6 +71,15 @@ pub struct Compiled<'f> {
 
 /// Compile every field's selector, naming the field in errors.
 pub fn compile(fields: &[Field]) -> Result<Vec<Compiled<'_>>, String> {
+    compile_with(fields, crate::compile)
+}
+
+/// [`compile`], with `compile` turning a selector into a [`Selector`] or an
+/// error message.
+pub fn compile_with(
+    fields: &[Field],
+    compile: impl Fn(&str) -> Result<Selector, String>,
+) -> Result<Vec<Compiled<'_>>, String> {
     fields
         .iter()
         .map(|field| {
@@ -78,7 +87,7 @@ pub fn compile(fields: &[Field]) -> Result<Vec<Compiled<'_>>, String> {
                 None
             } else {
                 Some(
-                    crate::compile(&field.selector)
+                    compile(&field.selector)
                         .map_err(|e| format!("--extract {}: {e}", field.name))?,
                 )
             };
