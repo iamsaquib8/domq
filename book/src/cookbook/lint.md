@@ -30,19 +30,48 @@ files.
 | `empty-button` | error | a button without an accessible name |
 | `duplicate-id` | error | an `id` used twice |
 | `missing-id-ref` | error | an `aria-labelledby`, `aria-describedby` or `<label for>` naming an `id` that does not exist |
+| `html-lang` | error | `<html>` without a `lang` that is a language tag |
+| `missing-title` | error | a document without a `<title>`, or with an empty one |
+| `form-label` | error | an `<input>`, `<select>` or `<textarea>` that nothing labels |
+| `iframe-title` | error | an `<iframe>` or `<frame>` without a `title` |
+| `nested-interactive` | error | a link, button, form control or `tabindex` element inside a link or button |
+| `invalid-role` | error | a `role` with no valid ARIA role |
+| `invalid-aria-attr` | error | an `aria-*` attribute that ARIA does not define (`aria-labeledby`) |
 | `heading-order` | warning | a skipped heading level |
 | `missing-anchor` | warning | an in-page link (`href="#x"`) whose target does not exist |
+| `positive-tabindex` | warning | a `tabindex` above 0 |
+| `table-header` | warning | a table of two or more rows and columns without `<th>` |
+| `deprecated-element` | warning | an obsolete element such as `<center>` or `<font>` |
 | `unclosed-element` | warning | an element whose required end tag is missing |
 | `mismatched-end-tag` | warning | an end tag that closed mis-nested elements |
 | `stray-end-tag`, `unterminated-tag`, `bogus-comment`, … | warning | other markup the parser recovered from |
 | `implicitly-closed` | note | an omitted optional end tag (valid HTML) |
 | `unknown-entity` | note | an `&name;` that is no character reference |
 | `missing-semicolon` | note | a character reference without its `;` (often a URL pasted into text) |
+| `img-dimensions` | note | an `<img>` without `width` and `height`, so the page shifts as it loads |
+| `button-type` | note | a `<button>` in a form without `type`, so it submits the form |
+| `target-blank` | note | `target=_blank` to an `http(s)` URL without `rel=noopener` (for older browsers), or with `rel=opener` |
 
-Content inside a `hidden` or `aria-hidden="true"` element needs no name or
-`alt` and does not count toward the heading order, and `<template>` content
-has its own ids and heading order, so template-heavy pages (Alpine, Vue, web
-components) do not trip over content that is not on the page yet.
+The rules cover what people compare against markuplint, HTMLHint,
+html-validate and axe-core's static checks. Notes are valid HTML that may
+still be a mistake; they never fail a run, but `--deny` turns any of them into
+an error (`--deny img-dimensions,button-type`).
+
+Content inside a `hidden`, `aria-hidden="true"` or inline `display: none`
+element needs no name, `alt`, label, title or size and does not count toward
+the heading order, and `<template>` content has its own ids and heading order,
+so template-heavy pages (Alpine, Vue, web components) do not trip over content
+that is not on the page yet. `html-lang` and `missing-title` look at whole
+documents only, so partials and fragments are not asked for a `<title>`:
+
+```console
+$ printf '<!doctype html>\n<html><head></head>\n<body><input name=q><a href=/><button>Go</button></a>' | domq lint -q
+<stdin>:2:1: error: <html> has no lang attribute [html-lang]
+<stdin>:2:7: error: document has no <title> [missing-title]
+<stdin>:3:7: error: <input> has no label [form-label]
+<stdin>:3:31: error: <button> is inside another interactive element (<a> at 3:21) [nested-interactive]
+4 errors, 0 warnings in 1 file
+```
 
 An `aria-labelledby` only counts as a link's or button's name when one of its
 ids exists, so a reference to nothing is reported twice: as `missing-id-ref`

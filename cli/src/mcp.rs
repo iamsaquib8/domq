@@ -745,13 +745,15 @@ const TOOLS: &[Tool] = &[
         name: "lint",
         title: "Lint HTML",
         description: "Check HTML for accessibility and markup problems: images without \
-            alt, empty links and buttons, duplicate ids, references to ids that do not \
-            exist, skipped heading levels, and unclosed or mis-nested tags. Each finding has a line, column, level, rule \
-            and message.",
+            alt, empty links and buttons, unlabeled form controls and frames, a missing \
+            lang or title, nested interactive elements, invalid ARIA roles and attributes, \
+            duplicate ids, references to ids that do not exist, skipped heading levels, \
+            obsolete elements, and unclosed or mis-nested tags. Each finding has a line, \
+            column, level, rule and message.",
         input: concat!(
             r#"{"type":"object","properties":{"#,
             html_arg!(),
-            r#","include_notes":{"type":"boolean","default":false,"description":"Also report notes: omitted optional end tags and unknown entities, which are valid HTML."}"#,
+            r#","include_notes":{"type":"boolean","default":false,"description":"Also report notes: valid HTML that may still be a mistake, such as omitted optional end tags, unknown entities, images without width and height, and buttons without a type in forms."}"#,
             r#"},"required":["html"],"additionalProperties":false}"#
         ),
         output: Some(

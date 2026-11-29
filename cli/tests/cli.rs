@@ -1554,7 +1554,7 @@ fn closed_stderr_pipe_does_not_panic_on_usage_error() {
 const LINTED: &str = "<h1 id=top>Shop</h1>
 <ul><li>a<li>b</ul>
 <h3 id=top>Deals</h3>
-<a href=/cart><img src=cart.png></a>
+<a href=/cart><img src=cart.png width=32 height=32></a>
 <button></button>
 <p>ok</p></div>
 ";
@@ -1593,14 +1593,14 @@ fn lint_quiet_and_notes() {
 #[test]
 fn lint_clean_input() {
     let html = "<!doctype html><html lang=en><head><title>x</title></head>\
-                <body><h1>Hi</h1><img src=a.png alt=''><a href=/>Home</a></body></html>";
+                <body><h1>Hi</h1><img src=a.png alt='' width=9 height=9><a href=/>Home</a></body></html>";
     let (out, err, code) = domq(&["lint"], html);
     assert_eq!((out.as_str(), err.as_str(), code), ("", "", 0));
 }
 
 #[test]
 fn lint_json() {
-    let (out, _, code) = domq(&["lint", "--format=json"], "<div>\n<img>");
+    let (out, _, code) = domq(&["lint", "--format=json"], "<div>\n<img width=1 height=1>");
     assert_eq!(code, 1);
     assert_eq!(
         out,
@@ -1622,7 +1622,7 @@ fn lint_files() {
     let bad = dir.join("bad.html");
     std::fs::write(&good, "<p>fine</p>").expect("write");
     // Windows-1252: columns count characters of the decoded text.
-    std::fs::write(&bad, b"<p>caf\xe9</p><img>").expect("write");
+    std::fs::write(&bad, b"<p>caf\xe9</p><img width=1 height=1>").expect("write");
     let (good, bad) = (good.to_str().expect("path"), bad.to_str().expect("path"));
     let missing = dir.join("missing.html");
     let missing = missing.to_str().expect("path");
@@ -1642,7 +1642,7 @@ fn lint_files() {
     assert!(err.contains("missing.html"), "{err}");
     assert!(out.contains("[img-alt]"), "{out}");
     // `-` is stdin.
-    let (out, _, _) = domq(&["lint", "-"], "<img>");
+    let (out, _, _) = domq(&["lint", "-"], "<img width=1 height=1>");
     assert!(out.starts_with("<stdin>:1:1: error:"), "{out}");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1651,7 +1651,7 @@ fn lint_files() {
 fn lint_sarif() {
     let dir = std::env::temp_dir().join(format!("domq-lint-sarif-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("site")).expect("mkdir");
-    std::fs::write(dir.join("site/a.html"), "<p>ok\n  <img>").expect("write");
+    std::fs::write(dir.join("site/a.html"), "<p>ok\n  <img width=1 height=1>").expect("write");
     let out = Command::new(env!("CARGO_BIN_EXE_domq"))
         .args([
             "lint",
@@ -1684,10 +1684,10 @@ fn lint_sarif() {
             r#""message":{"text":"<img> has no alt attribute (use alt=\"\" for a decorative image)"},"#,
             r#""locations":[{"physicalLocation":{"artifactLocation":{"uri":"site/a.html"},"#,
             r#""region":{"startLine":2,"startColumn":3}}}]},"#,
-            r#"{"ruleId":"implicitly-closed","ruleIndex":17,"level":"error","#,
+            r#"{"ruleId":"implicitly-closed","ruleIndex":27,"level":"error","#,
             r#""message":{"text":"<p> implicitly closed by the end of input"},"#,
             r#""locations":[{"physicalLocation":{"artifactLocation":{"uri":"site/a.html"},"#,
-            r#""region":{"startLine":2,"startColumn":8}}}]}]}]}"#,
+            r#""region":{"startLine":2,"startColumn":25}}}]}]}]}"#,
             "\n"
         )),
         "{stdout}"
@@ -1705,7 +1705,7 @@ fn lint_directories_and_globs() {
     let dir = std::env::temp_dir().join(format!("domq-lint-dirs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (file, html) in [
-        ("index.html", "<img>"),
+        ("index.html", "<img width=1 height=1>"),
         ("docs/b.html", "<a href=/></a>"),
         ("docs/a.htm", "<button></button>"),
         ("docs/notes.md", "<img>"),
@@ -1737,7 +1737,7 @@ fn lint_directories_and_globs() {
     );
     // A pattern that matches nothing: exit 2, the other inputs still checked.
     let pattern = format!("{d}{sep}**{sep}*.xml");
-    let (out, err, code) = domq(&["lint", &pattern, "-"], "<img>");
+    let (out, err, code) = domq(&["lint", &pattern, "-"], "<img width=1 height=1>");
     assert_eq!(code, 2);
     assert!(
         err.contains(&format!("domq: no files match '{pattern}'")),
@@ -1789,6 +1789,71 @@ fn lint_missing_id_references() {
     let html = "<a href=#main>Skip</a><label for=q>Search</label><input id=q>\
                 <main id=main><button aria-labelledby=t></button><h1 id=t>Go</h1></main>";
     assert_eq!(domq(&["lint"], html), (String::new(), String::new(), 0));
+}
+
+#[test]
+fn lint_document_form_and_aria_rules() {
+    let html = "<!doctype html>\n<html><head></head><body>\n\
+                <form><input name=q><button>Go</button></form>\n\
+                <a href=/><button type=button>x</button></a><iframe src=/map></iframe>\n\
+                <div role=buton tabindex=2 aria-labeledby=t>t</div><center>c</center>\n\
+                <img src=a.png alt=''><a href=https://example.com/ target=_blank>e</a>\n\
+                <table><tr><td>1<td>2<tr><td>3<td>4</table>";
+    let (out, err, code) = domq(&["lint", "-q"], html);
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "<stdin>:2:1: error: <html> has no lang attribute [html-lang]
+<stdin>:2:7: error: document has no <title> [missing-title]
+<stdin>:3:7: error: <input> has no label [form-label]
+<stdin>:4:11: error: <button> is inside another interactive element (<a> at 4:1) [nested-interactive]
+<stdin>:4:45: error: <iframe> has no title [iframe-title]
+<stdin>:5:1: error: role \"buton\" is not an ARIA role (did you mean \"button\"?) [invalid-role]
+<stdin>:5:1: error: aria-labeledby is not an ARIA attribute (did you mean aria-labelledby?) [invalid-aria-attr]
+<stdin>:5:1: warning: tabindex=2 moves this element ahead in the focus order (use 0 or -1) [positive-tabindex]
+<stdin>:5:52: warning: <center> is obsolete: use CSS [deprecated-element]
+<stdin>:7:1: warning: <table> of 2 rows and 2 columns has no header cells (<th>); a layout table takes role=presentation [table-header]
+"
+    );
+    assert_eq!(err, "7 errors, 3 warnings in 1 file\n");
+    // The notes, and --allow / --deny on the new rules.
+    let (out, _, code) = domq(
+        &[
+            "lint",
+            "--allow=html-lang,missing-title,form-label,nested-interactive,iframe-title",
+            "--allow=invalid-role,invalid-aria-attr,positive-tabindex,deprecated-element",
+            "--allow=table-header,implicitly-closed",
+            "--deny=target-blank",
+        ],
+        html,
+    );
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "<stdin>:3:21: note: <button> in a form has no type, so it submits the form (add type=submit or type=button) [button-type]
+<stdin>:6:1: note: <img> has no width and height, so the page shifts when it loads [img-dimensions]
+<stdin>:6:23: error: target=_blank without rel=noopener: in older browsers the page it opens can navigate this one [target-blank]
+"
+    );
+    // SARIF lists every rule, the new ones too.
+    let (out, _, _) = domq(&["lint", "--format=sarif"], "<p>ok</p>");
+    for rule in [
+        "html-lang",
+        "missing-title",
+        "form-label",
+        "iframe-title",
+        "nested-interactive",
+        "invalid-role",
+        "invalid-aria-attr",
+        "positive-tabindex",
+        "table-header",
+        "deprecated-element",
+        "img-dimensions",
+        "button-type",
+        "target-blank",
+    ] {
+        assert!(out.contains(&format!(r#"{{"id":"{rule}","#)), "{rule}");
+    }
 }
 
 #[test]
@@ -1871,11 +1936,17 @@ fn lint_summary() {
     // JSON keeps stdout machine-readable, and stderr quiet unless asked.
     let (out, err, _) = domq(&["lint", "--format=json"], LINTED);
     assert!(out.starts_with('[') && err.is_empty(), "{err}");
-    let (out, err, _) = domq(&["lint", "--format=json", "--summary"], "<img>");
+    let (out, err, _) = domq(
+        &["lint", "--format=json", "--summary"],
+        "<img width=1 height=1>",
+    );
     assert!(out.starts_with('['), "{out}");
     assert_eq!(err, "1 error, 0 warnings, 0 notes in 1 file\n");
     // Unreadable files are counted.
-    let (_, err, code) = domq(&["lint", "no-such-file.html", "-"], "<img>");
+    let (_, err, code) = domq(
+        &["lint", "no-such-file.html", "-"],
+        "<img width=1 height=1>",
+    );
     assert_eq!(code, 2);
     assert!(
         err.ends_with("1 error, 0 warnings, 0 notes in 1 file; 1 input could not be checked\n"),

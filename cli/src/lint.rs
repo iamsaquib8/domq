@@ -15,7 +15,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use domq::{Dom, ErrorKind, LineIndex, NodeRef, ParseError};
+use domq::{Dom, ErrorKind, LineIndex, NodeKind, NodeRef, ParseError};
 
 use crate::args::{LintFormat, LintOptions};
 use crate::json;
@@ -74,6 +74,41 @@ pub const RULES: &[Rule] = &[
         summary: "An aria-labelledby, aria-describedby or <label for> naming an id that no element has",
     },
     Rule {
+        name: "html-lang",
+        level: Level::Error,
+        summary: "An <html> without a lang attribute, or with one that is no language tag",
+    },
+    Rule {
+        name: "missing-title",
+        level: Level::Error,
+        summary: "A document (with <html>, <head> or a doctype) without a <title>, or with an empty one",
+    },
+    Rule {
+        name: "form-label",
+        level: Level::Error,
+        summary: "An <input>, <select> or <textarea> without a label or accessible name",
+    },
+    Rule {
+        name: "iframe-title",
+        level: Level::Error,
+        summary: "An <iframe> or <frame> without a title or accessible name",
+    },
+    Rule {
+        name: "nested-interactive",
+        level: Level::Error,
+        summary: "A link, button, form control or element with tabindex inside an <a href> or <button>",
+    },
+    Rule {
+        name: "invalid-role",
+        level: Level::Error,
+        summary: "A role attribute with no valid ARIA role",
+    },
+    Rule {
+        name: "invalid-aria-attr",
+        level: Level::Error,
+        summary: "An aria-* attribute that ARIA does not define",
+    },
+    Rule {
         name: "heading-order",
         level: Level::Warning,
         summary: "A skipped heading level",
@@ -82,6 +117,21 @@ pub const RULES: &[Rule] = &[
         name: "missing-anchor",
         level: Level::Warning,
         summary: "An in-page link (href=\"#x\") to no id or <a name>",
+    },
+    Rule {
+        name: "positive-tabindex",
+        level: Level::Warning,
+        summary: "A tabindex above 0, which changes the focus order",
+    },
+    Rule {
+        name: "table-header",
+        level: Level::Warning,
+        summary: "A table of two or more rows and columns without header cells",
+    },
+    Rule {
+        name: "deprecated-element",
+        level: Level::Warning,
+        summary: "An obsolete element such as <center>, <font> or <marquee>",
     },
     Rule {
         name: "unclosed-element",
@@ -147,6 +197,21 @@ pub const RULES: &[Rule] = &[
         name: "missing-semicolon",
         level: Level::Note,
         summary: "A character reference without its ';', decoded anyway",
+    },
+    Rule {
+        name: "img-dimensions",
+        level: Level::Note,
+        summary: "An <img> without width and height, so the page shifts as it loads",
+    },
+    Rule {
+        name: "button-type",
+        level: Level::Note,
+        summary: "A <button> in a form without a type, which makes it submit the form",
+    },
+    Rule {
+        name: "target-blank",
+        level: Level::Note,
+        summary: "A target=_blank link to an http(s) URL without rel=noopener, or with rel=opener",
     },
 ];
 
@@ -522,50 +587,77 @@ fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
         }
     }
 
-    // Per node, top-down: the `<template>` whose content it is (that content
-    // is a separate fragment, with its own ids and heading sequence), or
-    // `DOCUMENT`; and whether it is in a `hidden` / `aria-hidden` subtree.
-    const DOCUMENT: usize = usize::MAX;
-    let mut scope = vec![DOCUMENT; dom.len()];
-    let mut hidden = vec![false; dom.len()];
+    // Per node, top-down: where it is (see `Context`).
+    let mut context = vec![Context::top(); dom.len()];
     for node in order {
-        let (in_scope, in_hidden) = node.parent().map_or((DOCUMENT, false), |p| {
-            let i = p.id().index();
-            let in_scope = if p.tag_name() == Some("template") {
-                i
-            } else {
-                scope.get(i).copied().unwrap_or(DOCUMENT)
-            };
-            (in_scope, hidden.get(i).copied().unwrap_or(false))
+        let c = node.parent().map_or_else(Context::top, |p| {
+            context
+                .get(p.id().index())
+                .copied()
+                .unwrap_or_else(Context::top)
+                .inside(p)
         });
-        let i = node.id().index();
-        if let Some(slot) = scope.get_mut(i) {
-            *slot = in_scope;
-        }
-        if let Some(slot) = hidden.get_mut(i) {
-            *slot = in_hidden || hides_subtree(*node);
+        if let Some(slot) = context.get_mut(node.id().index()) {
+            *slot = Context {
+                hidden: c.hidden || hides_subtree(*node),
+                ..c
+            };
         }
     }
     let has_base = order.iter().any(|n| {
         n.tag_name() == Some("base")
             && n.has_attr("href")
-            && scope.get(n.id().index()).copied().unwrap_or(DOCUMENT) == DOCUMENT
+            && context.get(n.id().index()).is_none_or(|c| c.scope == DOCUMENT)
+    });
+    // The ids that a `<label for>` with a name points at.
+    let labelled: HashSet<&str> = order
+        .iter()
+        .filter(|n| n.tag_name() == Some("label") && named.get(n.id().index()) == Some(&true))
+        .filter_map(|n| n.attr("for"))
+        .collect();
+    let base_blank = order.iter().any(|n| {
+        n.tag_name() == Some("base")
+            && n.attr("target").is_some_and(is_blank_target)
+            && context.get(n.id().index()).is_none_or(|c| c.scope == DOCUMENT)
     });
 
     let mut ids: HashMap<(usize, &str), usize> = HashMap::new();
     let mut last_heading: HashMap<usize, u8> = HashMap::new();
+    let mut document = DocumentParts::default();
+    let mut tables: HashMap<usize, Table<'_>> = HashMap::new();
+    let mut row_cells: HashMap<usize, usize> = HashMap::new();
     for node in order {
+        let i = node.id().index();
+        let c = context.get(i).copied().unwrap_or_else(Context::top);
+        let in_scope = c.scope;
+        if matches!(node.kind(), NodeKind::Doctype(_)) && in_scope == DOCUMENT {
+            document.doctype.get_or_insert(*node);
+        }
         let Some(tag) = node.tag_name() else {
             continue;
         };
         let at = start(*node);
-        let i = node.id().index();
-        let in_scope = scope.get(i).copied().unwrap_or(DOCUMENT);
         // Content nobody sees or hears needs no name, and is no heading.
-        if !hidden.get(i).copied().unwrap_or(false) {
+        if !c.hidden {
             let has_name = named.get(i).copied().unwrap_or(false);
             if let Some((rule, message)) = missing_name(*node, tag, has_name, &targets) {
                 out.push(Raw::new(at, Level::Error, rule, message));
+            }
+            if let Some(message) = missing_label(*node, tag, c, &named, &labelled, &targets) {
+                out.push(Raw::new(at, Level::Error, "form-label", message));
+            }
+            if matches!(tag, "iframe" | "frame") && !has_label(*node, &targets) {
+                out.push(Raw::new(
+                    at,
+                    Level::Error,
+                    "iframe-title",
+                    format!("<{tag}> has no title"),
+                ));
+            }
+            if tag == "img"
+                && let Some(message) = missing_dimensions(*node)
+            {
+                out.push(Raw::new(at, Level::Note, "img-dimensions", message));
             }
             if let Some(level) = heading_level(tag) {
                 if let Some(&prev) = last_heading
@@ -599,8 +691,793 @@ fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
             }
         }
         check_references(*node, tag, &targets, has_base, at, out);
+        check_aria(*node, at, out);
+        if in_scope == DOCUMENT && !c.foreign {
+            match tag {
+                "html" => {
+                    document.html.get_or_insert(*node);
+                    if let Some(message) = missing_lang(*node) {
+                        out.push(Raw::new(at, Level::Error, "html-lang", message));
+                    }
+                }
+                "head" => {
+                    document.head.get_or_insert(*node);
+                }
+                "title" => {
+                    document.title.get_or_insert(*node);
+                }
+                _ => {}
+            }
+        }
+        if let Some(outer) = c.interactive
+            && is_interactive(*node, tag)
+        {
+            let outer_tag = outer.tag_name().unwrap_or("a");
+            out.push(
+                Raw::new(
+                    at,
+                    Level::Error,
+                    "nested-interactive",
+                    format!("<{tag}> is inside another interactive element"),
+                )
+                .related(start(outer), format!("<{outer_tag}> at")),
+            );
+        }
+        if let Some(n) = node.attr("tabindex").and_then(parse_integer)
+            && n > 0
+        {
+            out.push(Raw::new(
+                at,
+                Level::Warning,
+                "positive-tabindex",
+                format!("tabindex={n} moves this element ahead in the focus order (use 0 or -1)"),
+            ));
+        }
+        if !c.foreign
+            && let Some(instead) = obsolete(tag)
+        {
+            out.push(Raw::new(
+                at,
+                Level::Warning,
+                "deprecated-element",
+                format!("<{tag}> is obsolete{instead}"),
+            ));
+        }
+        if tag == "button"
+            && (c.form || node.has_attr("form"))
+            && let Some(message) = submits_by_default(*node)
+        {
+            out.push(Raw::new(at, Level::Note, "button-type", message));
+        }
+        if let Some(message) = unsafe_target(*node, tag, base_blank) {
+            out.push(Raw::new(at, Level::Note, "target-blank", message));
+        }
+        // Tables: their rows, the cells in each row, and header cells.
+        match tag {
+            "table" if !c.foreign => {
+                tables.insert(
+                    i,
+                    Table {
+                        node: *node,
+                        hidden: c.hidden,
+                        rows: 0,
+                        columns: 0,
+                        headers: false,
+                    },
+                );
+            }
+            "tr" => {
+                if let Some(table) = c.table.and_then(|t| tables.get_mut(&t.id().index())) {
+                    table.rows += 1;
+                }
+            }
+            "td" | "th" => {
+                let table = c.table.and_then(|t| tables.get_mut(&t.id().index()));
+                if let (Some(table), Some(row)) = (table, c.row) {
+                    let cells = row_cells.entry(row.id().index()).or_default();
+                    *cells += 1;
+                    table.columns = table.columns.max(*cells);
+                    table.headers |= tag == "th" || has_role(*node, &["columnheader", "rowheader"]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for table in tables.values() {
+        let layout = has_role(table.node, &["presentation", "none"]);
+        if !table.hidden && !layout && !table.headers && table.rows >= 2 && table.columns >= 2 {
+            out.push(Raw::new(
+                start(table.node),
+                Level::Warning,
+                "table-header",
+                format!(
+                    "<table> of {} rows and {} columns has no header cells (<th>); \
+                     a layout table takes role=presentation",
+                    table.rows, table.columns
+                ),
+            ));
+        }
+    }
+    document.check(out);
+}
+
+/// Where an element is, worked out top-down in one pass.
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    /// The `<template>` whose content it is (by index; that content is a
+    /// separate fragment, with its own ids and heading sequence), or
+    /// [`DOCUMENT`].
+    scope: usize,
+    /// In (or itself) a `hidden`, `aria-hidden=true`, `display: none` or
+    /// `visibility: hidden` element: see [`hides_subtree`].
+    hidden: bool,
+    /// In `<svg>` or `<math>` (outside a `<foreignObject>`), where HTML's
+    /// element rules do not apply.
+    foreign: bool,
+    /// In a `<form>`.
+    form: bool,
+    /// The nearest `<a href>` or `<button>` around it.
+    interactive: Option<NodeRef<'a>>,
+    /// The nearest `<label>` around it.
+    label: Option<NodeRef<'a>>,
+    /// The nearest `<table>` and `<tr>` around it.
+    table: Option<NodeRef<'a>>,
+    row: Option<NodeRef<'a>>,
+}
+
+/// The scope of everything outside `<template>` content.
+const DOCUMENT: usize = usize::MAX;
+
+impl<'a> Context<'a> {
+    fn top() -> Context<'a> {
+        Context {
+            scope: DOCUMENT,
+            hidden: false,
+            foreign: false,
+            form: false,
+            interactive: None,
+            label: None,
+            table: None,
+            row: None,
+        }
+    }
+
+    /// The context of `parent`'s children, when this is `parent`'s.
+    fn inside(self, parent: NodeRef<'a>) -> Context<'a> {
+        let mut c = self;
+        match parent.tag_name() {
+            // A separate fragment: no form, label, link or table around it.
+            Some("template") => {
+                c = Context {
+                    scope: parent.id().index(),
+                    hidden: self.hidden,
+                    ..Context::top()
+                };
+            }
+            Some("svg" | "math") => c.foreign = true,
+            Some("foreignobject") => c.foreign = false,
+            Some("form") => c.form = true,
+            Some("label") => c.label = Some(parent),
+            Some("button") => c.interactive = Some(parent),
+            Some("a") if parent.has_attr("href") => c.interactive = Some(parent),
+            Some("table") => {
+                c.table = Some(parent);
+                c.row = None;
+            }
+            Some("tr") => c.row = Some(parent),
+            _ => {}
+        }
+        c
     }
 }
+
+/// A `<table>` and what its rows hold.
+struct Table<'a> {
+    node: NodeRef<'a>,
+    hidden: bool,
+    rows: usize,
+    /// The most cells in one row.
+    columns: usize,
+    /// Whether a cell is a `<th>` (or has a header role).
+    headers: bool,
+}
+
+/// The first doctype, `<html>`, `<head>` and `<title>` of the document
+/// (outside `<template>` content and SVG).
+#[derive(Default)]
+struct DocumentParts<'a> {
+    doctype: Option<NodeRef<'a>>,
+    html: Option<NodeRef<'a>>,
+    head: Option<NodeRef<'a>>,
+    title: Option<NodeRef<'a>>,
+}
+
+impl DocumentParts<'_> {
+    /// `html-lang` for a document without an `<html>` tag, and
+    /// `missing-title`. A fragment (no doctype, `<html>` or `<head>`) has
+    /// neither to check.
+    fn check(&self, out: &mut Vec<Raw>) {
+        let Some(document) = self.head.or(self.html).or(self.doctype) else {
+            return;
+        };
+        if let (None, Some(doctype)) = (self.html, self.doctype) {
+            out.push(Raw::new(
+                start(doctype),
+                Level::Error,
+                "html-lang",
+                "document has no <html> start tag, so no lang attribute".to_string(),
+            ));
+        }
+        match self.title {
+            None => out.push(Raw::new(
+                start(document),
+                Level::Error,
+                "missing-title",
+                "document has no <title>".to_string(),
+            )),
+            Some(title) if title.text_content().trim().is_empty() => out.push(Raw::new(
+                start(title),
+                Level::Error,
+                "missing-title",
+                "<title> is empty".to_string(),
+            )),
+            Some(_) => {}
+        }
+    }
+}
+
+/// `html-lang`: what is wrong with the `lang` of an `<html>` element.
+fn missing_lang(html: NodeRef<'_>) -> Option<String> {
+    let Some(lang) = html.attr("lang").or_else(|| html.attr("xml:lang")) else {
+        return Some("<html> has no lang attribute".to_string());
+    };
+    let lang = lang.trim();
+    if lang.is_empty() {
+        Some("<html> has an empty lang attribute".to_string())
+    } else if !is_language_tag(lang) {
+        Some(format!(
+            "lang={:?} is not a language tag (like en or en-US)",
+            capped(lang)
+        ))
+    } else {
+        None
+    }
+}
+
+/// Whether `tag` is a well-formed BCP 47 language tag: a 2–3 or 5–8 letter
+/// language (or `i` / `x` for the grandfathered and private-use forms), then
+/// subtags of 1 to 8 letters and digits, all separated by `-`. The registry
+/// itself is not checked.
+fn is_language_tag(tag: &str) -> bool {
+    let mut subtags = tag.split('-');
+    let language = subtags.next().unwrap_or("");
+    let letters = language.chars().all(|c| c.is_ascii_alphabetic());
+    let length_ok = matches!(language.len(), 2..=3 | 5..=8)
+        || language.eq_ignore_ascii_case("i")
+        || language.eq_ignore_ascii_case("x");
+    letters
+        && length_ok
+        && subtags
+            .all(|s| (1..=8).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// `s`, cut to its first 40 characters (with `…`) for a message.
+fn capped(s: &str) -> String {
+    const LONG: usize = 40;
+    match s.char_indices().nth(LONG) {
+        Some((at, _)) => format!("{}…", s.get(..at).unwrap_or(s)),
+        None => s.to_string(),
+    }
+}
+
+/// `form-label`: the finding for a form control that nothing labels.
+///
+/// A control is labelled by a `<label for>` with its id, a `<label>` around
+/// it, `aria-label`, an `aria-labelledby` that resolves, `title`, or (as
+/// axe-core accepts) a `placeholder`; a `<label>` counts when it has text
+/// or another name. Hidden inputs and buttons (their value or type names
+/// them, or `empty-button` / `img-alt` checks them) need none.
+fn missing_label(
+    node: NodeRef<'_>,
+    tag: &str,
+    c: Context<'_>,
+    named: &[bool],
+    labelled: &HashSet<&str>,
+    targets: &Targets<'_>,
+) -> Option<String> {
+    let what = match tag {
+        "select" | "textarea" => format!("<{tag}>"),
+        "input" => {
+            let kind = input_type(node);
+            if matches!(
+                kind.as_str(),
+                "hidden" | "submit" | "reset" | "button" | "image"
+            ) {
+                return None;
+            }
+            match node.attr("type") {
+                Some(_) => format!("<input type={kind}>"),
+                None => "<input>".to_string(),
+            }
+        }
+        _ => return None,
+    };
+    let is_named = |n: NodeRef<'_>| named.get(n.id().index()) == Some(&true);
+    let labelled = has_label(node, targets)
+        || non_blank(node.attr("placeholder"))
+        || node.attr("id").is_some_and(|id| labelled.contains(id))
+        || c.label.is_some_and(is_named);
+    (!labelled).then(|| format!("{what} has no label"))
+}
+
+/// `img-dimensions`: an image without a `width` and a `height` (attributes,
+/// or the inline style's `width` / `height`, or an `aspect-ratio`) takes no
+/// room until it loads, and then pushes the page down.
+fn missing_dimensions(img: NodeRef<'_>) -> Option<String> {
+    let styled = |name: &str| style_declarations(img).any(|(n, _)| n.eq_ignore_ascii_case(name));
+    if styled("aspect-ratio") {
+        return None;
+    }
+    let width = img.has_attr("width") || styled("width");
+    let height = img.has_attr("height") || styled("height");
+    let missing = match (width, height) {
+        (true, true) => return None,
+        (false, false) => "width and height",
+        (false, true) => "width",
+        (true, false) => "height",
+    };
+    Some(format!(
+        "<img> has no {missing}, so the page shifts when it loads"
+    ))
+}
+
+/// The `name: value` declarations of an element's inline `style`, trimmed.
+fn style_declarations<'a>(node: NodeRef<'a>) -> impl Iterator<Item = (&'a str, &'a str)> {
+    node.attr("style")
+        .into_iter()
+        .flat_map(|style| style.split(';'))
+        .filter_map(|declaration| {
+            let (name, value) = declaration.split_once(':')?;
+            Some((name.trim(), value.trim()))
+        })
+}
+
+/// The first word of a CSS value, before any `!important`.
+fn css_keyword(value: &str) -> &str {
+    value
+        .split(|c: char| c.is_ascii_whitespace() || c == '!')
+        .find(|v| !v.is_empty())
+        .unwrap_or("")
+}
+
+/// Whether `node` has one of `roles` (ASCII case-insensitive) in its
+/// `role` list.
+fn has_role(node: NodeRef<'_>, roles: &[&str]) -> bool {
+    node.attr("role").is_some_and(|list| {
+        list.split_ascii_whitespace()
+            .any(|r| roles.iter().any(|role| r.eq_ignore_ascii_case(role)))
+    })
+}
+
+/// Interactive content, which HTML does not allow inside a link or a button:
+/// links, buttons, form controls, embedded content you can operate, and any
+/// element in the tab order through `tabindex`.
+fn is_interactive(node: NodeRef<'_>, tag: &str) -> bool {
+    let interactive = match tag {
+        "a" => node.has_attr("href"),
+        "button" | "details" | "embed" | "iframe" | "label" | "select" | "textarea" => true,
+        "input" => input_type(node) != "hidden",
+        "audio" | "video" => node.has_attr("controls"),
+        "img" => node.has_attr("usemap"),
+        _ => false,
+    };
+    interactive
+        || node
+            .attr("tabindex")
+            .and_then(parse_integer)
+            .is_some_and(|n| n >= 0)
+}
+
+/// An integer by HTML's rules: leading whitespace, an optional sign, then
+/// digits, ignoring what follows them (saturating, not overflowing).
+fn parse_integer(s: &str) -> Option<i64> {
+    let s = s.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let (negative, rest) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let len = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let digits = rest.get(..len).filter(|d| !d.is_empty())?;
+    let n = digits.bytes().fold(0i64, |n, d| {
+        n.saturating_mul(10).saturating_add(i64::from(d - b'0'))
+    });
+    Some(if negative { -n } else { n })
+}
+
+/// `deprecated-element`: for an obsolete element, what to use instead (as
+/// `": use …"`, or empty when nothing replaces it).
+fn obsolete(tag: &str) -> Option<&'static str> {
+    Some(match tag {
+        "acronym" => ": use <abbr>",
+        "applet" => ": use <object> or <embed>",
+        "basefont" | "big" | "blink" | "center" | "font" | "marquee" | "multicol" | "nobr"
+        | "spacer" => ": use CSS",
+        "bgsound" => ": use <audio>",
+        "dir" => ": use <ul>",
+        "frame" | "frameset" | "noframes" => ": use <iframe> or CSS",
+        "isindex" => ": use a <form> with an <input>",
+        "listing" | "plaintext" | "xmp" => ": use <pre> and <code>",
+        "strike" => ": use <s> or <del>",
+        "tt" => ": use <code>, <kbd>, <samp> or CSS",
+        "keygen" | "menuitem" | "nextid" | "noembed" => "",
+        _ => return None,
+    })
+}
+
+/// `button-type`: a `<button>` in a form submits it unless its `type` says
+/// otherwise, which is easy to miss.
+fn submits_by_default(button: NodeRef<'_>) -> Option<String> {
+    match button.attr("type").map(str::trim) {
+        None => Some(
+            "<button> in a form has no type, so it submits the form \
+             (add type=submit or type=button)"
+                .to_string(),
+        ),
+        Some(t)
+            if !["submit", "reset", "button"]
+                .iter()
+                .any(|k| t.eq_ignore_ascii_case(k)) =>
+        {
+            Some(format!(
+                "<button type={:?}> is no button type, so it submits the form",
+                capped(t)
+            ))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Whether a `target` names a new browsing context (`_blank`, any case).
+fn is_blank_target(target: &str) -> bool {
+    target.trim().eq_ignore_ascii_case("_blank")
+}
+
+/// `target-blank`: a link that opens an http(s) URL in a new tab, letting
+/// that page reach back through `window.opener` — which every current
+/// browser prevents unless `rel=opener` asks for it, but older ones allow
+/// without `rel=noopener` (or `noreferrer`). Relative links stay on the
+/// same site, where it does not matter.
+fn unsafe_target(node: NodeRef<'_>, tag: &str, base_blank: bool) -> Option<String> {
+    if !matches!(tag, "a" | "area") {
+        return None;
+    }
+    let href = node.attr("href")?.trim();
+    let blank = match node.attr("target") {
+        Some(target) => is_blank_target(target),
+        None => base_blank,
+    };
+    let external = ["http:", "https:", "//"].iter().any(|scheme| {
+        href.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    if !blank || !external {
+        return None;
+    }
+    let rel = |kind: &str| has_token(node.attr("rel"), kind);
+    if rel("opener") {
+        Some("rel=opener lets the page that target=_blank opens navigate this one".to_string())
+    } else if !rel("noopener") && !rel("noreferrer") {
+        Some(
+            "target=_blank without rel=noopener: in older browsers the page it opens \
+             can navigate this one"
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
+/// Whether the space-separated `list` has `token` (ASCII case-insensitive).
+fn has_token(list: Option<&str>, token: &str) -> bool {
+    list.is_some_and(|list| {
+        list.split_ascii_whitespace()
+            .any(|t| t.eq_ignore_ascii_case(token))
+    })
+}
+
+/// `invalid-role` and `invalid-aria-attr`.
+fn check_aria(node: NodeRef<'_>, at: usize, out: &mut Vec<Raw>) {
+    if let Some(list) = node.attr("role") {
+        let roles: Vec<&str> = list.split_ascii_whitespace().collect();
+        let valid = |r: &&str| {
+            let r = r.to_ascii_lowercase();
+            ARIA_ROLES.contains(&r.as_str())
+        };
+        // Browsers take the first role they know (later ones are
+        // fallbacks), so one valid role is enough.
+        if !roles.is_empty() && !roles.iter().any(valid) {
+            let message = match roles.as_slice() {
+                [role] if ABSTRACT_ROLES.contains(&role.to_ascii_lowercase().as_str()) => {
+                    format!("role {role:?} is an abstract ARIA role, not for use in content")
+                }
+                [role] => format!(
+                    "role {:?} is not an ARIA role{}",
+                    capped(role),
+                    suggestion(role, ARIA_ROLES, true)
+                ),
+                roles => format!("role list {} has no ARIA role", quoted(roles)),
+            };
+            out.push(Raw::new(at, Level::Error, "invalid-role", message));
+        }
+    }
+    for (name, _) in node.attributes() {
+        let known = |name: &str| {
+            ARIA_ATTRIBUTES
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(name))
+        };
+        if name
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("aria-"))
+            && !known(name)
+        {
+            out.push(Raw::new(
+                at,
+                Level::Error,
+                "invalid-aria-attr",
+                format!(
+                    "{} is not an ARIA attribute{}",
+                    capped(name),
+                    suggestion(name, ARIA_ATTRIBUTES, false)
+                ),
+            ));
+        }
+    }
+}
+
+/// ` (did you mean X?)` for a misspelling of one of `known`, or nothing.
+fn suggestion(word: &str, known: &[&str], quote: bool) -> String {
+    // Long words are no typos, and would make the edit distance slow.
+    if word.len() > 40 {
+        return String::new();
+    }
+    let word = word.to_ascii_lowercase();
+    match crate::args::closest(&word, known.iter().copied()) {
+        Some(close) if quote => format!(" (did you mean {close:?}?)"),
+        Some(close) => format!(" (did you mean {close}?)"),
+        None => String::new(),
+    }
+}
+
+/// `ids` quoted for a message, at most a few (an attribute can list
+/// thousands).
+fn quoted(ids: &[&str]) -> String {
+    const SHOWN: usize = 3;
+    let shown: Vec<String> = ids
+        .iter()
+        .take(SHOWN)
+        .map(|id| format!("{:?}", capped(id)))
+        .collect();
+    let mut s = shown.join(", ");
+    if ids.len() > SHOWN {
+        s.push_str(&format!(" and {} more", ids.len() - SHOWN));
+    }
+    s
+}
+
+/// The roles of WAI-ARIA 1.2 and the 1.3 draft, Digital Publishing ARIA and
+/// Graphics ARIA that content may use.
+const ARIA_ROLES: &[&str] = &[
+    "alert",
+    "alertdialog",
+    "application",
+    "article",
+    "banner",
+    "blockquote",
+    "button",
+    "caption",
+    "cell",
+    "checkbox",
+    "code",
+    "columnheader",
+    "combobox",
+    "comment",
+    "complementary",
+    "contentinfo",
+    "definition",
+    "deletion",
+    "dialog",
+    "directory",
+    "document",
+    "emphasis",
+    "feed",
+    "figure",
+    "form",
+    "generic",
+    "grid",
+    "gridcell",
+    "group",
+    "heading",
+    "image",
+    "img",
+    "insertion",
+    "link",
+    "list",
+    "listbox",
+    "listitem",
+    "log",
+    "main",
+    "mark",
+    "marquee",
+    "math",
+    "menu",
+    "menubar",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "meter",
+    "navigation",
+    "none",
+    "note",
+    "option",
+    "paragraph",
+    "presentation",
+    "progressbar",
+    "radio",
+    "radiogroup",
+    "region",
+    "row",
+    "rowgroup",
+    "rowheader",
+    "scrollbar",
+    "search",
+    "searchbox",
+    "sectionfooter",
+    "sectionheader",
+    "separator",
+    "slider",
+    "spinbutton",
+    "status",
+    "strong",
+    "subscript",
+    "suggestion",
+    "superscript",
+    "switch",
+    "tab",
+    "table",
+    "tablist",
+    "tabpanel",
+    "term",
+    "textbox",
+    "time",
+    "timer",
+    "toolbar",
+    "tooltip",
+    "tree",
+    "treegrid",
+    "treeitem",
+    "doc-abstract",
+    "doc-acknowledgments",
+    "doc-afterword",
+    "doc-appendix",
+    "doc-backlink",
+    "doc-biblioentry",
+    "doc-bibliography",
+    "doc-biblioref",
+    "doc-chapter",
+    "doc-colophon",
+    "doc-conclusion",
+    "doc-cover",
+    "doc-credit",
+    "doc-credits",
+    "doc-dedication",
+    "doc-endnote",
+    "doc-endnotes",
+    "doc-epigraph",
+    "doc-epilogue",
+    "doc-errata",
+    "doc-example",
+    "doc-footnote",
+    "doc-foreword",
+    "doc-glossary",
+    "doc-glossref",
+    "doc-index",
+    "doc-introduction",
+    "doc-noteref",
+    "doc-notice",
+    "doc-pagebreak",
+    "doc-pagefooter",
+    "doc-pageheader",
+    "doc-pagelist",
+    "doc-part",
+    "doc-preface",
+    "doc-prologue",
+    "doc-pullquote",
+    "doc-qna",
+    "doc-subtitle",
+    "doc-tip",
+    "doc-toc",
+    "graphics-document",
+    "graphics-object",
+    "graphics-symbol",
+];
+
+/// ARIA's abstract roles, which only structure the taxonomy.
+const ABSTRACT_ROLES: &[&str] = &[
+    "command",
+    "composite",
+    "input",
+    "landmark",
+    "range",
+    "roletype",
+    "section",
+    "sectionhead",
+    "select",
+    "structure",
+    "widget",
+    "window",
+];
+
+/// The `aria-*` attributes of WAI-ARIA 1.2 and the 1.3 draft.
+const ARIA_ATTRIBUTES: &[&str] = &[
+    "aria-actions",
+    "aria-activedescendant",
+    "aria-atomic",
+    "aria-autocomplete",
+    "aria-braillelabel",
+    "aria-brailleroledescription",
+    "aria-busy",
+    "aria-checked",
+    "aria-colcount",
+    "aria-colindex",
+    "aria-colindextext",
+    "aria-colspan",
+    "aria-controls",
+    "aria-current",
+    "aria-describedby",
+    "aria-description",
+    "aria-details",
+    "aria-disabled",
+    "aria-dropeffect",
+    "aria-errormessage",
+    "aria-expanded",
+    "aria-flowto",
+    "aria-grabbed",
+    "aria-haspopup",
+    "aria-hidden",
+    "aria-invalid",
+    "aria-keyshortcuts",
+    "aria-label",
+    "aria-labelledby",
+    "aria-level",
+    "aria-live",
+    "aria-modal",
+    "aria-multiline",
+    "aria-multiselectable",
+    "aria-orientation",
+    "aria-owns",
+    "aria-placeholder",
+    "aria-posinset",
+    "aria-pressed",
+    "aria-readonly",
+    "aria-relevant",
+    "aria-required",
+    "aria-roledescription",
+    "aria-rowcount",
+    "aria-rowindex",
+    "aria-rowindextext",
+    "aria-rowspan",
+    "aria-selected",
+    "aria-setsize",
+    "aria-sort",
+    "aria-valuemax",
+    "aria-valuemin",
+    "aria-valuenow",
+    "aria-valuetext",
+];
 
 /// What in-page references can point at: every id and every `<a name>` in
 /// the file. `<template>` content counts too: scripts stamp it into the
@@ -660,16 +1537,6 @@ fn check_references(
     at: usize,
     out: &mut Vec<Raw>,
 ) {
-    // At most a few (an attribute can list thousands).
-    let quoted = |ids: &[&str]| -> String {
-        const SHOWN: usize = 3;
-        let shown: Vec<String> = ids.iter().take(SHOWN).map(|id| format!("{id:?}")).collect();
-        let mut s = shown.join(", ");
-        if ids.len() > SHOWN {
-            s.push_str(&format!(" and {} more", ids.len() - SHOWN));
-        }
-        s
-    };
     for attr in ["aria-labelledby", "aria-describedby"] {
         let missing = node.attr(attr).map(|list| targets.missing(list));
         let message = match missing.as_deref() {
@@ -816,13 +1683,20 @@ fn is_hidden(node: NodeRef<'_>) -> bool {
     ) || hides_subtree(node)
 }
 
-/// Elements that hide themselves and all their content: `hidden`, or
-/// `aria-hidden=true` (hidden from assistive technology).
+/// Elements that hide themselves and all their content: `hidden`,
+/// `aria-hidden=true` (hidden from assistive technology), or an inline
+/// `style` with `display: none` or `visibility: hidden` (as `domq`'s text
+/// output reads it; no style sheets).
 fn hides_subtree(node: NodeRef<'_>) -> bool {
     node.has_attr("hidden")
         || node
             .attr("aria-hidden")
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        || style_declarations(node).any(|(name, value)| {
+            let value = css_keyword(value);
+            (name.eq_ignore_ascii_case("display") && value.eq_ignore_ascii_case("none"))
+                || (name.eq_ignore_ascii_case("visibility") && value.eq_ignore_ascii_case("hidden"))
+        })
 }
 
 /// Whether an element is named by an attribute: `aria-label`, `title`, or
@@ -1154,16 +2028,20 @@ fn tag_at(src: &str, at: usize) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn rules(html: &str) -> Vec<(usize, usize, &'static str)> {
+    /// The findings in `html` but `img-dimensions`, a note on nearly every
+    /// `<img>` here (`image_dimensions` tests it).
+    fn findings(html: &str) -> impl Iterator<Item = Finding> {
         check(html)
             .into_iter()
-            .map(|f| (f.line, f.column, f.rule))
-            .collect()
+            .filter(|f| f.rule != "img-dimensions")
+    }
+
+    fn rules(html: &str) -> Vec<(usize, usize, &'static str)> {
+        findings(html).map(|f| (f.line, f.column, f.rule)).collect()
     }
 
     fn report(html: &str) -> Vec<(usize, usize, Level, &'static str, String)> {
-        check(html)
-            .into_iter()
+        findings(html)
             .map(|f| (f.line, f.column, f.level, f.rule, f.message))
             .collect()
     }
@@ -1187,6 +2065,12 @@ mod tests {
                     10,
                     "img-alt",
                     "<img> has no alt attribute (use alt=\"\" for a decorative image)"
+                ),
+                (
+                    3,
+                    10,
+                    "img-dimensions",
+                    "<img> has no width and height, so the page shifts when it loads"
                 ),
                 (
                     3,
@@ -1227,11 +2111,19 @@ mod tests {
             "<input type=IMAGE alt=Search>",
             "<input type=image aria-label=Search>",
             "<input type=image title=Search>",
-            "<a href=/><input type=image alt=Search></a>",
-            "<button><input type=image alt=Search></button>",
         ] {
             assert_eq!(rules(html), [], "{html}");
         }
+        // It names a link or button around it (no `empty-link`), though it
+        // has no business in one.
+        assert_eq!(
+            rules("<a href=/><input type=image alt=Search></a>"),
+            [(1, 11, "nested-interactive")]
+        );
+        assert_eq!(
+            rules("<button><input type=image alt=Search></button>"),
+            [(1, 9, "nested-interactive")]
+        );
     }
 
     #[test]
@@ -1336,10 +2228,10 @@ mod tests {
             "aria-describedby refers to ids \"m0\", \"m1\", \"m2\" and 49997 more, \
              which do not exist"
         );
-        // `for` is one id, matched exactly.
+        // `for` is one id, matched exactly (so it labels nothing).
         assert_eq!(
             rules("<label for=' x'>X</label><input id=x>"),
-            [(1, 1, "missing-id-ref")]
+            [(1, 1, "missing-id-ref"), (1, 26, "form-label")]
         );
     }
 
@@ -1378,7 +2270,7 @@ mod tests {
         }
         // Only `<a name>` is an anchor, not any `name`.
         assert_eq!(
-            rules("<a href=#q>x</a><input name=q>"),
+            rules("<a href=#q>x</a><input name=q aria-label=Q>"),
             [(1, 1, "missing-anchor")]
         );
     }
@@ -1399,8 +2291,13 @@ mod tests {
         // `<object>`, so these nest 50,000 deep (100,000 elements).
         let html = "<a href=/><object>".repeat(50_000) + "x";
         let findings = check(&html);
-        assert_eq!(findings.len(), 100_000);
-        assert!(findings.iter().all(|f| f.rule == "unclosed-element"));
+        let count = |rule| findings.iter().filter(|f| f.rule == rule).count();
+        // Every link but the outermost is also inside another one.
+        assert_eq!(
+            (count("unclosed-element"), count("nested-interactive")),
+            (100_000, 49_999)
+        );
+        assert_eq!(findings.len(), 149_999);
     }
 
     #[test]
@@ -1499,6 +2396,537 @@ mod tests {
     }
 
     #[test]
+    fn inline_display_none_hides_like_hidden() {
+        for ok in [
+            "<a href=/ style='display: none'></a>",
+            "<div style='color:red; DISPLAY:None !important'><button></button></div>",
+            "<span style='visibility:hidden'><img src=x></span>",
+            "<noscript><iframe src=x style='display:none;visibility:hidden'></iframe></noscript>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        assert_eq!(
+            rules(
+                "<a href=/><span style='display:none'>x</span></a><a href=/ style='display:block'></a>"
+            ),
+            [(1, 1, "empty-link"), (1, 50, "empty-link")]
+        );
+    }
+
+    #[test]
+    fn documents_need_lang_and_title() {
+        assert_eq!(
+            report("<!doctype html>\n<html><head></head><body></body></html>"),
+            [
+                (
+                    2,
+                    1,
+                    Level::Error,
+                    "html-lang",
+                    "<html> has no lang attribute".to_string()
+                ),
+                (
+                    2,
+                    7,
+                    Level::Error,
+                    "missing-title",
+                    "document has no <title>".to_string()
+                ),
+            ]
+        );
+        let messages = |html: &str| -> Vec<String> {
+            findings(html)
+                .filter(|f| matches!(f.rule, "html-lang" | "missing-title"))
+                .map(|f| format!("{} {} [{}]", f.column, f.message, f.rule))
+                .collect()
+        };
+        assert_eq!(
+            messages("<html lang=' '><title> \n</title></html>"),
+            [
+                "1 <html> has an empty lang attribute [html-lang]",
+                "16 <title> is empty [missing-title]"
+            ]
+        );
+        assert_eq!(
+            messages("<html lang=en_US><title>x</title></html>"),
+            ["1 lang=\"en_US\" is not a language tag (like en or en-US) [html-lang]"]
+        );
+        // A doctype alone makes a document; with no <html> tag, no lang.
+        assert_eq!(
+            messages("<!doctype html><p>x"),
+            [
+                "1 document has no <html> start tag, so no lang attribute [html-lang]",
+                "1 document has no <title> [missing-title]"
+            ]
+        );
+        // The <title> in <head>, or the first <html>, carries the finding.
+        assert_eq!(
+            messages("<head></head><p>x"),
+            ["1 document has no <title> [missing-title]"]
+        );
+        for ok in [
+            "<!doctype html><html lang=en><head><title>x</title></head></html>",
+            "<html lang=en-US><title>Home</title>",
+            "<html lang=de-CH-1996><title>x</title>",
+            "<html lang=x-klingon><title>x</title>",
+            "<html lang=i-navajo><title>x</title>",
+            "<html xml:lang=fr><title>x</title>",
+            "<html LANG=EN><TITLE>x</TITLE>",
+            // Fragments are not documents.
+            "<p>x</p>",
+            "<template><html><head></head></html></template><p>x</p>",
+            // A <title> in SVG is the drawing's, not the page's, and does
+            // not count; this page has its own.
+            "<html lang=en><title>Page</title><svg><title>Logo</title></svg>",
+        ] {
+            assert_eq!(messages(ok), Vec::<String>::new(), "{ok}");
+        }
+        assert_eq!(
+            messages("<html lang=en><svg><title>Logo</title></svg></html>"),
+            ["1 document has no <title> [missing-title]"]
+        );
+        for bad in [
+            "e",
+            "english_is",
+            "en_US",
+            "en-",
+            "-en",
+            "e1",
+            "en-toolongsubtag",
+        ] {
+            assert!(!is_language_tag(bad), "{bad}");
+        }
+        for good in [
+            "en",
+            "eng",
+            "en-GB",
+            "zh-Hant-TW",
+            "sgn-BE-FR",
+            "x-private",
+            "tlh",
+        ] {
+            assert!(is_language_tag(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn form_controls_need_labels() {
+        assert_eq!(
+            report("<input>\n<input type=EMAIL><select></select><textarea></textarea>")
+                .into_iter()
+                .map(|f| (f.0, f.1, f.3, f.4))
+                .collect::<Vec<_>>(),
+            [
+                (1, 1, "form-label", "<input> has no label".to_string()),
+                (
+                    2,
+                    1,
+                    "form-label",
+                    "<input type=email> has no label".to_string()
+                ),
+                (2, 19, "form-label", "<select> has no label".to_string()),
+                (2, 36, "form-label", "<textarea> has no label".to_string()),
+            ]
+        );
+        for ok in [
+            "<label>Name <input></label>",
+            "<label><span>Name</span> <select><option>a</option></select></label>",
+            "<label for=n>Name</label><input id=n>",
+            "<input id=n><label for=n>Name</label>",
+            "<label for=n><img alt=Name></label><textarea id=n></textarea>",
+            "<input aria-label=Search>",
+            "<input aria-labelledby=l><span id=l>Search</span>",
+            "<input title=Search>",
+            "<input placeholder=Search>",
+            "<input type=hidden><input type=submit><input type=reset>",
+            "<input type=button value=Go><input type=image alt=Go>",
+            "<div hidden><input></div><input aria-hidden=true>",
+            "<input style='display:none'>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        for bad in [
+            // A label without text, or one for another control.
+            "<label><input></label>",
+            "<label for=n></label><input id=n>",
+            "<label for=m>M</label><input id=m><input id=n>",
+            "<input aria-label=' '>",
+            "<input placeholder=''>",
+            "<input aria-labelledby=nothere>",
+        ] {
+            assert!(
+                rules(bad).contains(&(1, bad.rfind("<input").unwrap_or(0) + 1, "form-label")),
+                "{bad}: {:?}",
+                rules(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn frames_need_titles() {
+        assert_eq!(
+            report("<iframe src=x></iframe><frame src=y></frame>")
+                .into_iter()
+                .map(|f| (f.1, f.3, f.4))
+                .collect::<Vec<_>>(),
+            [
+                (1, "iframe-title", "<iframe> has no title".to_string()),
+                (24, "iframe-title", "<frame> has no title".to_string()),
+                (
+                    24,
+                    "deprecated-element",
+                    "<frame> is obsolete: use <iframe> or CSS".to_string()
+                ),
+            ]
+        );
+        for ok in [
+            "<iframe title=Map></iframe>",
+            "<iframe aria-label=Map></iframe>",
+            "<iframe aria-labelledby=c></iframe><p id=c>Map</p>",
+            "<iframe hidden></iframe>",
+            "<iframe aria-hidden=true></iframe>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        assert_eq!(
+            rules("<iframe title=' '></iframe>"),
+            [(1, 1, "iframe-title")]
+        );
+    }
+
+    #[test]
+    fn interactive_elements_do_not_nest() {
+        assert_eq!(
+            report("<a href=/>x <button>b</button></a>"),
+            [(
+                1,
+                13,
+                Level::Error,
+                "nested-interactive",
+                "<button> is inside another interactive element (<a> at 1:1)".to_string()
+            )]
+        );
+        assert_eq!(
+            rules(
+                "<button>x <a href=/>a</a><input aria-label=i><select aria-label=s></select>\
+                 <span tabindex=0>t</span><details><summary>d</summary></details></button>"
+            ),
+            [
+                (1, 11, "nested-interactive"),
+                (1, 26, "nested-interactive"),
+                (1, 46, "nested-interactive"),
+                (1, 76, "nested-interactive"),
+                (1, 101, "nested-interactive"),
+            ]
+        );
+        for ok in [
+            // A link without href, tabindex=-1, hidden inputs, media without
+            // controls: none of them is interactive.
+            "<button>x <a>a</a><span tabindex=-1>t</span><input type=hidden></button>",
+            "<a href=/>x <video></video><audio></audio><img alt=y></a>",
+            "<a>x <button>b</button></a>",
+            "<a href=/>x</a><button>b</button>",
+            // Template content is a separate fragment.
+            "<button>x <template><a href=/>a</a></template></button>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        // Only the innermost container is named, and each element once.
+        assert_eq!(
+            report("<a href=/>x<object><button>b <label>l</label></button></object></a>")
+                .into_iter()
+                .map(|f| (f.1, f.4))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    20,
+                    "<button> is inside another interactive element (<a> at 1:1)".to_string()
+                ),
+                (
+                    30,
+                    "<label> is inside another interactive element (<button> at 1:20)".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn aria_roles_and_attributes_must_exist() {
+        assert_eq!(
+            report("<div role=buton>x</div>")
+                .into_iter()
+                .map(|f| (f.3, f.4))
+                .collect::<Vec<_>>(),
+            [(
+                "invalid-role",
+                "role \"buton\" is not an ARIA role (did you mean \"button\"?)".to_string()
+            )]
+        );
+        let messages = |html: &str| -> Vec<String> { findings(html).map(|f| f.message).collect() };
+        assert_eq!(
+            messages("<div role=widget></div><div role='foo  bar'></div><div role=zzzzzz></div>"),
+            [
+                "role \"widget\" is an abstract ARIA role, not for use in content",
+                "role list \"foo\", \"bar\" has no ARIA role",
+                "role \"zzzzzz\" is not an ARIA role",
+            ]
+        );
+        assert_eq!(
+            messages("<p aria-labeledby=x aria-foo=y>t</p>"),
+            [
+                "aria-labeledby is not an ARIA attribute (did you mean aria-labelledby?)",
+                "aria-foo is not an ARIA attribute",
+            ]
+        );
+        for ok in [
+            "<div role=button tabindex=0>x</div>",
+            "<div role=BUTTON>x</div>",
+            // A fallback after (or before) a valid role is fine.
+            "<div role='switch checkbox'>x</div>",
+            "<div role='my-widget button'>x</div>",
+            "<section role=doc-chapter></section><svg role=graphics-document></svg>",
+            "<img alt='' role=presentation><div role=none></div><div role=''></div>",
+            "<p aria-describedby=d aria-description=x ARIA-LIVE=polite id=d>x</p>",
+            "<p data-aria-x=1 ariax=2>x</p>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        // Long names get no suggestion (and no slow edit distance).
+        let long = format!("<p aria-{}=x>t</p>", "y".repeat(100_000));
+        assert_eq!(findings(&long).count(), 1);
+    }
+
+    #[test]
+    fn tabindex_above_zero() {
+        assert_eq!(
+            report("<div tabindex=3>x</div>"),
+            [(
+                1,
+                1,
+                Level::Warning,
+                "positive-tabindex",
+                "tabindex=3 moves this element ahead in the focus order (use 0 or -1)".to_string()
+            )]
+        );
+        assert_eq!(
+            rules("<a href=/ tabindex=' +2x'>a</a><p tabindex=99999999999999999999999>p</p>"),
+            [(1, 1, "positive-tabindex"), (1, 32, "positive-tabindex")]
+        );
+        for ok in [
+            "<div tabindex=0>x</div>",
+            "<div tabindex=-1>x</div>",
+            "<div tabindex=x>x</div>",
+            "<div tabindex>x</div>",
+            "<div tabindex='-'>x</div>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        assert_eq!(parse_integer(" 12px"), Some(12));
+        assert_eq!(parse_integer("-0"), Some(0));
+        assert_eq!(parse_integer("+-1"), None);
+        assert_eq!(parse_integer("9".repeat(40).as_str()), Some(i64::MAX));
+    }
+
+    #[test]
+    fn data_tables_need_headers() {
+        let grid = "<tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr>";
+        assert_eq!(
+            report(&format!("<table>{grid}</table>")),
+            [(
+                1,
+                1,
+                Level::Warning,
+                "table-header",
+                "<table> of 2 rows and 2 columns has no header cells (<th>); \
+                 a layout table takes role=presentation"
+                    .to_string()
+            )]
+        );
+        for ok in [
+            format!("<table><tr><th>a</th><th>b</th></tr>{grid}</table>"),
+            format!("<table><tr><td>a</td><th>b</th></tr>{grid}</table>"),
+            format!("<table><tr><td role=columnheader>a</td><td>b</td></tr>{grid}</table>"),
+            format!("<table role=presentation>{grid}</table>"),
+            format!("<table role=NONE>{grid}</table>"),
+            format!("<table hidden>{grid}</table>"),
+            // One row, or one column: a list, not a grid.
+            "<table><tr><td>1</td><td>2</td></tr></table>".to_string(),
+            "<table><tr><td>1</td></tr><tr><td>2</td></tr></table>".to_string(),
+            format!("<svg><table>{grid}</table></svg>"),
+        ] {
+            assert_eq!(rules(&ok), [], "{ok}");
+        }
+        // A nested table's cells are its own.
+        let html =
+            format!("<table><tr><th>a</th></tr><tr><td><table>{grid}</table></td></tr></table>");
+        assert_eq!(rules(&html), [(1, 35, "table-header")]);
+        let html =
+            format!("<table><tr><td><table><tr><th>h</th></tr></table></td></tr>{grid}</table>");
+        assert_eq!(rules(&html), [(1, 1, "table-header")]);
+    }
+
+    #[test]
+    fn obsolete_elements() {
+        assert_eq!(
+            report("<center><font>x</font></center>")
+                .into_iter()
+                .map(|f| (f.1, f.2, f.4))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    1,
+                    Level::Warning,
+                    "<center> is obsolete: use CSS".to_string()
+                ),
+                (9, Level::Warning, "<font> is obsolete: use CSS".to_string()),
+            ]
+        );
+        let messages = |html: &str| -> Vec<String> { findings(html).map(|f| f.message).collect() };
+        assert_eq!(
+            messages("<STRIKE>x</STRIKE><acronym>a</acronym><keygen></keygen>"),
+            [
+                "<strike> is obsolete: use <s> or <del>",
+                "<acronym> is obsolete: use <abbr>",
+                "<keygen> is obsolete",
+            ]
+        );
+        for ok in [
+            "<svg><font></font></svg>",
+            "<math><mi>x</mi></math>",
+            "<svg><foreignObject><p>x</p></foreignObject></svg>",
+            "<s>x</s><del>y</del><abbr>z</abbr><code>c</code>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        assert_eq!(
+            rules("<svg><foreignObject><center>x</center></foreignObject></svg>"),
+            [(1, 21, "deprecated-element")]
+        );
+    }
+
+    #[test]
+    fn image_dimensions() {
+        let notes = |html: &str| -> Vec<(usize, String)> {
+            check(html)
+                .into_iter()
+                .filter(|f| f.rule == "img-dimensions")
+                .map(|f| {
+                    assert_eq!(f.level, Level::Note);
+                    (f.column, f.message)
+                })
+                .collect()
+        };
+        assert_eq!(
+            notes("<img alt=''><img alt='' width=1><img alt='' height=1>"),
+            [
+                (
+                    1,
+                    "<img> has no width and height, so the page shifts when it loads".to_string()
+                ),
+                (
+                    13,
+                    "<img> has no height, so the page shifts when it loads".to_string()
+                ),
+                (
+                    33,
+                    "<img> has no width, so the page shifts when it loads".to_string()
+                ),
+            ]
+        );
+        for ok in [
+            "<img alt='' width=1 height=1>",
+            "<img alt='' style='width: 10px; HEIGHT: 5px'>",
+            "<img alt='' width=10 style='height:auto'>",
+            "<img alt='' style='aspect-ratio: 16 / 9'>",
+            "<img alt='' hidden>",
+            "<div style='display:none'><img alt=''></div>",
+        ] {
+            assert_eq!(notes(ok), [], "{ok}");
+        }
+        // `max-width` is not `width`.
+        assert_eq!(
+            notes("<img alt='' style='max-width:100%' height=3>").len(),
+            1
+        );
+    }
+
+    #[test]
+    fn buttons_in_forms_need_a_type() {
+        assert_eq!(
+            report("<form><button>Go</button><button type=bogus>x</button></form>"),
+            [
+                (
+                    1,
+                    7,
+                    Level::Note,
+                    "button-type",
+                    "<button> in a form has no type, so it submits the form \
+                     (add type=submit or type=button)"
+                        .to_string()
+                ),
+                (
+                    1,
+                    26,
+                    Level::Note,
+                    "button-type",
+                    "<button type=\"bogus\"> is no button type, so it submits the form".to_string()
+                ),
+            ]
+        );
+        assert_eq!(rules("<button form=f>Go</button>"), [(1, 1, "button-type")]);
+        for ok in [
+            "<button>Go</button>",
+            "<form><button type=submit>a</button><button type=' RESET '>b</button>\
+             <button type=button>c</button></form>",
+            "<form><template><button>x</button></template></form>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+    }
+
+    #[test]
+    fn new_tabs_to_other_sites() {
+        let messages = |html: &str| -> Vec<(usize, String)> {
+            findings(html).map(|f| (f.column, f.message)).collect()
+        };
+        let unsafe_link = "target=_blank without rel=noopener: in older browsers the page it \
+                           opens can navigate this one";
+        assert_eq!(
+            messages(
+                "<a href=https://x.example/ target=_blank>x</a>\
+                 <area href=HTTP://x alt=x target=_Blank>\
+                 <a href=//x.example target=_blank rel='nofollow opener'>x</a>"
+            ),
+            [
+                (1, unsafe_link.to_string()),
+                (47, unsafe_link.to_string()),
+                (
+                    87,
+                    "rel=opener lets the page that target=_blank opens navigate this one"
+                        .to_string()
+                ),
+            ]
+        );
+        for ok in [
+            "<a href=https://x target=_blank rel=noopener>x</a>",
+            "<a href=https://x target=_blank rel='external NoReferrer'>x</a>",
+            "<a href=/x target=_blank>x</a><a href=x.html target=_blank>x</a>",
+            "<a href=https://x target=_self>x</a><a href=https://x>x</a>",
+            "<a href=mailto:a@x target=_blank>x</a>",
+        ] {
+            assert_eq!(messages(ok), [], "{ok}");
+        }
+        // `<base target=_blank>` opens every link in a new tab.
+        assert_eq!(
+            messages(
+                "<base target=_blank><a href=https://x>x</a><a href=https://y target=_top>y</a>"
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
     fn omitted_optional_end_tags_are_notes() {
         let html = "<ul><li>a<li>b</ul>\n<table><tr><td>1<td>2</table><p>x<div></div>";
         let got = report(html);
@@ -1515,10 +2943,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            report("<html><body><p>x"),
+            report("<html lang=en><title>t</title><body><p>x"),
             [(
                 1,
-                17,
+                41,
                 Level::Note,
                 "implicitly-closed",
                 "<p><body><html> implicitly closed by the end of input".to_string()
@@ -1638,7 +3066,10 @@ mod tests {
                     <b><i>&bogus;</b><table><tr><td>1<td></table><!-- c --><svg><path/>\
                     </div></p><button><input type=button value=''><h1>x<h2>y</h2><!x>\
                     <h4>z</h4><p =x>&copy 2026<input type=image><label for=no>l</label>\
-                    <a href=#no>n</a><![CDATA[x<div><x";
+                    <a href=#no>n</a><input><iframe></iframe><a href=/><button>b</button></a>\
+                    <p role=buton aria-labeledby=x tabindex=1>p</p><table><tr><td>1<td>2<tr>\
+                    <td>3<td>4</table><center>c</center><form><button>f</button></form>\
+                    <a href=https://example.com/ target=_blank>e</a><![CDATA[x<div><x";
         let mut seen: Vec<&str> = Vec::new();
         for f in (0..=html.len())
             .filter_map(|end| html.get(..end))
@@ -1696,7 +3127,7 @@ mod tests {
         let checked = [
             Checked {
                 name: "./site/a b.html".to_string(),
-                findings: check("<h1>a</h1>\n  <h3>é</h3><img>"),
+                findings: check("<h1>a</h1>\n  <h3>é</h3><img width=1 height=1>"),
             },
             Checked {
                 name: "clean.html".to_string(),

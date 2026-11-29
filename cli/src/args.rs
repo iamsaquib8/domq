@@ -203,10 +203,31 @@ RULES:
                                  repeats, naming the first use)
     missing-id-ref      error    aria-labelledby, aria-describedby or <label
                                  for> naming an id that no element has
+    html-lang           error    <html> without lang, or with one that is no
+                                 language tag (en, en-US)
+    missing-title       error    a document (with <html>, <head> or a doctype)
+                                 without a <title>, or with an empty one
+    form-label          error    <input> / <select> / <textarea> without a
+                                 <label>, aria-label, aria-labelledby, title
+                                 or placeholder (hidden, submit, reset, button
+                                 and image inputs need none)
+    iframe-title        error    <iframe> / <frame> without a title,
+                                 aria-label or aria-labelledby
+    nested-interactive  error    a link, button, form control or element with
+                                 tabindex inside <a href> or <button>
+    invalid-role        error    a role with no valid ARIA role (abstract roles
+                                 such as widget do not count)
+    invalid-aria-attr   error    an aria-* attribute that ARIA does not define
+                                 (aria-labeledby)
     heading-order       warning  a skipped heading level (<h4> after <h2>)
     missing-anchor      warning  an in-page link (href=\"#x\") to no id or <a
                                  name> (#, #top, #/routes and pages with a
                                  <base href> are not checked)
+    positive-tabindex   warning  a tabindex above 0, which reorders the focus
+    table-header        warning  a <table> of 2+ rows and 2+ columns without
+                                 <th> (role=presentation marks a layout table)
+    deprecated-element  warning  an obsolete element: <center>, <font>,
+                                 <marquee>, <frame>, <tt>, <strike>, ...
     unclosed-element    warning  an element whose end tag HTML requires was
                                  closed by another tag, or never closed
     mismatched-end-tag  warning  an end tag that also closed such elements
@@ -221,11 +242,20 @@ RULES:
     missing-semicolon   note     a character reference without its ';', decoded
                                  anyway (&copy 2026; also a bare & in a URL
                                  in text: ?a=1&copy=2 reads as ?a=1©=2)
+    img-dimensions      note     <img> without width and height (attributes or
+                                 inline style): the page shifts as it loads
+    button-type         note     <button> without type in a form: it submits
+                                 the form
+    target-blank        note     target=_blank to an http(s) URL without
+                                 rel=noopener or noreferrer (only older
+                                 browsers need it), or with rel=opener
 
-    Content in a hidden or aria-hidden=true element needs no name or alt and
-    is not part of the heading order; <template> content has its own ids and
-    heading order (references may still point into or out of it). An
-    aria-labelledby names an element only when one of its ids exists.
+    Content in a hidden, aria-hidden=true or inline display: none element
+    needs no name, alt, label, title or size and is not part of the heading
+    order; <template> content has its own ids and heading order (references
+    may still point into or out of it). An aria-labelledby names an element
+    only when one of its ids exists. html-lang and missing-title only check
+    documents, not fragments.
 
 OPTIONS:
         --format <FORMAT>       Output format: text (default), json or sarif.
@@ -967,7 +997,10 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// The candidate that `word` is most likely a typo of: the closest one, at
 /// most a third of `word`'s length away (1 or 2 edits).
-fn closest<'c>(word: &str, candidates: impl IntoIterator<Item = &'c str>) -> Option<&'c str> {
+pub(crate) fn closest<'c>(
+    word: &str,
+    candidates: impl IntoIterator<Item = &'c str>,
+) -> Option<&'c str> {
     let limit = (word.chars().count() / 3).clamp(1, 2);
     candidates
         .into_iter()
