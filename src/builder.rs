@@ -355,8 +355,15 @@ pub(crate) struct DomSink {
 
 impl DomSink {
     pub(crate) fn new(src_len: usize) -> Self {
+        Self::reserving(src_len, src_len)
+    }
+
+    /// A sink for a source of `src_len` bytes, with an arena reserved as
+    /// for one of `reserve` bytes.
+    #[inline]
+    pub(crate) fn reserving(src_len: usize, reserve: usize) -> Self {
         DomSink {
-            dom: Dom::with_capacity(src_len),
+            dom: Dom::with_capacity(reserve),
             fits: src_len < u32::MAX as usize,
         }
     }

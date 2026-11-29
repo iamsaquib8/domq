@@ -167,6 +167,27 @@ top-level functions such as `toText` take strings only), or call
 `decode(bytes)` for the text; in Python `domq.parse(bytes)` sniffs a `bytes`
 argument and leaves a `str` alone; the CLI detects automatically and takes
 `--encoding LABEL`; MCP tools take text only.
+
+## I parse pages I did not write, on a server
+
+```rust
+# extern crate domq;
+use domq::ParseOptions;
+
+const LIMITS: ParseOptions = ParseOptions::new()
+    .max_input_bytes(10 << 20) // read at most 10 MiB
+    .max_nodes(1_000_000)      // build at most a million nodes
+    .max_depth(512);           // nest elements at most 512 deep
+
+let dom = domq::parse_with("<p>Hello</p>", &LIMITS);
+assert!(!dom.truncated());
+```
+
+Parsing is linear, but one hostile page can still be big. `parse_with` puts
+a ceiling on what a page costs: past a limit it leaves the rest out (whole
+elements, never half of one), returns a well-formed tree of what fits and
+sets `Dom::truncated()`. Every limit is off by default, and `parse` has none.
+`domq mcp` parses with these three limits.
 `parse_fragment` is the same function as `parse`, named for intent.
 
 ## In JavaScript and Python: one call, or parse once

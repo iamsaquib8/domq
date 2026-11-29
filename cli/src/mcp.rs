@@ -16,6 +16,7 @@
 //! Messages are one JSON-RPC object per line. Notifications get no reply,
 //! and batches (a JSON array, allowed by 2025-03-26) get an array of replies.
 
+use std::cell::Cell;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
@@ -43,6 +44,15 @@ const UNSUPPORTED_VERSION: i32 = -32022;
 /// How long clients may cache `server/discover` and `tools/list`: the tool
 /// set only changes with the binary.
 const TTL_MS: &str = "3600000";
+
+/// The budget every page is parsed within, so that one hostile page cannot
+/// exhaust the server: what is past it is left out of the tree, and the
+/// result says so (see [`truncated_note`]). A million nodes is about 50 MB of
+/// tree; 512 is the nesting depth browsers stop at too.
+const PARSE_LIMITS: domq::ParseOptions = domq::ParseOptions::new()
+    .max_input_bytes(10 << 20)
+    .max_nodes(1_000_000)
+    .max_depth(512);
 
 const INSTRUCTIONS: &str = "domq parses HTML that you pass in the `html` \
 argument; it never fetches URLs, so get the page first (with a fetch tool, \
@@ -303,21 +313,57 @@ fn tools_call(id: &str, modern: bool, params: &Value) -> String {
         Some(Value::Object(members)) => &members[..],
         Some(_) => return error(id, INVALID_PARAMS, "\"arguments\" must be an object"),
     };
-    let args = Args { members };
+    let args = Args {
+        members,
+        truncated: Cell::new(false),
+    };
     let outcome = args.check_known(tool).and_then(|()| (tool.run)(&args));
-    let (output, is_error) = match outcome {
+    let (mut output, is_error) = match outcome {
         Ok(output) => (output, false),
         Err(message) => (Output::text(message), true),
     };
-    let mut text = json::Object::default();
-    text.field("type", "\"text\"")
-        .field("text", &json::string(&output.text));
-    let mut fields = vec![("content", json::array([text.finish()]))];
+    let mut content = vec![text_content(&output.text)];
+    if args.truncated.get() && !is_error {
+        // Said twice: in words for the model, as a field for programs.
+        content.push(text_content(&truncated_note()));
+        output.structured = output
+            .structured
+            .map(|s| with_field(s, "input_truncated", "true"));
+    }
+    let mut fields = vec![("content", json::array(content))];
     if let Some(structured) = output.structured {
         fields.push(("structuredContent", structured));
     }
     fields.push(("isError", is_error.to_string()));
     success(id, modern, &fields)
+}
+
+/// A `text` content block.
+fn text_content(text: &str) -> String {
+    let mut block = json::Object::default();
+    block
+        .field("type", "\"text\"")
+        .field("text", &json::string(text));
+    block.finish()
+}
+
+/// What a result built from a page that did not fit [`PARSE_LIMITS`] adds,
+/// for the model.
+fn truncated_note() -> String {
+    format!(
+        "Note: this page is over domq's parse budget ({} bytes, {} nodes, elements nested {} \
+         deep), so this result covers only the part of it that fits.",
+        PARSE_LIMITS.max_input_bytes, PARSE_LIMITS.max_nodes, PARSE_LIMITS.max_depth
+    )
+}
+
+/// The JSON object `object` with `key: value` added at the end.
+fn with_field(object: String, key: &str, value: &str) -> String {
+    match object.strip_suffix('}') {
+        Some("{") => format!("{{{}:{value}}}", json::string(key)),
+        Some(body) => format!("{body},{}:{value}}}", json::string(key)),
+        None => object,
+    }
 }
 
 /// A result response. Modern results also carry `resultType` and the
@@ -390,9 +436,25 @@ impl Output {
 /// errors (not protocol errors), so the model sees them and can retry.
 struct Args<'a> {
     members: &'a [(String, Value)],
+    /// A page parsed for this call did not fit [`PARSE_LIMITS`].
+    truncated: Cell<bool>,
 }
 
 impl Args<'_> {
+    /// `html` parsed within [`PARSE_LIMITS`].
+    fn parse(&self, html: &str) -> Dom {
+        let dom = domq::parse_with(html, &PARSE_LIMITS);
+        if dom.truncated() {
+            self.truncated.set(true);
+        }
+        dom
+    }
+
+    /// The `html` argument, parsed.
+    fn page(&self) -> Result<Dom, String> {
+        Ok(self.parse(self.required_str("html")?))
+    }
+
     /// The argument `key`; `null` counts as absent.
     fn get(&self, key: &str) -> Option<&Value> {
         self.members
@@ -504,7 +566,13 @@ impl Tool {
             .field("description", &json::string(self.description))
             .field("inputSchema", self.input);
         if let Some(output) = self.output {
-            def.field("outputSchema", output);
+            // Any result may also say that the page was over the parse budget.
+            let output = output.replacen(
+                r#""properties":{"#,
+                r#""properties":{"input_truncated":{"type":"boolean","description":"Present (true) when the page was over the server's parse budget, so the result covers only the part of it that fits."},"#,
+                1,
+            );
+            def.field("outputSchema", &output);
         }
         def.field(
             "annotations",
@@ -804,7 +872,7 @@ fn base(dom: &Dom, page: Option<&str>) -> Option<String> {
 /// The parsed `html`: URLs made absolute when there is a base URL (see
 /// [`base`]), then narrowed to the main content with `main`.
 fn document(args: &Args<'_>) -> Result<Dom, String> {
-    let mut dom = domq::parse(args.required_str("html")?);
+    let mut dom = args.page()?;
     let page = args.base_url()?;
     if base(&dom, page).is_some() {
         dom.absolutize_urls(page);
@@ -812,7 +880,7 @@ fn document(args: &Args<'_>) -> Result<Dom, String> {
     if args.flag("main")?
         && let Some(main) = dom.main_content().map(|m| m.to_html())
     {
-        dom = domq::parse(&main);
+        dom = args.parse(&main);
     }
     Ok(dom)
 }
@@ -893,7 +961,7 @@ fn markdown(args: &Args<'_>) -> Result<Output, String> {
     };
     let markdown = if args.flag("frontmatter")? {
         // The page's metadata, from before `main` narrowed it.
-        let page = domq::parse(args.required_str("html")?);
+        let page = args.page()?;
         let meta = crate::metadata(&page, base(&page, args.base_url()?).as_deref());
         meta.to_markdown_document(&markdown)
     } else {
@@ -922,7 +990,7 @@ fn text(args: &Args<'_>) -> Result<Output, String> {
 }
 
 fn outline(args: &Args<'_>) -> Result<Output, String> {
-    let dom = domq::parse(args.required_str("html")?);
+    let dom = args.page()?;
     // Render the text from the renumbered nodes, so the refs the model reads
     // are the refs in `structuredContent`.
     let outline = match args.selector("selector")? {
@@ -1022,7 +1090,7 @@ fn chunks(args: &Args<'_>) -> Result<Output, String> {
 }
 
 fn links(args: &Args<'_>) -> Result<Output, String> {
-    let dom = domq::parse(args.required_str("html")?);
+    let dom = args.page()?;
     let inside = match args.selector("selector")? {
         Some(s) => Some(crate::inside_matches(&dom, &crate::compile(s)?)),
         None => None,
@@ -1087,13 +1155,13 @@ fn forms(args: &Args<'_>) -> Result<Output, String> {
 }
 
 fn metadata(args: &Args<'_>) -> Result<Output, String> {
-    let dom = domq::parse(args.required_str("html")?);
+    let dom = args.page()?;
     let base = base(&dom, args.base_url()?);
     Ok(Output::json(crate::meta_json(&dom, base.as_deref())))
 }
 
 fn tables(args: &Args<'_>) -> Result<Output, String> {
-    let dom = domq::parse(args.required_str("html")?);
+    let dom = args.page()?;
     let tables = match selected(&dom, args)? {
         Some(m) if m.is_empty() => return Ok(no_match()),
         Some(m) => crate::matched_tables(&m),
@@ -1117,7 +1185,8 @@ fn tables(args: &Args<'_>) -> Result<Output, String> {
 }
 
 fn lint_html(args: &Args<'_>) -> Result<Output, String> {
-    let findings = lint::check(args.required_str("html")?);
+    let html = args.required_str("html")?;
+    let findings = lint::check_dom(html, &args.parse(html));
     let include_notes = args.flag("include_notes")?;
     let count = |level| findings.iter().filter(|f| f.level == level).count();
     let items = findings
@@ -1837,6 +1906,74 @@ mod tests {
             let select = select(&html);
             assert!(select.contains(r#"href=\"x.html\""#), "{select}");
         }
+    }
+
+    /// A page over the parse budget is read as far as it fits, and every
+    /// tool says so: a note for the model, `input_truncated` for programs.
+    #[test]
+    fn pages_over_the_parse_budget_are_reported() {
+        let deep = format!(
+            "<h1>Top</h1>{}<p>too deep</p>{}<p>after</p>",
+            "<div>".repeat(600),
+            "</div>".repeat(600)
+        );
+        let args = |extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(&deep));
+        let md = call("markdown", &args(""));
+        assert!(!is_error(&md));
+        assert_eq!(text_of(&md), "# Top\n\nafter");
+        let note = match md.get("content") {
+            Some(Value::Array(items)) => items.get(1).and_then(|i| i.get("text")).cloned(),
+            _ => None,
+        };
+        let note = note.and_then(|n| n.as_str().map(String::from)).unwrap();
+        assert!(
+            note.contains("parse budget") && note.contains("512"),
+            "{note}"
+        );
+        assert_eq!(
+            md.get("structuredContent")
+                .and_then(|s| s.get("input_truncated")),
+            Some(&Value::Bool(true))
+        );
+        for (tool, extra) in [
+            ("text", ""),
+            ("select", r#","selector":"p""#),
+            ("links", ""),
+            ("metadata", ""),
+            ("outline", ""),
+            ("tables", ""),
+            ("chunks", ""),
+            ("lint", ""),
+            ("extract", r#","fields":{"p":"p[]"}"#),
+        ] {
+            let result = call(tool, &args(extra));
+            assert!(!is_error(&result), "{tool}");
+            let content = result
+                .get("content")
+                .map(Value::to_json)
+                .unwrap_or_default();
+            assert!(content.contains("parse budget"), "{tool}: {content}");
+            if let Some(s) = result.get("structuredContent") {
+                assert_eq!(s.get("input_truncated"), Some(&Value::Bool(true)), "{tool}");
+            }
+        }
+        // A page that fits says nothing.
+        let fits = call("markdown", &page_args(""));
+        assert!(!fits.to_json().contains("input_truncated"));
+        assert!(!fits.to_json().contains("parse budget"));
+        // Every output schema lists the field.
+        for tool in TOOLS.iter().filter(|t| t.output.is_some()) {
+            assert!(
+                tool.definition().contains("input_truncated"),
+                "{}",
+                tool.name
+            );
+        }
+        assert_eq!(with_field("{}".into(), "a", "1"), r#"{"a":1}"#);
+        assert_eq!(
+            with_field(r#"{"b":2}"#.into(), "a", "1"),
+            r#"{"b":2,"a":1}"#
+        );
     }
 
     #[test]

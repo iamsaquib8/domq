@@ -646,6 +646,7 @@ fn artifact_uri(name: &str) -> String {
 }
 
 /// Every finding in `src`, in document order.
+#[cfg(test)]
 pub fn check(src: &str) -> Vec<Finding> {
     check_page(src, None)
 }
@@ -654,14 +655,24 @@ pub fn check(src: &str) -> Vec<Finding> {
 /// it was read from and the run's [`Site`], also its links to files that do
 /// not exist (`broken-link`) and to ids other pages lack.
 pub fn check_page(src: &str, file: Option<(&str, &mut Site)>) -> Vec<Finding> {
-    let dom = domq::parse(src);
+    check_tree(src, &domq::parse(src), file)
+}
+
+/// The findings for `dom`, parsed from `src`.
+pub fn check_dom(src: &str, dom: &Dom) -> Vec<Finding> {
+    check_tree(src, dom, None)
+}
+
+/// The findings for `dom`, parsed from `src`, plus the site checks of
+/// [`check_page`] when `file` is given.
+fn check_tree(src: &str, dom: &Dom, file: Option<(&str, &mut Site)>) -> Vec<Finding> {
     let order: Vec<NodeRef<'_>> = dom
         .roots()
         .flat_map(|root| std::iter::once(root).chain(root.descendants()))
         .collect();
     let mut raw = Vec::new();
-    check_elements(&dom, &order, &mut raw);
-    check_parse_errors(src, &dom, &order, &mut raw);
+    check_elements(dom, &order, &mut raw);
+    check_parse_errors(src, dom, &order, &mut raw);
     if let Some((name, site)) = file {
         site.check(name, &order, &mut raw);
     }

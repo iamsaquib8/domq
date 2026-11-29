@@ -186,6 +186,12 @@ TOOLS (all read-only):
     \"llm\", like --llm, and report estimated_tokens (like --tokens) in their
     structured result. markdown takes frontmatter too, like --frontmatter.
 
+LIMITS:
+    Each page is parsed within a budget: 10 MiB of HTML, 1,000,000 nodes and
+    elements nested 512 deep. What is past it is left out, and the result
+    says so: a note for the model, and input_truncated in its structured
+    result.
+
 SETUP:
     Claude Code:   claude mcp add domq -- domq mcp
     Codex CLI:     codex mcp add domq -- domq mcp

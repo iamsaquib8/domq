@@ -37,6 +37,8 @@ pub struct Dom {
     pub(crate) reordered: bool,
     pub(crate) errors: Vec<ParseError>,
     pub(crate) has_noscript: bool,
+    /// [`crate::parse_with`] left something out to stay within its limits.
+    pub(crate) truncated: bool,
     /// What [`serialize::noscript_is_content`](crate::serialize) found, once a
     /// reader has asked since the last edit that could change it.
     noscript: NoscriptCache,
@@ -101,6 +103,7 @@ impl Dom {
             reordered: false,
             errors: Vec::new(),
             has_noscript: false,
+            truncated: false,
             noscript: NoscriptCache::default(),
         }
     }
@@ -317,6 +320,26 @@ impl Dom {
     /// Recovery diagnostics collected during parsing (empty for clean input).
     pub fn errors(&self) -> &[ParseError] {
         &self.errors
+    }
+
+    /// Whether [`parse_with`](crate::parse_with) left part of the input out
+    /// to stay within its [`ParseOptions`](crate::ParseOptions): it read
+    /// only the first `max_input_bytes`, stopped at `max_nodes`, or left out
+    /// elements nested deeper than `max_depth`. The tree is well-formed
+    /// either way, but it is not the whole document. Always `false` for
+    /// [`parse`](crate::parse).
+    ///
+    /// ```
+    /// use domq::ParseOptions;
+    ///
+    /// let html = "<p>one</p><p>two</p>";
+    /// assert!(!domq::parse(html).truncated());
+    /// let dom = domq::parse_with(html, &ParseOptions::new().max_nodes(2));
+    /// assert!(dom.truncated());
+    /// assert_eq!(dom.to_text(), "one");
+    /// ```
+    pub fn truncated(&self) -> bool {
+        self.truncated
     }
 
     /// A handle to a node by id, or `None` if the id is out of range.
