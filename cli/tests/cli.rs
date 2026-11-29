@@ -178,6 +178,25 @@ fn base_keeps_commas_inside_srcset_urls() {
 }
 
 #[test]
+fn base_resolves_object_data_only() {
+    let html = r#"<object data="chart.svg"></object><div data="x.svg"></div>"#;
+    assert_eq!(
+        ok(&["-b", "https://e.com/a/", "object"], html),
+        "<object data=\"https://e.com/a/chart.svg\"></object>\n"
+    );
+    // `data` is a URL only on `<object>`.
+    assert_eq!(
+        ok(&["-b", "https://e.com/a/", "div"], html),
+        "<div data=\"x.svg\"></div>\n"
+    );
+    let detected = r#"<base href="https://e.com/b/"><object data="c.pdf"></object>"#;
+    assert_eq!(
+        ok(&["-B", "-a", "data", "object"], detected),
+        "https://e.com/b/c.pdf\n"
+    );
+}
+
+#[test]
 fn base_rewrites_the_attribute_that_counts() {
     // With a repeated attribute the first one wins, as in `NodeRef::attr`.
     assert_eq!(

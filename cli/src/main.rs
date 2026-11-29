@@ -36,7 +36,8 @@ pub(crate) fn emit_warn(args: std::fmt::Arguments<'_>) {
         .and_then(|()| stderr.flush());
 }
 
-/// Attributes holding a single URL, rewritten by `--base`.
+/// Attributes holding a single URL, rewritten by `--base`, plus `data` on
+/// `<object>` (see [`absolutize`]).
 const URL_ATTRS: &[&str] = &["href", "src", "action", "cite", "poster", "formaction"];
 
 struct Output {
@@ -568,7 +569,9 @@ fn absolutize(dom: &mut Dom, base: &str, document_url: Option<&str>) {
             },
             _ => base,
         };
-        for &name in URL_ATTRS.iter().chain(&["srcset"]) {
+        // `data` holds a URL only on `<object>`, as in `Dom::resources`.
+        let object_data = (node.tag_name() == Some("object")).then_some(&"data");
+        for &name in URL_ATTRS.iter().chain(object_data).chain(&["srcset"]) {
             let Some(value) = node.attr(name) else {
                 continue;
             };
