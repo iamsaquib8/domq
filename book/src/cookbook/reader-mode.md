@@ -58,6 +58,49 @@ let md = dom.to_markdown_with(&opts);
 
 Link styles include `LinkStyle::Inline` (default), `LinkStyle::Reference` (`[text][1]`), and `LinkStyle::Footer` (`### Links` list at document end). Image styles include `ImageStyle::Keep`, `ImageStyle::AltOnly`, and `ImageStyle::Drop`.
 
+### With the page's metadata: YAML frontmatter
+
+Notes apps, static-site generators and RAG stores keep a page's metadata in
+YAML frontmatter at the top of the Markdown. `to_markdown_document()` writes
+it from [`metadata()`](links-metadata-tables.md): title, canonical URL,
+author, publication date, description, language, site name, image, keywords
+and the word count of the Markdown below. Missing fields are left out, and
+every value is a double-quoted YAML string, so a title like `Notes: "fast" #1`
+reads back exactly.
+
+```rust
+# extern crate domq;
+let dom = domq::parse(r#"<html lang="en"><head>
+  <title>Arena trees: a primer</title>
+  <meta name="author" content="Ada">
+  <link rel="canonical" href="https://blog.example/arena">
+</head><body><nav>Home</nav>
+  <article><p>An arena stores every node in one vector.</p></article>
+</body></html>"#);
+
+// The whole page's metadata, over the article's Markdown.
+let article = dom.find_by_tag("article").next().unwrap();
+assert_eq!(
+    article.to_markdown_document(),
+    "---\n\
+     title: \"Arena trees: a primer\"\n\
+     canonical: \"https://blog.example/arena\"\n\
+     author: \"Ada\"\n\
+     lang: \"en\"\n\
+     word_count: 8\n\
+     ---\n\n\
+     An arena stores every node in one vector."
+);
+```
+
+From the shell `--frontmatter` does the same, reading the metadata before
+`--main` narrows the page; in Python it is `to_markdown(frontmatter=True)`,
+and the MCP `markdown` tool takes `frontmatter: true`.
+
+```sh
+curl -sL https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/ | domq --main --frontmatter > rust-1.85.md
+```
+
 ## The article, as plain text
 
 When you want the words and nothing else (to search them, count them or show

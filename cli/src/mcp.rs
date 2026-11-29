@@ -563,6 +563,7 @@ const TOOLS: &[Tool] = &[
             base_arg!(),
             ",",
             markdown_options_args!(),
+            r#","frontmatter":{"type":"boolean","default":false,"description":"Start the Markdown with the page's metadata as YAML frontmatter: title, canonical, author, published, description, lang, site_name, image, keywords and word_count. Read from the whole page, whatever selector and main pick."}"#,
             r#"},"required":["html"],"additionalProperties":false}"#
         ),
         output: None,
@@ -828,11 +829,18 @@ fn parse_markdown_options(args: &Args<'_>) -> Result<domq::MarkdownOptions, Stri
 fn markdown(args: &Args<'_>) -> Result<Output, String> {
     let dom = document(args)?;
     let opts = parse_markdown_options(args)?;
-    Ok(match selected(&dom, args)? {
-        None => Output::text(dom.to_markdown_with(&opts)),
-        Some(m) if m.is_empty() => no_match(),
-        Some(m) => Output::text(join_blocks(m.iter().map(|n| n.to_markdown_with(&opts)))),
-    })
+    let markdown = match selected(&dom, args)? {
+        None => dom.to_markdown_with(&opts),
+        Some(m) if m.is_empty() => return Ok(no_match()),
+        Some(m) => join_blocks(m.iter().map(|n| n.to_markdown_with(&opts))),
+    };
+    if !args.flag("frontmatter")? {
+        return Ok(Output::text(markdown));
+    }
+    // The page's metadata, from before `main` narrowed it.
+    let page = domq::parse(args.required_str("html")?);
+    let meta = crate::metadata(&page, base(&page, args.base_url()?).as_deref());
+    Ok(Output::text(meta.to_markdown_document(&markdown)))
 }
 
 fn text(args: &Args<'_>) -> Result<Output, String> {
@@ -1368,6 +1376,23 @@ mod tests {
 
         let text = call("text", &page_args(r#","selector":".card h2""#));
         assert_eq!(text_of(&text), "Widget\n\nGizmo");
+        let doc = call(
+            "markdown",
+            &page_args(r#","main":true,"selector":"h2","frontmatter":true"#),
+        );
+        assert_eq!(
+            text_of(&doc),
+            "---\ntitle: \"Shop\"\ndescription: \"Things\"\nlang: \"en\"\nword_count: 2\n---\n\n## Widget\n\n## Gizmo"
+        );
+        let doc = call(
+            "markdown",
+            &page_args(r#","selector":"h1","frontmatter":false"#),
+        );
+        assert_eq!(text_of(&doc), "# Gadgets");
+        let bad = call("markdown", &page_args(r#","frontmatter":"yes""#));
+        assert!(is_error(&bad));
+        assert_eq!(text_of(&bad), "`frontmatter` must be true or false");
+
         let none = call("text", &page_args(r#","selector":"video""#));
         assert_eq!(text_of(&none), "No elements match the selector.");
         let none_chunks = call("chunks", &page_args(r#","selector":"video""#));

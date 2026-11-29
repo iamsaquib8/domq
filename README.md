@@ -232,6 +232,12 @@ MCP (`links`, `images`, `drop_data_uris`, `base_url`) and Python
 (`to_markdown(links="reference")`). Not in JavaScript yet. Chunks
 (`to_markdown_chunks_with`, MCP `chunks`) always write links inline, whatever
 the style, so that each chunk stands alone.
+
+`to_markdown_document()` puts the page's metadata (title, canonical URL,
+author, date, description, language, site name, image, keywords, word count)
+on top as YAML frontmatter, for notes apps, static-site generators and RAG
+stores: `--frontmatter` in the CLI, `frontmatter: true` in MCP,
+`to_markdown(frontmatter=True)` in Python.
 </details>
 
 <details>
@@ -351,7 +357,7 @@ gets back what it needs, instead of reading raw markup:
 
 | Tool | Returns |
 |---|---|
-| `markdown` | the page (or each match of a selector) as Markdown; `main` keeps just the article; `links`, `images`, `drop_data_uris`, `base_url` shape it |
+| `markdown` | the page (or each match of a selector) as Markdown; `main` keeps just the article; `links`, `images`, `drop_data_uris`, `base_url` shape it; `frontmatter` adds the page's metadata as YAML |
 | `text` | readable text |
 | `select` | elements matching a CSS selector: tag, attributes, text (and HTML) |
 | `extract` | named fields as JSON, one object per item: `{"name": "h2", "url": "a@href"}` |

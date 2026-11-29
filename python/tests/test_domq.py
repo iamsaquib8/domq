@@ -112,6 +112,27 @@ def test_document_to_markdown_options():
         doc.to_markdown(images="invalid")
 
 
+def test_to_markdown_frontmatter():
+    doc = domq.parse(
+        '<html lang="en"><head><title>Notes: "fast"</title>'
+        '<link rel="canonical" href="/p"></head>'
+        "<body><nav>Home</nav><article><p>Arena trees.</p></article></body></html>"
+    )
+    head = '---\ntitle: "Notes: \\"fast\\""\n'
+    assert doc.to_markdown(frontmatter=True) == (
+        head + 'canonical: "/p"\nlang: "en"\nword_count: 3\n---\n\nHome\n\nArena trees.'
+    )
+    assert doc.to_markdown(frontmatter=True, base_url="https://ex.com/a/").startswith(
+        head + 'canonical: "https://ex.com/p"\n'
+    )
+    # An element gets the whole page's metadata and its own word count.
+    article = doc.select_first("article")
+    assert article.to_markdown(frontmatter=True) == (
+        head + 'canonical: "/p"\nlang: "en"\nword_count: 2\n---\n\nArena trees.'
+    )
+    assert article.to_markdown() == "Arena trees."
+
+
 def test_document_to_json():
     data = json.loads(domq.parse("<p class=a>hi</p>").to_json())
     assert data["type"] == "document"

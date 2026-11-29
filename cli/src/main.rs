@@ -300,8 +300,12 @@ fn run(html: &str, opts: &Options) -> Result<Output, String> {
             matched: true,
         });
     }
+    let frontmatter = opts.frontmatter.then(|| metadata(&dom, base.as_deref()));
     let has_main = !opts.main || narrow_to_main(&mut dom);
     let mut out = query(&dom, base.as_deref(), opts)?;
+    if let Some(meta) = frontmatter {
+        out.text = with_newline(meta.to_markdown_document(&out.text));
+    }
     // Without main content, nothing matches: the output is that of an empty
     // document.
     out.matched &= has_main;
@@ -728,30 +732,38 @@ fn meta_output(dom: &Dom, base: Option<&str>) -> String {
     format!("{}\n", meta_json(dom, base))
 }
 
-/// [`Dom::metadata`] as a JSON object, keys as in the library's `serde` form.
-/// With a base URL, `canonical`, `image` and `feeds` are made absolute.
+/// [`Dom::metadata`], with `canonical`, `image` and `feeds` made absolute
+/// when there is a base URL.
+pub(crate) fn metadata(dom: &Dom, base: Option<&str>) -> domq::Metadata {
+    let mut m = dom.metadata();
+    if let Some(base) = base {
+        for url in [&mut m.canonical, &mut m.image].into_iter().flatten() {
+            *url = domq::resolve_url(base, url);
+        }
+        for url in &mut m.feeds {
+            *url = domq::resolve_url(base, url);
+        }
+    }
+    m
+}
+
+/// [`metadata`] as a JSON object, keys as in the library's `serde` form.
 fn meta_json(dom: &Dom, base: Option<&str>) -> String {
-    let m = dom.metadata();
-    let url = |u: &str| match base {
-        Some(base) => domq::resolve_url(base, u),
-        None => u.to_string(),
-    };
+    let m = metadata(dom, base);
     let opt = |v: &Option<String>| json::opt_string(v.as_deref());
-    let opt_url = |v: &Option<String>| json::opt_string(v.as_deref().map(url).as_deref());
     let pairs = |v: &[(String, String)]| {
         json::array(
             v.iter()
                 .map(|(k, v)| json::string_array([k.as_str(), v.as_str()])),
         )
     };
-    let feeds: Vec<String> = m.feeds.iter().map(|f| url(f)).collect();
     let mut obj = json::Object::default();
     obj.field("title", &opt(&m.title))
         .field("description", &opt(&m.description))
-        .field("canonical", &opt_url(&m.canonical))
+        .field("canonical", &opt(&m.canonical))
         .field("lang", &opt(&m.lang))
         .field("site_name", &opt(&m.site_name))
-        .field("image", &opt_url(&m.image))
+        .field("image", &opt(&m.image))
         .field("author", &opt(&m.author))
         .field("published", &opt(&m.published))
         .field(
@@ -766,7 +778,7 @@ fn meta_json(dom: &Dom, base: Option<&str>) -> String {
         )
         .field(
             "feeds",
-            &json::string_array(feeds.iter().map(String::as_str)),
+            &json::string_array(m.feeds.iter().map(String::as_str)),
         );
     obj.finish()
 }

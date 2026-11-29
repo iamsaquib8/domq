@@ -878,7 +878,9 @@ impl Document {
 
     /// CommonMark + GFM Markdown (headings, lists, links, images, code
     /// blocks, tables, quotes) — handy for LLM prompts and RAG indexes.
-    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None))]
+    /// With `frontmatter=True`, the page's metadata comes first as YAML
+    /// frontmatter.
+    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None, frontmatter = false))]
     fn to_markdown(
         &self,
         py: Python<'_>,
@@ -886,10 +888,15 @@ impl Document {
         images: Option<&str>,
         drop_data_uris: bool,
         base_url: Option<String>,
+        frontmatter: bool,
     ) -> PyResult<String> {
         let opts = parse_py_markdown_options(links, images, drop_data_uris, base_url)?;
         Ok(maybe_detach(py, self.large(), || {
-            self.dom.to_markdown_with(&opts)
+            if frontmatter {
+                self.dom.to_markdown_document_with(&opts)
+            } else {
+                self.dom.to_markdown_with(&opts)
+            }
         }))
     }
 
@@ -1292,8 +1299,9 @@ impl Element {
         self.doc.clone_ref(py)
     }
 
-    /// This element as Markdown.
-    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None))]
+    /// This element as Markdown. With `frontmatter=True`, the metadata of
+    /// the whole page comes first as YAML frontmatter.
+    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None, frontmatter = false))]
     fn to_markdown(
         &self,
         py: Python<'_>,
@@ -1301,9 +1309,16 @@ impl Element {
         images: Option<&str>,
         drop_data_uris: bool,
         base_url: Option<String>,
+        frontmatter: bool,
     ) -> PyResult<String> {
         let opts = parse_py_markdown_options(links, images, drop_data_uris, base_url)?;
-        self.detached(py, |node| node.to_markdown_with(&opts))
+        self.detached(py, |node| {
+            if frontmatter {
+                node.to_markdown_document_with(&opts)
+            } else {
+                node.to_markdown_with(&opts)
+            }
+        })
     }
 
     /// CommonMark + GFM Markdown chunks for this element's subtree.

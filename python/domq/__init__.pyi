@@ -293,6 +293,7 @@ class Document:
         images: Optional[Literal["keep", "alt", "drop"]] = None,
         drop_data_uris: bool = False,
         base_url: Optional[str] = None,
+        frontmatter: bool = False,
     ) -> str:
         """CommonMark + GFM Markdown (headings, lists, links, images, code
         blocks, tables, quotes) — handy for LLM prompts and RAG indexes.
@@ -301,6 +302,9 @@ class Document:
         :param images: Image formatting: ``"keep"`` (default), ``"alt"``, or ``"drop"``.
         :param drop_data_uris: If True, data: URIs in links and images are dropped.
         :param base_url: Base URL to resolve relative URLs against.
+        :param frontmatter: If True, the page's metadata (title, canonical,
+            author, published, description, lang, site_name, image, keywords,
+            word_count) comes first as YAML frontmatter.
         """
     def to_markdown_chunks(
         self,
@@ -414,6 +418,7 @@ class Element:
         images: Optional[Literal["keep", "alt", "drop"]] = None,
         drop_data_uris: bool = False,
         base_url: Optional[str] = None,
+        frontmatter: bool = False,
     ) -> str:
         """This element as Markdown.
 
@@ -421,6 +426,8 @@ class Element:
         :param images: Image formatting: ``"keep"`` (default), ``"alt"``, or ``"drop"``.
         :param drop_data_uris: If True, data: URIs in links and images are dropped.
         :param base_url: Base URL to resolve relative URLs against.
+        :param frontmatter: If True, the metadata of the whole page comes
+            first as YAML frontmatter, with this element's word count.
         """
     def to_markdown_chunks(
         self,

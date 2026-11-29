@@ -62,6 +62,9 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 alt or drop
         --markdown-drop-data-uris
                                 Strip data: URIs in Markdown links and images
+        --frontmatter           Start the Markdown with the page's metadata as
+                                YAML frontmatter (title, canonical, author,
+                                published, description, ..., word_count)
 
 EXTRACT:
     -e, --extract <NAME=SPEC>   Print a JSON object with a NAME key (repeat it);
@@ -148,7 +151,8 @@ TOOLS (all read-only):
 
     markdown and chunks also take links (inline, reference, footer), images
     (keep, alt, drop) and drop_data_uris, like the --markdown-* flags. Chunks
-    always write links inline: each chunk must stand alone.
+    always write links inline: each chunk must stand alone. markdown takes
+    frontmatter too, like --frontmatter.
 
 SETUP:
     Claude Code:   claude mcp add domq -- domq mcp
@@ -295,6 +299,7 @@ pub struct Options {
     /// The subcommand the first argument looks like a misspelling of (it is
     /// read as a selector), to suggest when that leaves nothing to read.
     pub command_typo: Option<&'static str>,
+    pub frontmatter: bool,
 }
 
 impl Options {
@@ -695,6 +700,7 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         (opts.markdown_links.is_some(), "--markdown-links"),
         (opts.markdown_images.is_some(), "--markdown-images"),
         (opts.markdown_drop_data_uris, "--markdown-drop-data-uris"),
+        (opts.frontmatter, "--frontmatter"),
     ]
     .into_iter()
     .find_map(|(set, flag)| set.then_some(flag));
@@ -847,6 +853,7 @@ const FLAGS: &[(Flag, Opt)] = &[
         Flag::MarkdownDropDataUris,
         switch("markdown-drop-data-uris", None),
     ),
+    (Flag::Frontmatter, switch("frontmatter", None)),
     (
         Flag::Extract,
         valued("extract", Some('e'), "NAME=SPEC").repeatable(),
@@ -1022,6 +1029,7 @@ enum Flag {
     MarkdownLinks,
     MarkdownImages,
     MarkdownDropDataUris,
+    Frontmatter,
     Help,
     Version,
 }
@@ -1140,6 +1148,10 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
         Flag::Count => Mode::Count,
         Flag::MarkdownDropDataUris => {
             opts.markdown_drop_data_uris = true;
+            return Ok(None);
+        }
+        Flag::Frontmatter => {
+            opts.frontmatter = true;
             return Ok(None);
         }
         Flag::Pretty => {
@@ -1331,6 +1343,9 @@ mod tests {
         assert_eq!(run(&["--links", "-c"]).mode, Mode::Count);
         assert!(run(&["--exit-status"]).exit_status);
         assert!(!run(&[]).exit_status);
+        let o = run(&["--frontmatter"]);
+        assert!(o.frontmatter);
+        assert_eq!(o.mode, Mode::Markdown);
     }
 
     #[test]
