@@ -65,6 +65,11 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
         --frontmatter           Start the Markdown with the page's metadata as
                                 YAML frontmatter (title, canonical, author,
                                 published, description, ..., word_count)
+        --llm                   Markdown for a prompt: no empty, in-page or
+                                redundant links, tracking parameters, SVG or
+                                data: URIs; images as their alt text
+        --tokens                Print an estimate of the output's size in LLM
+                                tokens instead (about 4 characters a token)
 
 EXTRACT:
     -e, --extract <NAME=SPEC>   Print a JSON object with a NAME key (repeat it);
@@ -82,8 +87,9 @@ EXTRACT:
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
         --chunks                Print the Markdown in chunks for RAG: JSON Lines
-                                of {context, heading_path, markdown} (an array
-                                with --json); a SELECTOR chunks each match
+                                of {context, heading_path, markdown,
+                                estimated_tokens} (an array with --json); a
+                                SELECTOR chunks each match
         --max-chars <N>         The largest chunk, in characters (default 2000)
 
 DOCUMENT:
@@ -151,8 +157,9 @@ TOOLS (all read-only):
 
     markdown and chunks also take links (inline, reference, footer), images
     (keep, alt, drop) and drop_data_uris, like the --markdown-* flags. Chunks
-    always write links inline: each chunk must stand alone. markdown takes
-    frontmatter too, like --frontmatter.
+    always write links inline: each chunk must stand alone. Both take preset
+    \"llm\", like --llm, and report estimated_tokens (like --tokens) in their
+    structured result. markdown takes frontmatter too, like --frontmatter.
 
 SETUP:
     Claude Code:   claude mcp add domq -- domq mcp
@@ -300,12 +307,18 @@ pub struct Options {
     /// read as a selector), to suggest when that leaves nothing to read.
     pub command_typo: Option<&'static str>,
     pub frontmatter: bool,
+    pub llm: bool,
+    pub tokens: bool,
 }
 
 impl Options {
     /// Build [`domq::MarkdownOptions`] from CLI flags.
     pub fn markdown_options(&self) -> domq::MarkdownOptions {
-        let mut mo = domq::MarkdownOptions::default();
+        let mut mo = if self.llm {
+            domq::MarkdownOptions::llm()
+        } else {
+            domq::MarkdownOptions::default()
+        };
         if let Some(links) = &self.markdown_links {
             mo.link_style = match links.as_str() {
                 "reference" => domq::LinkStyle::Reference,
@@ -320,7 +333,7 @@ impl Options {
                 _ => domq::ImageStyle::Keep,
             };
         }
-        mo.drop_data_uris = self.markdown_drop_data_uris;
+        mo.drop_data_uris |= self.markdown_drop_data_uris;
         if let Some(base) = &self.base {
             mo.base_url = Some(base.clone());
         }
@@ -701,6 +714,7 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         (opts.markdown_images.is_some(), "--markdown-images"),
         (opts.markdown_drop_data_uris, "--markdown-drop-data-uris"),
         (opts.frontmatter, "--frontmatter"),
+        (opts.llm, "--llm"),
     ]
     .into_iter()
     .find_map(|(set, flag)| set.then_some(flag));
@@ -711,6 +725,9 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
             Mode::Markdown => {}
             mode => return err(format!("{flag} needs -m/--markdown (got {})", mode.flag())),
         }
+    }
+    if opts.tokens && opts.mode == Mode::Count {
+        return err("--tokens and --count cannot be combined".into());
     }
     let tasks: Vec<&str> = [
         (!opts.extract.is_empty(), "--extract"),
@@ -854,6 +871,8 @@ const FLAGS: &[(Flag, Opt)] = &[
         switch("markdown-drop-data-uris", None),
     ),
     (Flag::Frontmatter, switch("frontmatter", None)),
+    (Flag::Llm, switch("llm", None)),
+    (Flag::Tokens, switch("tokens", None)),
     (
         Flag::Extract,
         valued("extract", Some('e'), "NAME=SPEC").repeatable(),
@@ -1030,6 +1049,8 @@ enum Flag {
     MarkdownImages,
     MarkdownDropDataUris,
     Frontmatter,
+    Llm,
+    Tokens,
     Help,
     Version,
 }
@@ -1152,6 +1173,14 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
         }
         Flag::Frontmatter => {
             opts.frontmatter = true;
+            return Ok(None);
+        }
+        Flag::Llm => {
+            opts.llm = true;
+            return Ok(None);
+        }
+        Flag::Tokens => {
+            opts.tokens = true;
             return Ok(None);
         }
         Flag::Pretty => {
@@ -1346,6 +1375,14 @@ mod tests {
         let o = run(&["--frontmatter"]);
         assert!(o.frontmatter);
         assert_eq!(o.mode, Mode::Markdown);
+        let o = run(&["--llm", "--markdown-images", "keep"]);
+        assert!(o.llm);
+        assert_eq!(o.mode, Mode::Markdown);
+        let md = o.markdown_options();
+        assert!(md.minimal && md.drop_data_uris);
+        assert_eq!(md.image_style, domq::ImageStyle::Keep);
+        assert!(run(&["--tokens", "-t"]).tokens);
+        assert!(!run(&["--llm"]).tokens);
     }
 
     #[test]
@@ -1632,6 +1669,9 @@ mod tests {
             &["--links", "-t", "--jsonl"],
             &["--meta", "-j", "--jsonl"],
             &["-e", "a=h1", "-j", "--jsonl"],
+            &["--llm", "-t"],
+            &["--tokens", "-c"],
+            &["-c", "--tokens", "--links"],
         ] {
             assert!(try_run(args).is_err(), "{args:?}");
         }
@@ -1721,6 +1761,11 @@ mod tests {
             &["-t", "--text"],
             &["-tt"],
             &["-p", "-1"],
+            &["--llm", "-m", "--frontmatter"],
+            &["--tokens", "--llm"],
+            &["--tokens", "-t"],
+            &["--tokens", "--meta"],
+            &["--tokens", "--links", "-j"],
         ] {
             assert!(try_run(args).is_ok(), "{args:?}");
         }

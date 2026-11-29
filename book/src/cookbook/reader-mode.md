@@ -101,6 +101,59 @@ and the MCP `markdown` tool takes `frontmatter: true`.
 curl -sL https://blog.rust-lang.org/2025/02/20/Rust-1.85.0/ | domq --main --frontmatter > rust-1.85.md
 ```
 
+### For a prompt: the LLM preset and a token estimate
+
+`MarkdownOptions::llm()` leaves out what costs a model tokens without telling
+it anything: empty links, links within the page (`#…`, and the page's own URL
+with a fragment) and heading permalinks (`¶`, `#`), links whose text is their
+URL, `javascript:` links, tracking parameters (`utm_*`, `gclid`, `fbclid`,
+`msclkid`, …), SVG images (icons, logos) and `data:` URIs. Images become
+their alt text. Links stay inline; any setter changes that on top.
+`estimated_tokens` says about how big the result is.
+
+```rust
+# extern crate domq;
+use domq::{estimated_tokens, MarkdownOptions};
+
+let dom = domq::parse(r##"<article>
+  <h2 id="setup">Setup<a class="anchor" href="#setup">¶</a></h2>
+  <p>Read <a href="https://blog.example/arena?utm_source=rss">the post</a>
+     and <a href="#install">the install notes</a>.
+     <a href="/feed.xml"><img src="/rss.svg" alt=""></a>
+     <img src="/chart.png" alt="Nodes per vector"></p>
+</article>"##);
+
+let md = dom.to_markdown_with(&MarkdownOptions::llm());
+assert_eq!(
+    md,
+    "## Setup\n\n\
+     Read [the post](https://blog.example/arena) and the install notes. Nodes per vector"
+);
+assert_eq!(estimated_tokens(&md), 23);
+```
+
+The estimate counts characters: four a token for ASCII (a run of whitespace
+counts as one), three for other characters and one for each Chinese,
+Japanese or Korean character, rounded up. That is the usual four-characters
+rule of thumb for English with byte-pair tokenizers, which themselves differ
+by 10–20% on the same text; expect it within about a quarter of a real count
+on English prose and Markdown, and further off on code, numbers, URLs and
+emoji. It is deterministic and needs no vocabulary, but it is not a
+tokenizer: budget with headroom.
+
+From the shell, `--llm` is the preset (it implies `-m`, and the
+`--markdown-*` flags apply on top), and `--tokens` prints the estimate of
+whatever the command would print instead of printing it:
+
+```sh
+domq --main --llm < arena.html            # the article, for a prompt
+domq --main --llm --tokens < arena.html   # about how many tokens that is
+```
+
+In Python it is `to_markdown(preset="llm")` and `domq.estimated_tokens(text)`;
+the MCP `markdown` and `chunks` tools take `preset: "llm"` and return
+`estimated_tokens` with their structured results.
+
 ## The article, as plain text
 
 When you want the words and nothing else (to search them, count them or show

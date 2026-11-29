@@ -10,6 +10,7 @@ use alloc::string::String;
 
 use super::markdown::MarkdownOptions;
 use crate::extract::Metadata;
+use crate::tokens::is_cjk;
 use crate::tree::{Dom, NodeRef};
 
 impl Metadata {
@@ -260,19 +261,6 @@ fn word_count(text: &str) -> usize {
             cjk + usize::from(other)
         })
         .sum()
-}
-
-/// Chinese, Japanese and Korean characters, which are written without spaces
-/// between words: CJK ideographs, kana and Hangul syllables.
-fn is_cjk(c: char) -> bool {
-    matches!(c,
-        '\u{3040}'..='\u{30ff}'     // Hiragana, Katakana
-        | '\u{3400}'..='\u{4dbf}'   // CJK Extension A
-        | '\u{4e00}'..='\u{9fff}'   // CJK Unified Ideographs
-        | '\u{ac00}'..='\u{d7af}'   // Hangul syllables
-        | '\u{f900}'..='\u{faff}'   // CJK Compatibility Ideographs
-        | '\u{20000}'..='\u{3134f}' // CJK Extensions B–H
-    )
 }
 
 #[cfg(test)]

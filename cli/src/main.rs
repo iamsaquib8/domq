@@ -103,7 +103,10 @@ fn main() -> ExitCode {
     let mut failed = false;
     for path in paths {
         // An unreadable file is reported, and the others still run.
-        match read_input(path, opts.encoding.as_deref()).and_then(|html| run(&html, &opts)) {
+        match read_input(path, opts.encoding.as_deref())
+            .and_then(|html| run(&html, &opts))
+            .map(|out| tokens_output(out, &opts))
+        {
             Ok(out) => outputs.push((input_name(path), out)),
             Err(e) => {
                 warn!("domq: {e}");
@@ -310,6 +313,15 @@ fn run(html: &str, opts: &Options) -> Result<Output, String> {
     // document.
     out.matched &= has_main;
     Ok(out)
+}
+
+/// `--tokens`: [`domq::estimated_tokens`] of the output, instead of it.
+fn tokens_output(mut out: Output, opts: &Options) -> Output {
+    if opts.tokens {
+        let tokens = domq::estimated_tokens(out.text.trim_end_matches('\n'));
+        out.text = format!("{tokens}\n");
+    }
+    out
 }
 
 /// `--main`: make the main content element the document's only top-level
@@ -696,7 +708,11 @@ pub(crate) fn chunk_json(chunk: &domq::Chunk) -> String {
             "heading_path",
             &json::string_array(chunk.heading_path.iter().map(String::as_str)),
         )
-        .field("markdown", &json::string(&chunk.markdown));
+        .field("markdown", &json::string(&chunk.markdown))
+        .field(
+            "estimated_tokens",
+            &domq::estimated_tokens(&chunk.markdown).to_string(),
+        );
     item.finish()
 }
 

@@ -290,6 +290,7 @@ mod source;
 mod tags;
 mod token;
 mod tokenizer;
+mod tokens;
 mod tree;
 mod url;
 
@@ -309,6 +310,7 @@ pub use node::{NodeId, NodeKind};
 pub use source::{LineIndex, line_col};
 pub use token::{AttrValue, Token};
 pub use tokenizer::Tokenizer;
+pub use tokens::estimated_tokens;
 pub use tree::{Descendants, Dom, NodeIterExt, NodeRef};
 pub use url::{resolve_srcset, resolve_url};
 
