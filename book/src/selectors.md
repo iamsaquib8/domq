@@ -18,7 +18,7 @@ matches nothing.
 | Logic | `:not()`, `:is()`, `:where()` |
 | Relational | `:has()`, including relative selectors: `:has(> img)`, `:has(+ p)` |
 | Forms | `:checked`, `:disabled`, `:enabled` |
-| Text (jQuery) | `:contains("text")`: a case-sensitive substring of the element's text content |
+| Text (jQuery) | `:contains("text")`: a case-sensitive substring of the element's text content; `:contains("text" i)` ignores ASCII case |
 
 Tag, attribute and pseudo-class names are ASCII case-insensitive. Ids,
 classes and attribute values are case-sensitive, except the values of HTML's

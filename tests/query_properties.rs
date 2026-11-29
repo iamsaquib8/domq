@@ -58,6 +58,8 @@ const SELECTOR_ATOMS: &[&str] = &[
     ":nth-child(",
     ":nth-last-of-type(",
     ":contains(",
+    "' i)",
+    "\" s)",
     "odd",
     "even",
     "2n+1",
@@ -155,6 +157,8 @@ const SIMPLE_ATOMS: &[&str] = &[
     ":disabled",
     ":enabled",
     ":contains(text)",
+    ":contains('TEXT' i)",
+    ":contains(\"x(1)\" s)",
     ":not(.x)",
     ":is(li, p)",
     ":has(> span)",
@@ -416,6 +420,29 @@ proptest! {
             }
             Err(_) => prop_assert!(by_str.is_empty()),
         }
+    }
+
+    #[test]
+    fn contains_with_the_i_flag_compares_lower_cased_text(
+        needle in "[tTeExX( )1é<É'\"]{0,4}",
+        upper in any::<bool>(),
+        quote in select(&["'", "\""][..]),
+        html in soup(HTML_ATOMS, 40),
+    ) {
+        let dom = parse(&html);
+        let flag = if upper { "I" } else { "i" };
+        let escaped = needle.replace('\\', "\\\\").replace(quote, &format!("\\{quote}"));
+        let s = format!(":contains({quote}{escaped}{quote} {flag})");
+        let sel = Selector::parse(&s).unwrap();
+        let want = needle.to_ascii_lowercase();
+        let expected = node_ids(dom.nodes().filter(|n| {
+            n.is_element() && n.text_content().to_ascii_lowercase().contains(&want)
+        }));
+        prop_assert_eq!(node_ids(dom.select(&sel)), expected, "{}", s);
+        // ` s` is the case-sensitive search, as without a flag.
+        let exact = node_ids(dom.nodes().filter(|n| n.is_element() && n.text_content().contains(&needle)));
+        let s = format!(":contains({quote}{escaped}{quote} s)");
+        prop_assert_eq!(node_ids(dom.select(s.as_str())), exact, "{}", s);
     }
 
     #[test]

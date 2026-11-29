@@ -449,6 +449,9 @@ struct Compound {
 enum Simple {
     Id(String),
     Class(String),
+    /// An attribute selector, or `:contains()` (`op` [`AttrOp::Text`], with
+    /// no `name`, and the value lower-cased when `ci`): sharing the variant
+    /// keeps the wasm build smaller than a variant of its own.
     Attr {
         name: String,
         op: AttrOp,
@@ -469,7 +472,6 @@ enum Simple {
     Not(Vec<Complex>),
     Is(Vec<Complex>),
     Has(Vec<Complex>),
-    Contains(String),
 }
 
 #[derive(Clone, Copy)]
@@ -481,6 +483,8 @@ enum AttrOp {
     Prefix,
     Suffix,
     Substring,
+    /// `:contains()`: a substring of the text content (no attribute).
+    Text,
 }
 
 /// `:nth-*(An+B)` and the `:first-*` / `:last-*` shorthands (`0n+1`).
@@ -516,7 +520,10 @@ impl Simple {
         match self {
             Simple::Id(_) | Simple::Class(_) => 0,
             Simple::Not(_) | Simple::Is(_) => 2,
-            Simple::Has(_) | Simple::Contains(_) => 3,
+            Simple::Has(_)
+            | Simple::Attr {
+                op: AttrOp::Text, ..
+            } => 3,
             _ => 1,
         }
     }
@@ -804,12 +811,7 @@ impl<'s> Parser<'s> {
         self.ws();
         // As in browsers, HTML's enumerated attributes compare
         // case-insensitively unless the selector says ` s`.
-        let mut ci = CASE_INSENSITIVE_ATTRS.contains(&name.as_str());
-        if let Some(flag @ ('i' | 'I' | 's' | 'S')) = self.peek() {
-            self.pos += 1;
-            ci = flag.eq_ignore_ascii_case(&'i');
-            self.ws();
-        }
+        let ci = self.flag(CASE_INSENSITIVE_ATTRS.contains(&name.as_str()));
         if !self.eat(']') {
             return self.unexpected();
         }
@@ -819,6 +821,18 @@ impl<'s> Parser<'s> {
             value,
             ci,
         })
+    }
+
+    /// An optional case flag after a value, and the whitespace after it:
+    /// whether to compare ASCII case-insensitively (` i`), or not (` s`), or
+    /// `default` without a flag.
+    fn flag(&mut self, default: bool) -> bool {
+        let Some(flag @ ('i' | 'I' | 's' | 'S')) = self.peek() else {
+            return default;
+        };
+        self.pos += 1;
+        self.ws();
+        flag.eq_ignore_ascii_case(&'i')
     }
 
     /// An unquoted attribute value: anything up to whitespace, a quote or a
@@ -886,7 +900,7 @@ impl<'s> Parser<'s> {
                 self.in_has = false;
                 Simple::Has(list?)
             }
-            "contains" => Simple::Contains(self.contains_arg()?),
+            "contains" => self.contains_arg()?,
             "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
                 self.nth(&name)?
             }
@@ -899,10 +913,23 @@ impl<'s> Parser<'s> {
         Ok(simple)
     }
 
-    /// `:contains("text")`, `:contains('text')` or `:contains(text)`.
-    fn contains_arg(&mut self) -> Result<String, SelectorError> {
+    /// `:contains("text")`, `:contains('text')` or `:contains(text)`. A quoted
+    /// string may be followed by the ` i` (ASCII case-insensitive) or ` s`
+    /// flag; unquoted text runs to the `)`, so a trailing ` i` is part of it.
+    fn contains_arg(&mut self) -> Result<Simple, SelectorError> {
         if let Some('"' | '\'') = self.peek() {
-            return self.string();
+            let mut value = self.string()?;
+            self.ws();
+            let ci = self.flag(false);
+            if ci {
+                value.make_ascii_lowercase();
+            }
+            return Ok(Simple::Attr {
+                name: String::new(),
+                op: AttrOp::Text,
+                value,
+                ci,
+            });
         }
         let rest = self.rest();
         let end = rest.find(')').unwrap_or(rest.len());
@@ -911,7 +938,12 @@ impl<'s> Parser<'s> {
             return self.unexpected();
         }
         self.pos += text.len();
-        Ok(text.into())
+        Ok(Simple::Attr {
+            name: String::new(),
+            op: AttrOp::Text,
+            value: text.into(),
+            ci: false,
+        })
     }
 
     fn nth(&mut self, name: &str) -> Result<Simple, SelectorError> {
@@ -1348,6 +1380,18 @@ impl Simple {
             Simple::Id(id) => el.attr("id") == Some(id.as_str()),
             Simple::Class(class) => el.has_class(class),
             Simple::Attr {
+                op: AttrOp::Text,
+                value,
+                ci,
+                ..
+            } => {
+                let mut have = el.text_content();
+                if *ci {
+                    have.make_ascii_lowercase();
+                }
+                have.contains(value.as_str())
+            }
+            Simple::Attr {
                 name,
                 op,
                 value,
@@ -1395,7 +1439,6 @@ impl Simple {
             Simple::Not(list) => !any_matches(list, el, cx),
             Simple::Is(list) => any_matches(list, el, cx),
             Simple::Has(list) => has(list, el, cx),
-            Simple::Contains(text) => el.text_content().contains(text.as_str()),
         }
     }
 }
@@ -1577,7 +1620,8 @@ fn attr_matches(op: AttrOp, have: &str, want: &str, ci: bool) -> bool {
             .checked_sub(want.len())
             .and_then(|i| have.get(i..))
             .is_some_and(eq),
-        AttrOp::Substring => have.windows(want.len()).any(eq),
+        // `Text` (`:contains()`) never gets here.
+        AttrOp::Substring | AttrOp::Text => have.windows(want.len()).any(eq),
     }
 }
 

@@ -22,7 +22,8 @@ toMarkdown(html); // "- [One](/a)\n- [Two](/b)"
 - **Never throws on bad HTML.** Unclosed tags, mis-nesting and stray end tags
   are repaired, and `errors()` tells you where.
 - **Real CSS selectors.** Combinators, attribute operators, `:nth-child()`,
-  `:not()`, `:is()`, `:has()`, plus jQuery-style `:contains("text")`.
+  `:not()`, `:is()`, `:has()`, plus jQuery-style `:contains("text")` (add
+  ` i` after the string to ignore ASCII case).
 - **Content out.** Readable text (no scripts or styles), CommonMark/GFM Markdown
   for LLM prompts and RAG, a JSON-ready tree, or repaired HTML.
 - **Small.** The core `.wasm` is ~58 KB gzipped plus ~5 KB of generated glue
