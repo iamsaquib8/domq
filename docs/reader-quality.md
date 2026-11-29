@@ -94,6 +94,29 @@ on 23 dev and 5 test pages.
 | documentation | 91 | 0.907 | 0.805 | 0.932 | 0.888 | 0.868 | 0.736 |
 | service | 165 | 0.733 | 0.676 | 0.844 | 0.763 | 0.714 | 0.604 |
 
+### Confidence
+
+`Dom::article()` (`domq --article`) scores how much each extraction looks
+like an article's body: `confidence`, 0 to 1, a heuristic over what
+`main_content()` measured (the content's length, its share of paragraphs,
+links and boilerplate, its share of the page). Its weights were chosen on
+the dev split. The pages by confidence band, with the mean F1 of their
+`main_content()` extraction:
+
+| Confidence | Dev pages | Dev F1 | Test pages | Test F1 |
+|---|---:|---:|---:|---:|
+| nothing to read (`None`) | 23 | 0.238 | 5 | 0.400 |
+| below 0.25 | 42 | 0.195 | 12 | 0.326 |
+| 0.25 to 0.5 | 96 | 0.503 | 38 | 0.528 |
+| 0.5 to 0.75 | 316 | 0.714 | 97 | 0.751 |
+| 0.75 and up | 1020 | 0.881 | 359 | 0.907 |
+
+`Article::is_probably_readable()` (a confidence of 0.5 or more) keeps 1336
+dev pages, extracted with a mean F1 of 0.841, and turns down 161, with
+0.385 (test: 456 pages at 0.874, 55 at 0.472). Ranking good
+extractions (F1 of 0.8 or more) above bad ones (below 0.5), the confidence
+has an AUC of 0.862 on the dev split and 0.898 on the test split.
+
 ## Speed
 
 <!-- timing: not checked by CI -->

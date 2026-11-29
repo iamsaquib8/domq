@@ -1,7 +1,7 @@
 # Reader mode: agreement with Readability
 
 How closely `Dom::main_content()` (`domq --main`, the `main` option of the MCP
-tools) and `Dom::metadata()` agree with
+tools), `Dom::metadata()` and `Dom::article()` (`domq --article`) agree with
 [Mozilla Readability](https://github.com/mozilla/readability) (Firefox's
 reader view) on Readability's 130 test pages at commit
 [`ab4027a`](https://github.com/mozilla/readability/tree/ab4027a8b37669745016869a37a504727992b2ba/test/test-pages).
@@ -37,25 +37,33 @@ was used.
 
 ## Metadata
 
-`Dom::metadata()` against Readability's metadata, on the pages where
-Readability found a value; equal after collapsing whitespace.
+`Dom::metadata()` and `Dom::article()` against Readability's metadata, on
+the pages where Readability found a value; equal after collapsing
+whitespace.
 
-| Field | Pages | Same |
-|---|---:|---:|
-| title | 127 | 59.1% |
-| author (byline) | 76 | 52.6% |
-| site name | 62 | 85.5% |
-| language | 73 | 100.0% |
-| published time | 33 | 97.0% |
+| Field | Pages | `metadata()` | Same | `article()` | Same |
+|---|---:|---|---:|---|---:|
+| title | 127 | `title` | 59.1% | `title` | 85.0% |
+| author (byline) | 76 | `author` | 52.6% | `byline` | 64.5% |
+| site name | 62 | `site_name` | 85.5% | — | — |
+| language | 73 | `lang` | 100.0% | `lang` | 100.0% |
+| published time | 33 | `published` | 97.0% | `published` | 97.0% |
+| excerpt | 128 | `description` | 49.2% | `excerpt` | 68.0% |
+
+`Article::is_probably_readable()` (a confidence of at least 0.5) agrees with
+Readability's `isProbablyReaderable` on 125 of 130 pages: 122 of the
+122 it calls readable, and 3 of the 8 it does not.
 
 `Metadata::json_ld` holds the page's JSON-LD blocks for a JSON parser: on 25 pages, 34 blocks, of which 33 parse with `serde_json` as returned.
 
-domq reads the title, author and published time from the page's JSON-LD
-article first (`headline`, `author`, `datePublished`), then from meta tags and
-other markup. Readability's byline also comes from the page text ("By Jane
-Doe"), and its title drops a trailing site name ("Article | Site"); domq
-reads both from markup only, so those two rows count differences of convention
-too.
+`metadata()` reads the title, author and published time from the page's
+JSON-LD article first (`headline`, `author`, `datePublished`), then from meta
+tags and other markup. `article()` builds on it as Readability does: its
+title prefers `og:title` to the `<title>` and drops a trailing site name
+("Article | Site"), its byline also comes from the page (a `byline` element,
+"By Jane Doe"), and its excerpt falls back to the first paragraph. Where the
+two disagree on convention (domq drops a leading "By" and a site name that
+Readability keeps in an `og:title`), the rows count that as a difference.
 
 ## Hardest pages
 

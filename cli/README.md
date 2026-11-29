@@ -83,10 +83,12 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `--links` | every link as `url<TAB>text` (JSON objects with `-j`/`--jsonl`) |
 | `--outline` | semantic page outline (landmarks, headings, controls) with selectors |
 | `--meta` | page metadata (title, description, canonical, OpenGraph, JSON-LD, …) as JSON |
+| `--article` | reader mode's article as one JSON object: title, byline, date, excerpt, language, word count, reading time, a 0–1 `confidence` with its `reasons`, and the main content as Markdown (`null` when there is nothing to read) |
 | `--chunks` | the page's Markdown (or each match's) in chunks for RAG, one `{context, heading_path, markdown, estimated_tokens}` object per line (an array with `-j`) |
 | `--max-chars <N>` | the largest `--chunks` chunk, in characters (default 2000) |
 | `-r, --remove-nodes <SEL>` | remove matching nodes first (repeatable) |
 | `--main` | keep only the main content (the article, without navigation, sidebars, footer); on a page with nothing to read (only links, say), nothing matches |
+| `--min-confidence <SCORE>` | with `--main` or `--article`, exit 1 (and say so on stderr) when reader mode's confidence that the page is an article is below SCORE, 0 to 1 |
 | `-b, --base <URL>` | make relative URLs absolute: `href`, `src`, `srcset`, `action`, `ping`, CSS `url()` in `style`, a meta refresh, … (the library's `Dom::rewrite_urls` lists them all) |
 | `-B, --detect-base` | use the document's `<base href>` (itself resolved against `-b`) |
 | `--strip-tracking` | remove tracking parameters (`utm_*`, `gclid`, `fbclid`, …) from every URL |
@@ -103,13 +105,13 @@ wins". The modifiers `-1`, `-w` and `-p` can be added to any of them; `-a`
 works with the default output, `-t`, `-j`, `--jsonl` and `-c`. `-e` prints JSON (`-j`, the default, or
 `--jsonl`); `--links` prints text lines (the default, or `-t`), `-c`, `-j` or
 `--jsonl`; `--outline` prints text lines (the default, or `-t`), `-c`, `-j` or
-`--jsonl`; `--meta` prints JSON; `--chunks` prints JSON Lines (the default),
-`-j` or `-c`. `-e`, `--links`, `--outline`, `--meta` and `--chunks` are one task
+`--jsonl`; `--meta` and `--article` print JSON; `--chunks` prints JSON Lines (the default),
+`-j` or `-c`. `-e`, `--links`, `--outline`, `--meta`, `--article` and `--chunks` are one task
 each and don't combine with each other or with `-a`.
 
 The document is prepared in this order: decode, parse, `-r` removals, `-b`/`-B`
-URL resolution, `--strip-tracking`, `--main`; then the selector runs. `--meta` always describes the
-whole page, so `--main` does not narrow it.
+URL resolution, `--strip-tracking`, `--main`; then the selector runs. `--meta` and
+`--article` always describe the whole page, so `--main` does not narrow them.
 
 Exit codes: `0` success (including "no matches" unless `--exit-status` is set),
 `1` invalid selector, I/O error or no matches with `--exit-status`, `2` bad
@@ -202,6 +204,20 @@ $ curl -sL https://www.rust-lang.org | domq --links --jsonl header
 `og` and `twitter` (arrays of `[property, value]` pairs, repeats kept),
 `json_ld` (blocks as written, minus any CDATA or comment wrapper) and `feeds`. Missing values are `null` or `[]`; with
 `-b`/`-B`, `canonical`, `image` and `feeds` are made absolute.
+
+`--article` is reader mode in one object, for pipelines that must know when it
+failed: `title` (the site name taken off), `byline`, `published`, `excerpt`,
+`lang`, `site_name`, `word_count`, `reading_minutes`, `confidence` (0 to 1, a
+heuristic: on WCXB's pages, extractions scoring 0.5 or more are mostly good
+and those below mostly not), `readable` (`confidence` of at least 0.5),
+`reasons` (how the content was found and what lowered the score, such as
+`short` or `links`) and `markdown` (shaped by `--llm` and the `--markdown-*`
+flags). `--min-confidence 0.5` makes any `--main` run exit 1 on a doubtful
+page, so a crawler can skip it instead of indexing a cookie banner:
+
+```console
+$ domq --main -m --min-confidence 0.5 -f page.html > page.md || rm page.md
+```
 
 ## Chunks for RAG
 

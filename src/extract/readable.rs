@@ -107,6 +107,42 @@ const IN_GOOD_ARTICLE: u8 = 1;
 const IN_GOOD_MAIN: u8 = 2;
 const IN_GOOD_BODY: u8 = 4;
 
+/// Which step of [`Dom::main_content`] gave its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Method {
+    /// Step 1: the one good Schema.org article body.
+    ArticleBody,
+    /// Step 1: the one good `<article>`.
+    Article,
+    /// Step 1: the one good `<main>` / `[role=main]`.
+    Main,
+    /// Steps 2 to 5: paragraph scoring.
+    Scored,
+    /// Steps 2 to 5 with boilerplate allowed: every paragraph that qualified
+    /// was inside boilerplate.
+    Boilerplate,
+}
+
+/// What [`Dom::main_content`] measured about its answer, for
+/// [`Dom::article`]'s confidence. Text is counted as in [`Stats`]; for the
+/// document itself (paragraphs at the top level, no element around them)
+/// the counts are the page's.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Signals {
+    pub(super) method: Method,
+    /// The page's text.
+    pub(super) total: usize,
+    /// The answer's text, and the parts of it in links, in boilerplate and
+    /// in scored paragraphs.
+    pub(super) text: usize,
+    pub(super) links: usize,
+    pub(super) boilerplate: usize,
+    pub(super) paragraphs: usize,
+    /// Step 5 widened the winner: the best paragraph container held under a
+    /// tenth of the page's text.
+    pub(super) widened: bool,
+}
+
 /// Text statistics of one subtree, in non-whitespace characters of visible
 /// text.
 #[derive(Clone, Copy, Default)]
@@ -210,7 +246,7 @@ impl Dom {
     /// assert!(domq::parse("<nav><a href=/>Home</a></nav>").main_content().is_none());
     /// ```
     pub fn main_content(&self) -> Option<NodeRef<'_>> {
-        self.find_main_content().flatten()
+        self.search::<false>().0.flatten()
     }
 
     /// Whether the page has main content to read: [`Dom::main_content`]
@@ -235,17 +271,22 @@ impl Dom {
     /// assert!(fragment.has_main_content());
     /// ```
     pub fn has_main_content(&self) -> bool {
-        self.find_main_content().is_some()
+        self.search::<false>().0.is_some()
     }
 
     /// [`Dom::main_content`]'s search: `Some(None)` when the document itself
-    /// is the best container, `None` when no paragraph qualifies.
-    fn find_main_content(&self) -> Option<Option<NodeRef<'_>>> {
+    /// is the best container, `None` when no paragraph qualifies. With
+    /// `SIGNALS`, also what it measured about the answer (`None` when there
+    /// is none); without, the measuring is compiled out.
+    pub(super) fn search<const SIGNALS: bool>(
+        &self,
+    ) -> (Option<Option<NodeRef<'_>>>, Option<Signals>) {
         let noscript = self.noscript_is_content();
         let order: Vec<NodeRef<'_>> = document_order(self).collect();
         let size = self.len();
         let mut flags = vec![0u8; size];
-        let mut stats = vec![Stats::default(); size];
+        // One slot per node, and one more for the document itself.
+        let mut stats = vec![Stats::default(); size + 1];
 
         // Pass 1 (pre-order): inherited flags.
         for node in &order {
@@ -272,7 +313,6 @@ impl Dom {
 
         // Pass 2 (reverse pre-order, so children come before parents): text
         // statistics.
-        let mut total = 0usize;
         for node in order.iter().rev() {
             let index = node.id().index();
             let f = flags.get(index).copied().unwrap_or(HIDDEN);
@@ -300,11 +340,9 @@ impl Dom {
                 }
                 NodeKind::Comment(_) | NodeKind::Doctype(_) => continue,
             };
-            let Some(parent) = node.parent() else {
-                total = total.saturating_add(s.text);
-                continue;
-            };
-            let Some(p) = stats.get_mut(parent.id().index()) else {
+            // Top-level nodes add up in the document's slot.
+            let slot = node.parent().map_or(size, |parent| parent.id().index());
+            let Some(p) = stats.get_mut(slot) else {
                 continue;
             };
             p.text = p.text.saturating_add(s.text);
@@ -335,6 +373,8 @@ impl Dom {
 
         let stat = |n: NodeRef<'_>| stats.get(n.id().index()).copied().unwrap_or_default();
         let flag = |n: NodeRef<'_>| flags.get(n.id().index()).copied().unwrap_or(HIDDEN);
+        let document = stats.get(size).copied().unwrap_or_default();
+        let total = document.text;
 
         // Step 1: a single good <article>, else a single good <main>.
         let good = |n: NodeRef<'_>| {
@@ -382,14 +422,38 @@ impl Dom {
                 *slot = f;
             }
         }
+        // What was measured about an answer (`None`: the document itself).
+        let signals = |method, node: Option<NodeRef<'_>>, widened| {
+            if !SIGNALS {
+                return None;
+            }
+            let s = node.map_or(document, stat);
+            // Inside boilerplate, all of it is.
+            let inside = node.is_some_and(|n| flag(n) & UNLIKELY != 0);
+            Some(Signals {
+                method,
+                total,
+                text: s.text,
+                links: s.links,
+                boilerplate: if inside { s.text } else { s.unlikely },
+                paragraphs: s.para_text,
+                widened,
+            })
+        };
         if let [only] = bodies.as_slice() {
-            return Some(Some(*only));
+            return (
+                Some(Some(*only)),
+                signals(Method::ArticleBody, Some(*only), false),
+            );
         }
         if let [only] = articles.as_slice() {
-            return Some(Some(*only));
+            return (
+                Some(Some(*only)),
+                signals(Method::Article, Some(*only), false),
+            );
         }
         if let [only] = mains.as_slice() {
-            return Some(Some(*only));
+            return (Some(Some(*only)), signals(Method::Main, Some(*only), false));
         }
 
         // Steps 2 and 3: score paragraphs into their ancestors; the document
@@ -443,15 +507,6 @@ impl Dom {
                 }
             };
             // The document slot first: a real element must beat it.
-            let document = Stats {
-                text: total,
-                links: order
-                    .iter()
-                    .filter(|n| n.parent().is_none())
-                    .map(|n| stat(*n).links)
-                    .sum(),
-                ..Stats::default()
-            };
             let mut best: Option<(Option<NodeRef<'_>>, f64)> = scores
                 .get(size)
                 .copied()
@@ -465,8 +520,16 @@ impl Dom {
                     }
                 }
             }
-            let Some(mut winner) = best?.0 else {
-                return Some(None);
+            let method = if skip_unlikely {
+                Method::Scored
+            } else {
+                Method::Boilerplate
+            };
+            let Some((winner, _)) = best else {
+                return (None, None);
+            };
+            let Some(mut winner) = winner else {
+                return (Some(None), signals(method, None, false));
             };
 
             // Step 4: widen to the whole article.
@@ -503,17 +566,19 @@ impl Dom {
             // Step 5: a winner holding under a tenth of the page's text is a
             // card, a popup or a filter box on a page that has no article
             // (a listing, a product page): widen it, up to `<body>`.
+            let mut widened = false;
             while stat(winner).text.saturating_mul(MIN_SHARE_DENOMINATOR) < total {
                 match winner.parent() {
                     Some(parent) if !matches!(parent.tag_name(), Some("html" | "body") | None) => {
                         winner = parent;
+                        widened = true;
                     }
                     _ => break,
                 }
             }
-            return Some(Some(winner));
+            return (Some(Some(winner)), signals(method, Some(winner), widened));
         }
-        None
+        (None, None)
     }
 }
 
@@ -557,7 +622,7 @@ fn is_main(node: NodeRef<'_>, tag: &str) -> bool {
     tag == "main" || node.attr("role").is_some_and(|r| has_token(r, "main"))
 }
 
-fn is_hidden(node: NodeRef<'_>, tag: &str, noscript: bool) -> bool {
+pub(super) fn is_hidden(node: NodeRef<'_>, tag: &str, noscript: bool) -> bool {
     (tags::display(tag) == Display::Hidden && !(tag == "noscript" && noscript))
         || node.hides_itself()
         || node
@@ -611,7 +676,7 @@ fn base_score(node: NodeRef<'_>, tag: &str) -> f64 {
 }
 
 /// The ASCII-alphanumeric words of a `class` or `id` value.
-fn words(value: &str) -> impl Iterator<Item = &str> {
+pub(super) fn words(value: &str) -> impl Iterator<Item = &str> {
     value
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -623,7 +688,7 @@ fn is_negative(word: &str) -> bool {
 
 /// Whether `word` starts with one of `prefixes` or equals one of `exact`
 /// (ASCII case-insensitive).
-fn matches_any(word: &str, prefixes: &[&str], exact: &[&str]) -> bool {
+pub(super) fn matches_any(word: &str, prefixes: &[&str], exact: &[&str]) -> bool {
     prefixes.iter().any(|p| {
         word.get(..p.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(p))

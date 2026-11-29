@@ -97,6 +97,11 @@ EXTRACT:
                                 links inside its matches
         --meta                  Print the page metadata (title, description,
                                 canonical, OpenGraph, JSON-LD, ...) as JSON
+        --article               Print reader mode's article as JSON: title,
+                                byline, published, excerpt, lang, word count,
+                                reading time, a 0-1 confidence with its
+                                reasons, and the main content as Markdown
+                                (null when there is nothing to read)
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
         --chunks                Print the Markdown in chunks for RAG: JSON Lines
@@ -112,6 +117,10 @@ DOCUMENT:
         --main                  Keep only the main content (the article, without
                                 navigation, sidebars and footer); on a page with
                                 nothing to read, nothing matches
+        --min-confidence <SCORE>
+                                With --main or --article, exit 1 when reader
+                                mode's confidence that the page is an article
+                                is below SCORE (0 to 1; 0.5 is a good start)
     -b, --base <URL>            Resolve relative href/src/... URLs against URL
     -B, --detect-base           Use the document's <base href>, itself resolved
                                 against --base (falls back to --base)

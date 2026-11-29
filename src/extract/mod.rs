@@ -11,6 +11,7 @@ use alloc::string::String;
 use crate::serialize::is_space;
 use crate::tree::{Dom, NodeRef};
 
+mod article;
 mod json_ld;
 mod links;
 mod meta;
@@ -18,6 +19,7 @@ mod outline;
 mod readable;
 pub(crate) mod table;
 
+pub use article::Article;
 pub use links::{Link, Resource};
 pub use meta::Metadata;
 pub use outline::{OutlineNode, PageOutline};

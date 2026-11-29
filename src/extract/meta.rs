@@ -397,7 +397,7 @@ impl<'a> Scan<'a> {
 /// naming them: an absolute URL (`https://…`), a protocol-relative or
 /// relative one (`//…`, `/…`, `./…`, `../…`, `?…`, `#…`), or an address
 /// without a scheme (`www.example.com`, `example.com/author/alice`).
-fn is_link(value: &str) -> bool {
+pub(super) fn is_link(value: &str) -> bool {
     let b = value.as_bytes();
     value.contains("://")
         || matches!(
