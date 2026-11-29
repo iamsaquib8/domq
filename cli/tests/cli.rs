@@ -428,6 +428,61 @@ fn pretty_output() {
 }
 
 #[test]
+fn pretty_breaks_lines_only_around_blocks() {
+    assert_eq!(
+        ok(
+            &["-p"],
+            "<div><p>Hello <b>world</b>!</p><ul><li>a<li><i>b</i> c</ul><span>x</span><span>y</span></div>"
+        ),
+        "<div>\n  <p>Hello <b>world</b>!</p>\n  <ul>\n    <li>a</li>\n    <li><i>b</i> c</li>\n  </ul>\n  \
+         <span>x</span><span>y</span>\n</div>\n"
+    );
+}
+
+/// `-p` adds or drops whitespace only where it cannot change the text (#153).
+#[test]
+fn pretty_keeps_the_text() {
+    let mut pages = vec![
+        (
+            "inline".to_string(),
+            "<div><span>a</span><span>b</span></div>".to_string(),
+        ),
+        (
+            "long".to_string(),
+            "<p>Hello <b>world</b>, this is a sentence that is long enough to exceed \
+             the eighty character inline limit<i>!</i></p>"
+                .to_string(),
+        ),
+    ];
+    // The sample pages (skipped outside the repository).
+    let mut dirs = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/pages"
+    ))];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "html") {
+                let html = std::fs::read_to_string(&path).expect("read page");
+                pages.push((path.display().to_string(), html));
+            }
+        }
+    }
+    assert!(pages.len() > 2, "no sample pages found");
+    for (name, html) in &pages {
+        let pretty = ok(&["-p"], html);
+        assert_eq!(ok(&["-t"], &pretty), ok(&["-t"], html), "{name}:\n{pretty}");
+        // Pretty-printing its own output changes nothing.
+        assert_eq!(ok(&["-p"], &pretty), pretty, "{name}");
+    }
+}
+
+#[test]
 fn no_match_is_empty_success() {
     assert_eq!(ok(&["table"], PAGE), "");
 }

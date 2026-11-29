@@ -180,9 +180,7 @@ fn document_output(dom: &Dom, opts: &Options) -> String {
     let out = match opts.mode {
         Mode::Html if opts.pretty => {
             let mut out = String::new();
-            for root in dom.roots() {
-                pretty::write(root, &mut out);
-            }
+            pretty::write(dom.roots(), &mut out);
             return out;
         }
         Mode::Html => dom.to_html(),
@@ -262,7 +260,7 @@ fn match_output(matches: &[NodeRef<'_>], opts: &Options) -> Output {
                 Mode::Html if opts.pretty => {
                     let mut out = String::new();
                     for m in selected {
-                        pretty::write(*m, &mut out);
+                        pretty::write([*m], &mut out);
                     }
                     out
                 }
