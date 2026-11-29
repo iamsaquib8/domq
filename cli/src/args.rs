@@ -161,7 +161,7 @@ pub const MCP_HELP: &str = "\
 domq mcp — an MCP server for AI agents, over stdio
 
 USAGE:
-    domq mcp
+    domq mcp [OPTIONS]
 
     Speaks the Model Context Protocol on stdin/stdout, so an agent can parse
     and query HTML it already has: the tools take the HTML as an argument and
@@ -188,10 +188,28 @@ TOOLS (all read-only):
     structured result. markdown takes frontmatter too, like --frontmatter.
 
 LIMITS:
-    Each page is parsed within a budget: 10 MiB of HTML, 1,000,000 nodes and
-    elements nested 512 deep. What is past it is left out, and the result
-    says so: a note for the model, and input_truncated in its structured
-    result.
+    One page or one result cannot exhaust the server or flood the model's
+    context. A page over the parse budget (--max-nodes, --max-depth) is read
+    as far as it fits, and the result says so: a note for the model and
+    input_truncated in its structured result. Long results come in pages:
+    markdown and text return at most max_chars characters (default 40000)
+    from offset, with truncated and next_offset; select, links, chunks,
+    outline, tables, extract and lint return at most limit items, with count
+    and next_cursor (pass it back as cursor for the next page).
+
+OPTIONS:
+        --max-input-bytes <SIZE>
+                                Refuse pages larger than SIZE (default 10M; K,
+                                M and G count in 1024s)
+        --max-nodes <N>         Parse at most N nodes of a page (default
+                                1000000)
+        --max-depth <N>         Nest a page's elements at most N deep (default
+                                512); deeper ones are left out with their
+                                content
+        --max-output-bytes <SIZE>
+                                Refuse results larger than SIZE (default 1M);
+                                the model is told to ask for less
+    -h, --help                  Print this help
 
 SETUP:
     Claude Code:   claude mcp add domq -- domq mcp
@@ -613,13 +631,38 @@ pub struct LintOptions {
     pub root: Option<String>,
 }
 
+/// `domq mcp`'s options: the limits that keep one page or one result from
+/// exhausting the server or flooding the model's context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpOptions {
+    /// The largest page a tool takes, in bytes.
+    pub max_input_bytes: usize,
+    /// The node budget each page is parsed within.
+    pub max_nodes: usize,
+    /// How deep a page's elements may nest.
+    pub max_depth: usize,
+    /// The largest tool result, in bytes.
+    pub max_output_bytes: usize,
+}
+
+impl Default for McpOptions {
+    fn default() -> Self {
+        McpOptions {
+            max_input_bytes: 10 << 20,
+            max_nodes: 1_000_000,
+            max_depth: 512,
+            max_output_bytes: 1 << 20,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Command {
     Run(Box<Options>),
     Lint(LintOptions),
     Diff(DiffOptions),
     LlmsTxt(LlmsOptions),
-    Mcp,
+    Mcp(McpOptions),
     Completions(Shell),
     Man,
     Help,
@@ -1014,24 +1057,71 @@ fn parse_llms(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
     Ok(Command::LlmsTxt(opts))
 }
 
-/// Parse the arguments after `mcp`: only `--help`.
+/// Parse the arguments after `mcp`.
 fn parse_mcp(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError> {
-    match args.next().as_deref() {
-        None => Ok(Command::Mcp),
-        Some("-h" | "--help") => Ok(Command::McpHelp),
-        Some(arg) => {
-            let hint = match arg
-                .strip_prefix("--")
-                .and_then(|a| suggest_long(a, &["help"]))
-            {
-                Some(long) => format!("; did you mean '--{long}'?"),
-                None => String::new(),
-            };
-            Err(ArgError::mcp(format!(
-                "unexpected argument '{arg}' (domq mcp takes no options{hint})"
-            )))
+    let mut opts = McpOptions::default();
+    while let Some(arg) = args.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        let mut value = |inline: Option<String>| {
+            inline
+                .or_else(|| args.next())
+                .ok_or_else(|| ArgError::mcp(format!("option '{name}' needs a value")))
+        };
+        match name {
+            "-h" | "--help" if inline.is_none() => return Ok(Command::McpHelp),
+            "--max-input-bytes" => opts.max_input_bytes = size(name, &value(inline)?)?,
+            "--max-output-bytes" => opts.max_output_bytes = size(name, &value(inline)?)?,
+            "--max-nodes" => opts.max_nodes = count(name, &value(inline)?)?,
+            "--max-depth" => opts.max_depth = count(name, &value(inline)?)?,
+            _ if name.starts_with('-') => {
+                let longs: Vec<&'static str> = MCP_OPTIONS.iter().map(|o| o.long).collect();
+                let hint = match name.strip_prefix("--") {
+                    Some(long) => did_you_mean(long, &longs),
+                    None => String::new(),
+                };
+                return Err(ArgError::mcp(format!("unknown mcp option '{arg}'{hint}")));
+            }
+            _ => {
+                return Err(ArgError::mcp(format!(
+                    "unexpected argument '{arg}' (domq mcp takes options only)"
+                )));
+            }
         }
     }
+    Ok(Command::Mcp(opts))
+}
+
+/// A whole number of things, for `--max-nodes` and `--max-depth`.
+fn count(option: &str, value: &str) -> Result<usize, ArgError> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| ArgError::mcp(format!("{option} takes a whole number, not '{value}'")))
+}
+
+/// A size in bytes: a whole number, or one with a K, M or G suffix (1024
+/// based; `10M`, `512KiB`, `1gb`).
+fn size(option: &str, value: &str) -> Result<usize, ArgError> {
+    let lower = value.trim().to_ascii_lowercase();
+    let number = lower.trim_end_matches("ib").trim_end_matches('b');
+    let (digits, shift) = match number.char_indices().last() {
+        Some((at, 'k')) => (number.get(..at), 10),
+        Some((at, 'm')) => (number.get(..at), 20),
+        Some((at, 'g')) => (number.get(..at), 30),
+        _ => (Some(number), 0),
+    };
+    digits
+        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|d| d.parse::<usize>().ok())
+        .and_then(|n| n.checked_mul(1usize << shift))
+        .ok_or_else(|| {
+            ArgError::mcp(format!(
+                "{option} takes a size in bytes, such as 1048576, 512K or 10M, not '{value}'"
+            ))
+        })
 }
 
 /// A shell `domq completions` writes a script for.
@@ -1348,6 +1438,15 @@ const FLAGS: &[(Flag, Opt)] = &[
 
 /// Undocumented spellings kept for compatibility, and what they stand for.
 const ALIASES: &[(&str, &str)] = &[("remove", "remove-nodes"), ("file", "filename")];
+
+/// Every option of `domq mcp`, in `domq mcp --help` order.
+pub(crate) const MCP_OPTIONS: &[Opt] = &[
+    valued("max-input-bytes", None, "SIZE"),
+    valued("max-nodes", None, "N"),
+    valued("max-depth", None, "N"),
+    valued("max-output-bytes", None, "SIZE"),
+    switch("help", Some('h')),
+];
 
 /// Every option of `domq lint`, in `domq lint --help` order.
 pub(crate) const LINT_OPTIONS: &[Opt] = &[
@@ -2026,11 +2125,20 @@ mod tests {
         assert_eq!(long_flags_in(DIFF_HELP), diff, "DIFF_OPTIONS and DIFF_HELP");
         let llms: std::collections::BTreeSet<&str> = LLMS_OPTIONS.iter().map(|o| o.long).collect();
         assert_eq!(long_flags_in(LLMS_HELP), llms, "LLMS_OPTIONS and LLMS_HELP");
+        let mcp: std::collections::BTreeSet<&str> = MCP_OPTIONS.iter().map(|o| o.long).collect();
+        // The rest of `domq mcp --help` names the main command's flags too.
+        let mcp_section = MCP_HELP
+            .split("\nOPTIONS:\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\n").next())
+            .unwrap_or_default();
+        assert_eq!(long_flags_in(mcp_section), mcp, "MCP_OPTIONS and MCP_HELP");
         for (help, opts) in [
             (HELP, main_options().collect::<Vec<_>>()),
             (LINT_HELP, LINT_OPTIONS.iter().collect()),
             (DIFF_HELP, DIFF_OPTIONS.iter().collect()),
             (LLMS_HELP, LLMS_OPTIONS.iter().collect()),
+            (MCP_HELP, MCP_OPTIONS.iter().collect()),
         ] {
             for opt in opts {
                 let mut spelled = match opt.short {
@@ -2050,6 +2158,68 @@ mod tests {
         }
         for (flag, opt) in FLAGS {
             assert_eq!(flag.takes_value(), opt.value.is_some(), "{}", opt.long);
+        }
+    }
+
+    #[test]
+    fn mcp_options() {
+        let mcp = |args: &[&str]| {
+            let mut all = vec!["mcp"];
+            all.extend(args);
+            match try_run(&all) {
+                Ok(Command::Mcp(opts)) => Ok(opts),
+                Ok(other) => panic!("{other:?}"),
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        assert_eq!(mcp(&[]), Ok(McpOptions::default()));
+        let opts = mcp(&[
+            "--max-input-bytes",
+            "512K",
+            "--max-nodes=2000",
+            "--max-depth",
+            "64",
+            "--max-output-bytes=3MiB",
+        ])
+        .expect("parses");
+        assert_eq!(
+            opts,
+            McpOptions {
+                max_input_bytes: 512 << 10,
+                max_nodes: 2000,
+                max_depth: 64,
+                max_output_bytes: 3 << 20,
+            }
+        );
+        for (value, bytes) in [
+            ("1048576", Some(1 << 20)),
+            ("10M", Some(10 << 20)),
+            ("10mb", Some(10 << 20)),
+            ("1G", Some(1 << 30)),
+            ("0", Some(0)),
+            ("k", None),
+            ("-1", None),
+            ("1.5M", None),
+            ("10X", None),
+            ("", None),
+            ("99999999999999999999G", None),
+        ] {
+            assert_eq!(size("--max-input-bytes", value).ok(), bytes, "{value}");
+        }
+        assert_eq!(
+            mcp(&["--max-nodes", "many"]),
+            Err("--max-nodes takes a whole number, not 'many'".into())
+        );
+        assert_eq!(
+            mcp(&["--max-input-bytes"]),
+            Err("option '--max-input-bytes' needs a value".into())
+        );
+        // The help states the defaults.
+        let d = McpOptions::default();
+        assert_eq!((d.max_input_bytes, d.max_output_bytes), (10 << 20, 1 << 20));
+        assert_eq!((d.max_nodes, d.max_depth), (1_000_000, 512));
+        for default in ["(default 10M;", "1000000)", "512);", "(default 1M)"] {
+            assert!(MCP_HELP.contains(default), "{default}");
         }
     }
 
@@ -2245,11 +2415,16 @@ mod tests {
             (&["lint", "-x"], "unknown lint option '-x'"),
             (
                 &["mcp", "--hlep"],
-                "unexpected argument '--hlep' (domq mcp takes no options; did you mean '--help'?)",
+                "unknown mcp option '--hlep' (did you mean '--help'?)",
+            ),
+            (&["mcp", "--port"], "unknown mcp option '--port'"),
+            (
+                &["mcp", "--max-node", "5"],
+                "unknown mcp option '--max-node' (did you mean '--max-nodes'?)",
             ),
             (
-                &["mcp", "--port"],
-                "unexpected argument '--port' (domq mcp takes no options)",
+                &["mcp", "page.html"],
+                "unexpected argument 'page.html' (domq mcp takes options only)",
             ),
         ] {
             assert_eq!(message(args), expected, "{args:?}");

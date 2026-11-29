@@ -27,15 +27,6 @@ fn described<'o>(help: &str, options: impl IntoIterator<Item = &'o Opt>) -> Vec<
         .collect()
 }
 
-/// `domq mcp` takes only `--help`.
-const MCP_OPTIONS: &[Opt] = &[Opt {
-    long: "help",
-    short: Some('h'),
-    value: None,
-    choices: &[],
-    repeatable: false,
-}];
-
 /// A subcommand that takes options and files, described.
 struct Subcommand<'o> {
     name: &'static str,
@@ -52,7 +43,7 @@ pub fn script(shell: Shell) -> String {
             options: described(help, options),
         })
         .collect();
-    let mcp = described(args::MCP_HELP, MCP_OPTIONS);
+    let mcp = described(args::MCP_HELP, args::MCP_OPTIONS);
     match shell {
         Shell::Bash => bash(&main, &subs, &mcp),
         Shell::Zsh => zsh(&main, &subs, &mcp),
@@ -502,7 +493,10 @@ mod tests {
             let subcommand_options = args::FILE_SUBCOMMANDS
                 .iter()
                 .flat_map(|(_, _, options)| options.iter());
-            for opt in args::main_options().chain(subcommand_options) {
+            for opt in args::main_options()
+                .chain(subcommand_options)
+                .chain(args::MCP_OPTIONS)
+            {
                 let long = match shell {
                     Shell::Fish => format!("-l {}", opt.long),
                     _ => format!("--{}", opt.long),
