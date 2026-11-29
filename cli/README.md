@@ -96,7 +96,8 @@ whole page, so `--main` does not narrow it.
 
 Exit codes: `0` success (including "no matches" unless `--exit-status` is set),
 `1` invalid selector, I/O error or no matches with `--exit-status`, `2` bad
-command-line usage.
+command-line usage. Run on a terminal with nothing piped in and no `-f`, `domq`
+prints a hint and exits 2 rather than wait for input (`-f -` reads the terminal).
 
 ## Extract structured data
 

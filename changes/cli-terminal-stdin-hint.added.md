@@ -1,0 +1,1 @@
+CLI: run on an interactive terminal with nothing piped in and no `-f`, `domq` (and `domq lint` without files) prints a usage hint and exits 2 instead of waiting silently for input; `-f -` (`domq lint -`) still reads HTML typed at the terminal.
