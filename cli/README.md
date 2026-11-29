@@ -84,6 +84,7 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `--outline` | semantic page outline (landmarks, headings, controls) with selectors |
 | `--meta` | page metadata (title, description, canonical, OpenGraph, JSON-LD, …) as JSON |
 | `--article` | reader mode's article as one JSON object: title, byline, date, excerpt, language, word count, reading time, a 0–1 `confidence` with its `reasons`, and the main content as Markdown (`null` when there is nothing to read) |
+| `--forms` | every form as JSON: action, method, enctype, fields (name, type, label, value, options) and submit buttons, one form per line (an array with `-j`) |
 | `--chunks` | the page's Markdown (or each match's) in chunks for RAG, one `{context, heading_path, markdown, estimated_tokens}` object per line (an array with `-j`) |
 | `--max-chars <N>` | the largest `--chunks` chunk, in characters (default 2000) |
 | `-r, --remove-nodes <SEL>` | remove matching nodes first (repeatable) |
@@ -105,9 +106,10 @@ wins". The modifiers `-1`, `-w` and `-p` can be added to any of them; `-a`
 works with the default output, `-t`, `-j`, `--jsonl` and `-c`. `-e` prints JSON (`-j`, the default, or
 `--jsonl`); `--links` prints text lines (the default, or `-t`), `-c`, `-j` or
 `--jsonl`; `--outline` prints text lines (the default, or `-t`), `-c`, `-j` or
-`--jsonl`; `--meta` and `--article` print JSON; `--chunks` prints JSON Lines (the default),
-`-j` or `-c`. `-e`, `--links`, `--outline`, `--meta`, `--article` and `--chunks` are one task
-each and don't combine with each other or with `-a`.
+`--jsonl`; `--meta` and `--article` print JSON; `--chunks` and `--forms` print
+JSON Lines (the default), `-j` or `-c`. `-e`, `--links`, `--outline`, `--meta`,
+`--article`, `--forms` and `--chunks` are one task each and don't combine with
+each other or with `-a`.
 
 The document is prepared in this order: decode, parse, `-r` removals, `-b`/`-B`
 URL resolution, `--strip-tracking`, `--main`; then the selector runs. `--meta` and
@@ -217,6 +219,24 @@ page, so a crawler can skip it instead of indexing a cookie banner:
 
 ```console
 $ domq --main -m --min-confidence 0.5 -f page.html > page.md || rm page.md
+```
+
+`--forms` prints one JSON object per `<form>`, for filling it in with an HTTP
+client or a browser: `action` (resolved like links; a form without one
+submits to the page itself, `-b`), `method` (`get`, `post` or `dialog`),
+`enctype`, `id`, `name`, `fields` and `submit_buttons`. Each field has `name`,
+`type` (`text`, `email`, `checkbox`, `hidden`, …, `select-one`,
+`select-multiple`, `textarea`), `label` (from `aria-labelledby`,
+`aria-label`, `<label for>`, a wrapping `<label>`, `placeholder` or
+`title`), the current `value`, `required`, `disabled` and `readonly`, plus
+`checked` for checkboxes and radios and `options` (`value`, `label`,
+`selected`, `disabled`) for selects. Fields outside the `<form>` element that
+name it in a `form` attribute are included; controls in no form are not. A
+selector keeps the forms inside its matches.
+
+```console
+$ domq --forms -b https://example.com/account/ < login.html
+{"action":"https://example.com/login","method":"post","enctype":"application/x-www-form-urlencoded","id":null,"name":null,"fields":[{"name":"email","type":"email","label":"Email","value":"","required":true,"disabled":false,"readonly":false},{"name":"csrf","type":"hidden","label":null,"value":"t0k3n","required":false,"disabled":false,"readonly":false}],"submit_buttons":[{"name":null,"value":null,"label":"Sign in","action":null,"method":null,"disabled":false}]}
 ```
 
 ## Chunks for RAG
@@ -522,6 +542,7 @@ clients). The WASI build works too: `"command": "wasmtime", "args":
 | `extract` | `fields` (name → spec, as in `-e`), `selector`, `base_url` | `{results: [{…}]}`, one object per match of `selector` |
 | `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset` | `{chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
 | `links` | `selector`, `base_url` | `{count, links: [{url, text}]}` |
+| `forms` | `selector`, `base_url` | `{count, forms: [{action, method, enctype, id, name, fields, submit_buttons}]}`, as `--forms` prints them |
 | `metadata` | `base_url` | the `--meta` object |
 | `tables` | `selector` (`table`) | `{tables: [{rows: [[cell, …]]}]}` |
 | `outline` | `selector` | `{count, outline: [{ref, role, name, level, selector, href, tag, depth, source_range}]}`, plus the indented text outline |

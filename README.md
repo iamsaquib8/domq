@@ -335,6 +335,7 @@ domq -c 'img:not([alt])' < page.html                                       # a11
 domq --exit-status 'h1' < page.html || echo "no h1"                        # exit 1 on no match
 domq --encoding windows-1252 -t p < legacy.html                            # force a charset
 domq --outline < page.html                                                 # landmarks, headings, controls
+domq --forms -b https://example.com/login < login.html                     # forms: action, fields, labels
 echo '<ul><li>a<li>b</ul>' | domq -p                                       # pretty-print
 
 # Structured extraction: one JSON object per post
@@ -379,6 +380,7 @@ gets back what it needs, instead of reading raw markup:
 | `chunks` | Markdown chunks with their heading paths, for RAG |
 | `outline` | landmarks, headings and controls with roles, names and selectors to act on |
 | `links`, `metadata`, `tables` | links with resolved URLs; title, OpenGraph, JSON-LD…; tables as rows |
+| `forms` | each form's action, method and fields (name, type, label, current value, options) and submit buttons |
 | `lint` | accessibility and markup problems, with line and column |
 
 Every tool is read-only and works only on the HTML in its arguments: domq never

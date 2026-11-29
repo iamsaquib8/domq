@@ -292,7 +292,7 @@ impl<'a> NodeRef<'a> {
 }
 
 /// Longest accessible name, in characters; longer ones are cut and end in `…`.
-const MAX_NAME_LEN: usize = 100;
+pub(super) const MAX_NAME_LEN: usize = 100;
 
 /// Something an element can be looked up by, to tell whether it is the only
 /// one.
@@ -457,7 +457,7 @@ impl<'a> Cx<'a> {
 }
 
 /// `collapse(node.to_text())`, cut after `MAX_NAME_LEN + 1` characters.
-fn head_text(node: NodeRef<'_>) -> String {
+pub(super) fn head_text(node: NodeRef<'_>) -> String {
     let mut text = collapse(&node.text_head(MAX_NAME_LEN + 1));
     if let Some((cut, _)) = text.char_indices().nth(MAX_NAME_LEN + 1) {
         text.truncate(cut);
@@ -788,7 +788,7 @@ fn compute_accessible_name<'a>(node: NodeRef<'a>, cx: &mut Cx<'a>) -> Option<Str
     None
 }
 
-fn truncate_name(mut s: String) -> String {
+pub(super) fn truncate_name(mut s: String) -> String {
     const MAX_LEN: usize = MAX_NAME_LEN;
     if s.chars().count() > MAX_LEN {
         let cut = s

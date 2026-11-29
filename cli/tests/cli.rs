@@ -1551,6 +1551,88 @@ fn outline_output() {
     assert!(usage_error(&["--outline", "-a", "href"], html).contains("--attribute"));
 }
 
+#[test]
+fn forms_output() {
+    let html = r#"<base href="https://example.com/app/">
+      <form id=search action="find"><input type=search name=q aria-label="Search"></form>
+      <main><form action="/login" method=post>
+        <label>Email <input type=email name=email required></label>
+        <button formaction="sso">SSO</button>
+      </form>
+      <form><input name=note></form></main>"#;
+    let out = ok(&["--forms"], html);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3);
+    // Without --base or -B, actions print as written.
+    assert!(
+        lines[0].starts_with(r#"{"action":"find","method":"get","#),
+        "{out}"
+    );
+    assert_eq!(
+        lines[1],
+        concat!(
+            r#"{"action":"/login","method":"post","enctype":"application/x-www-form-urlencoded","id":null,"name":null,"#,
+            r#""fields":[{"name":"email","type":"email","label":"Email","value":"","required":true,"disabled":false,"readonly":false}],"#,
+            r#""submit_buttons":[{"name":null,"value":null,"label":"SSO","action":"sso","method":null,"disabled":false}]}"#
+        )
+    );
+    assert!(lines[2].starts_with(r#"{"action":"","#), "{out}");
+
+    // -B: the <base href>; an empty action is the page (--base) itself.
+    let based = ok(
+        &["--forms", "-B", "-b", "https://example.com/page", "main"],
+        html,
+    );
+    let lines: Vec<&str> = based.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(
+        lines[0].starts_with(r#"{"action":"https://example.com/login","#),
+        "{based}"
+    );
+    assert!(
+        lines[0].contains(r#""action":"https://example.com/app/sso""#),
+        "{based}"
+    );
+    assert!(
+        lines[1].starts_with(r#"{"action":"https://example.com/page","#),
+        "{based}"
+    );
+
+    assert_eq!(ok(&["--forms", "-c"], html), "3\n");
+    assert_eq!(ok(&["--forms", "-c", "#search"], html), "1\n");
+    assert_eq!(ok(&["--forms", "-1"], html).lines().count(), 1);
+    let array = ok(&["--forms", "-j"], html);
+    assert!(
+        array.starts_with("[{\"action\":") && array.ends_with("}]\n"),
+        "{array}"
+    );
+    assert_eq!(ok(&["--forms", "--jsonl"], html), out);
+    assert_eq!(ok(&["--forms"], "<input name=q>"), "");
+    let (_, _, code) = domq(&["--forms", "--exit-status"], "<input name=q>");
+    assert_eq!(code, 1);
+
+    assert!(usage_error(&["--forms", "--links"], html).contains("cannot be combined"));
+    assert!(usage_error(&["--forms", "-t"], html).contains("--text"));
+    assert!(usage_error(&["--forms", "-a", "action"], html).contains("--attribute"));
+}
+
+#[test]
+fn forms_of_several_files() {
+    let dir = scratch("forms");
+    let a = dir.join("a.html");
+    let b = dir.join("b.html");
+    std::fs::write(&a, "<form action=/a><input name=x></form>").expect("write");
+    std::fs::write(&b, "<p>no form</p>").expect("write");
+    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+    let out = ok(&["--forms", "-f", &a, "-f", &b], "");
+    assert!(
+        out.starts_with(&format!("{{\"file\":{},\"action\":\"/a\"", json(&a))),
+        "{out}"
+    );
+    assert_eq!(out.lines().count(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // --- encoding ----------------------------------------------------------------
 
 #[test]

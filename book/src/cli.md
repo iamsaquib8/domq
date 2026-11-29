@@ -104,6 +104,11 @@ EXTRACT:
                                 (null when there is nothing to read)
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
+        --forms                 Print each form as JSON Lines (an array with
+                                --json): action, method, enctype, fields (name,
+                                type, label, value, options) and submit
+                                buttons; a SELECTOR keeps the forms inside its
+                                matches
         --chunks                Print the Markdown in chunks for RAG: JSON Lines
                                 of {context, heading_path, markdown,
                                 estimated_tokens} (an array with --json); a
@@ -439,6 +444,7 @@ TOOLS (all read-only):
     metadata    title, description, OpenGraph, JSON-LD, feeds, ...
     tables      tables as rows of cells
     outline     landmarks, headings and controls, with selectors to act on
+    forms       forms: action, method, fields with labels and values, buttons
     lint        accessibility and markup problems, with positions
 
     markdown and chunks also take links (inline, reference, footer), images

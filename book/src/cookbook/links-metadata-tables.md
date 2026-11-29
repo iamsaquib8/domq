@@ -1,4 +1,4 @@
-# Scrape links, metadata and tables
+# Scrape links, forms, metadata and tables
 
 ## Links
 
@@ -26,6 +26,34 @@ written. `Dom::resources` lists what a page loads (images, scripts, styles,
 ```sh
 curl -sL https://www.rust-lang.org | domq -b https://www.rust-lang.org --links nav
 ```
+
+## Forms
+
+```rust
+# extern crate domq;
+let dom = domq::parse(r#"<form action="/subscribe" method="post">
+  <label>Email <input type="email" name="email" required></label>
+  <label><input type="checkbox" name="weekly" checked> Weekly digest</label>
+  <input type="hidden" name="token" value="abc123">
+  <button>Subscribe</button>
+</form>"#);
+
+let form = &dom.forms(Some("https://example.com/blog/"))[0];
+assert_eq!((form.action.as_str(), form.method), ("https://example.com/subscribe", "post"));
+for field in &form.fields {
+    println!("{:?} {} {:?} = {:?}", field.name, field.kind, field.label, field.value);
+}
+// Some("email") email Some("Email") = ""
+// Some("weekly") checkbox Some("Weekly digest") = "on"
+// Some("token") hidden None = "abc123"
+# assert!(form.fields[0].required && form.fields[1].checked);
+assert_eq!(form.submit_buttons[0].label, "Subscribe");
+```
+
+Each field has its `name`, `kind` (the input `type`, `select-one`,
+`select-multiple` or `textarea`), `label`, current `value`, `checked`,
+`required`, `disabled`, `readonly` and, for a `<select>`, its `options`.
+`domq --forms` prints the same as JSON Lines.
 
 ## Metadata
 
