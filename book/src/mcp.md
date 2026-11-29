@@ -32,12 +32,14 @@ The WASI build works too: `"command": "wasmtime", "args": ["domq.wasm", "mcp"]`.
 | `extract` | `fields` (name → spec, as in `domq -e`), `selector`, `base_url` | `{results: [{…}]}`, one object per match of `selector` |
 | `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset` | `{chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
 | `links` | `selector`, `base_url` | `{count, links: [{url, text}]}` |
+| `forms` | `selector`, `base_url` | `{count, forms: [{action, method, enctype, id, name, fields: [{name, type, label, value, required, disabled, readonly, checked?, options?}], submit_buttons: [{name, value, label, action, method, disabled}]}]}` |
 | `metadata` | `base_url` | title, description, canonical, OpenGraph, JSON-LD, feeds, … |
 | `tables` | `selector` (default `table`) | `{tables: [{rows: [[cell, …]]}]}` |
 | `lint` | `include_notes` | `{errors, warnings, notes, findings: [{line, column, level, rule, message}]}` |
 
 `main: true` keeps only the article ([reader mode](cookbook/reader-mode.md));
-`base_url` makes relative links absolute. `preset: "llm"` writes Markdown
+`base_url` makes relative links absolute (and form actions: a form without
+one submits to `base_url` itself). `preset: "llm"` writes Markdown
 for a prompt: no empty, in-page or redundant links, heading permalinks,
 tracking parameters, SVG images or `data:` URIs, and images as their alt text
 (`links`, `images` and `drop_data_uris`, when given, apply on top).

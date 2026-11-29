@@ -13,6 +13,7 @@ use crate::tree::{Dom, NodeRef};
 
 mod article;
 mod comments;
+mod forms;
 mod json_ld;
 mod links;
 mod meta;
@@ -22,6 +23,7 @@ pub(crate) mod table;
 
 pub use article::Article;
 pub use comments::Comment;
+pub use forms::{Form, FormField, SelectOption, SubmitButton};
 pub use links::{Link, Resource};
 pub use meta::Metadata;
 pub use outline::{OutlineNode, PageOutline};

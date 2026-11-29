@@ -708,6 +708,32 @@ const TOOLS: &[Tool] = &[
         run: links,
     },
     Tool {
+        name: "forms",
+        title: "List forms",
+        description: "List the page's forms, for filling one in with an HTTP client or a \
+            browser: where each submits (action, resolved against base_url and the page's \
+            <base href>; the page itself when it has none), method and enctype, its fields \
+            (name, type, label, current value, required, disabled, readonly, checked for \
+            checkboxes and radios, options for selects; hidden fields included) and its \
+            submit buttons.",
+        input: concat!(
+            r#"{"type":"object","properties":{"#,
+            html_arg!(),
+            r#","selector":{"type":"string","description":"Only the forms inside elements matching this CSS selector (or matching it)."}"#,
+            ",",
+            base_arg!(),
+            r#"},"required":["html"],"additionalProperties":false}"#
+        ),
+        output: Some(concat!(
+            r#"{"type":"object","properties":{"count":{"type":"integer"},"forms":{"type":"array","items":{"type":"object","properties":{"#,
+            r#""action":{"type":"string"},"method":{"type":"string","enum":["get","post","dialog"]},"enctype":{"type":"string"},"id":{"type":["string","null"]},"name":{"type":["string","null"]},"#,
+            r#""fields":{"type":"array","items":{"type":"object","properties":{"name":{"type":["string","null"]},"type":{"type":"string"},"label":{"type":["string","null"]},"value":{"type":"string"},"required":{"type":"boolean"},"disabled":{"type":"boolean"},"readonly":{"type":"boolean"},"checked":{"type":"boolean"},"options":{"type":"array","items":{"type":"object","properties":{"value":{"type":"string"},"label":{"type":"string"},"selected":{"type":"boolean"},"disabled":{"type":"boolean"}},"required":["value","label","selected","disabled"]}}},"required":["name","type","label","value","required","disabled","readonly"]}},"#,
+            r#""submit_buttons":{"type":"array","items":{"type":"object","properties":{"name":{"type":["string","null"]},"value":{"type":["string","null"]},"label":{"type":"string"},"action":{"type":["string","null"]},"method":{"type":["string","null"]},"disabled":{"type":"boolean"}},"required":["name","value","label","action","method","disabled"]}}"#,
+            r#"},"required":["action","method","enctype","id","name","fields","submit_buttons"]}}},"required":["count","forms"]}"#
+        )),
+        run: forms,
+    },
+    Tool {
         name: "metadata",
         title: "Page metadata",
         description: "The page's metadata: title, description, canonical URL, \
@@ -1017,6 +1043,28 @@ fn links(args: &Args<'_>) -> Result<Output, String> {
     let mut out = json::Object::default();
     out.field("count", &links.len().to_string())
         .field("links", &json::array(links));
+    Ok(Output::json(out.finish()))
+}
+
+fn forms(args: &Args<'_>) -> Result<Output, String> {
+    let dom = domq::parse(args.required_str("html")?);
+    let inside = match args.selector("selector")? {
+        Some(s) => Some(crate::inside_matches(&dom, &crate::compile(s)?)),
+        None => None,
+    };
+    let forms: Vec<String> = dom
+        .forms(args.base_url()?)
+        .iter()
+        .filter(|f| {
+            inside
+                .as_ref()
+                .is_none_or(|marks| marks.get(f.node.id().index()).copied().unwrap_or(false))
+        })
+        .map(crate::form_json)
+        .collect();
+    let mut out = json::Object::default();
+    out.field("count", &forms.len().to_string())
+        .field("forms", &json::array(forms));
     Ok(Output::json(out.finish()))
 }
 
@@ -1383,7 +1431,9 @@ mod tests {
     #[test]
     fn base_url_errors_are_tool_errors() {
         for bad in ["not a url", "/relative/", "htps://", "https://"] {
-            for tool in ["links", "metadata", "markdown", "chunks", "extract"] {
+            for tool in [
+                "links", "forms", "metadata", "markdown", "chunks", "extract",
+            ] {
                 let args = match tool {
                     "extract" => {
                         format!(r#"{{"html":"<p>x</p>","fields":{{"t":"p"}},"base_url":"{bad}"}}"#)
@@ -1633,6 +1683,48 @@ mod tests {
     /// Without `base_url`, an absolute `<base href>` resolves URLs in every
     /// tool, as `links` already did; a relative one, or none, leaves them as
     /// written (#42).
+    #[test]
+    fn forms_tool() {
+        let html = r#"<base href="/shop/"><form action="search"><input name=q placeholder="Search"></form>
+            <main><form id=buy action="cart" method=post>
+              <label>Size <select name=size><option>S<option selected>M</select></label>
+              <label><input type=checkbox name=gift> Gift wrap</label>
+              <input type=hidden name=csrf value=t>
+              <button name=op value=buy>Buy now</button>
+            </form></main>"#;
+        let args = |extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(html));
+        let result = call(
+            "forms",
+            &args(r#","selector":"main","base_url":"https://example.com/""#),
+        );
+        assert!(!is_error(&result));
+        assert_eq!(
+            text_of(&result),
+            concat!(
+                r#"{"count":1,"forms":[{"action":"https://example.com/shop/cart","method":"post","#,
+                r#""enctype":"application/x-www-form-urlencoded","id":"buy","name":null,"fields":["#,
+                r#"{"name":"size","type":"select-one","label":"Size","value":"M","required":false,"disabled":false,"readonly":false,"#,
+                r#""options":[{"value":"S","label":"S","selected":false,"disabled":false},{"value":"M","label":"M","selected":true,"disabled":false}]},"#,
+                r#"{"name":"gift","type":"checkbox","label":"Gift wrap","value":"on","required":false,"disabled":false,"readonly":false,"checked":false},"#,
+                r#"{"name":"csrf","type":"hidden","label":null,"value":"t","required":false,"disabled":false,"readonly":false}],"#,
+                r#""submit_buttons":[{"name":"op","value":"buy","label":"Buy now","action":null,"method":null,"disabled":false}]}]}"#
+            )
+        );
+        // Without base_url, a relative <base href> has nothing to anchor to:
+        // actions stay as written, as links do.
+        let all = call("forms", &args(""));
+        assert!(all.get("structuredContent").is_some());
+        let first = text_of(&all);
+        assert!(
+            first.starts_with(r#"{"count":2,"forms":[{"action":"search""#),
+            "{first}"
+        );
+        let none = call("forms", r#"{"html":"<input name=q>"}"#);
+        assert_eq!(text_of(&none), r#"{"count":0,"forms":[]}"#);
+        let bad = call("forms", &args(r#","selector":"a:hover""#));
+        assert!(is_error(&bad));
+    }
+
     #[test]
     fn base_href_counts_without_base_url() {
         let page = |base: &str| {

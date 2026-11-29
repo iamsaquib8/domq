@@ -93,6 +93,11 @@ EXTRACT:
                                 (null when there is nothing to read)
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
+        --forms                 Print each form as JSON Lines (an array with
+                                --json): action, method, enctype, fields (name,
+                                type, label, value, options) and submit
+                                buttons; a SELECTOR keeps the forms inside its
+                                matches
         --chunks                Print the Markdown in chunks for RAG: JSON Lines
                                 of {context, heading_path, markdown,
                                 estimated_tokens} (an array with --json); a
@@ -166,6 +171,7 @@ TOOLS (all read-only):
     metadata    title, description, OpenGraph, JSON-LD, feeds, ...
     tables      tables as rows of cells
     outline     landmarks, headings and controls, with selectors to act on
+    forms       forms: action, method, fields with labels and values, buttons
     lint        accessibility and markup problems, with positions
 
     markdown and chunks also take links (inline, reference, footer), images
@@ -470,6 +476,7 @@ pub struct Options {
     pub meta: bool,
     pub article: bool,
     pub outline: bool,
+    pub forms: bool,
     pub chunks: bool,
     /// `--max-chars`: the largest chunk.
     pub max_chars: Option<usize>,
@@ -1126,6 +1133,7 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         (opts.meta, "--meta"),
         (opts.article, "--article"),
         (opts.outline, "--outline"),
+        (opts.forms, "--forms"),
         (opts.chunks, "--chunks"),
     ]
     .into_iter()
@@ -1140,10 +1148,10 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         }
         let fits = match opts.mode {
             Mode::Html | Mode::Json | Mode::Jsonl => true,
-            // Links and outline are text lines (`-t` is the default); they
-            // and chunks are countable.
+            // Links and outline are text lines (`-t` is the default); they,
+            // forms and chunks are countable.
             Mode::Text => opts.links || opts.outline,
-            Mode::Count => opts.links || opts.outline || opts.chunks,
+            Mode::Count => opts.links || opts.outline || opts.forms || opts.chunks,
             Mode::Markdown | Mode::Csv => false,
         };
         if !fits {
@@ -1276,6 +1284,7 @@ const FLAGS: &[(Flag, Opt)] = &[
     (Flag::Meta, switch("meta", None)),
     (Flag::Article, switch("article", None)),
     (Flag::Outline, switch("outline", None)),
+    (Flag::Forms, switch("forms", None)),
     (Flag::Chunks, switch("chunks", None)),
     (Flag::MaxChars, valued("max-chars", None, "N")),
     (
@@ -1477,6 +1486,7 @@ enum Flag {
     Meta,
     Article,
     Outline,
+    Forms,
     Chunks,
     MaxChars,
     Remove,
@@ -1665,6 +1675,10 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
         }
         Flag::Outline => {
             opts.outline = true;
+            return Ok(None);
+        }
+        Flag::Forms => {
+            opts.forms = true;
             return Ok(None);
         }
         Flag::Chunks => {
@@ -2271,6 +2285,11 @@ mod tests {
             &["--llm", "-t"],
             &["--tokens", "-c"],
             &["-c", "--tokens", "--links"],
+            &["--forms", "--links"],
+            &["--forms", "-t"],
+            &["--forms", "-m"],
+            &["--forms", "--csv"],
+            &["--forms", "-a", "action"],
         ] {
             assert!(try_run(args).is_err(), "{args:?}");
         }
@@ -2365,6 +2384,10 @@ mod tests {
             &["--tokens", "-t"],
             &["--tokens", "--meta"],
             &["--tokens", "--links", "-j"],
+            &["--forms"],
+            &["--forms", "-j", "-B"],
+            &["--forms", "--jsonl", "main"],
+            &["--forms", "-c", "-1", "--main"],
         ] {
             assert!(try_run(args).is_ok(), "{args:?}");
         }

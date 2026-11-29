@@ -208,9 +208,10 @@ impl Layout {
             Mode::Json => Layout::Json,
             Mode::Jsonl => Layout::JsonLines,
             Mode::Count => Layout::Lines,
-            // `--meta` prints one object, `--chunks` JSON Lines, and `-e`
-            // one object or (with a SELECTOR) an array of them.
-            _ if opts.meta || opts.article || opts.chunks => Layout::JsonLines,
+            // `--meta` prints one object, `--chunks` and `--forms` JSON
+            // Lines, and `-e` one object or (with a SELECTOR) an array of
+            // them.
+            _ if opts.meta || opts.article || opts.chunks || opts.forms => Layout::JsonLines,
             _ if !opts.extract.is_empty() && opts.selector.is_empty() => Layout::JsonLines,
             _ if !opts.extract.is_empty() => Layout::Json,
             Mode::Html | Mode::Text | Mode::Markdown => Layout::Lines,
@@ -461,6 +462,9 @@ fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String
     if opts.outline {
         return Ok(outline_output(dom, scope.as_ref(), opts));
     }
+    if opts.forms {
+        return Ok(forms_output(dom, scope.as_ref(), base, opts));
+    }
     if opts.chunks {
         return Ok(chunks_output(dom, scope.as_ref(), opts));
     }
@@ -704,6 +708,98 @@ fn links_output(dom: &Dom, scope: Option<&Selector>, base: Option<&str>, opts: &
         ),
     };
     Output { text, matched }
+}
+
+/// `--forms`: every form (inside a match of `scope`, if given) as JSON, its
+/// URLs resolved as `--base`/`-B` say, as for `--links`: with neither, an
+/// action prints as written.
+fn forms_output(dom: &Dom, scope: Option<&Selector>, base: Option<&str>, opts: &Options) -> Output {
+    let inside = scope.map(|sel| inside_matches(dom, sel));
+    // An empty action submits to the page itself: `--base`.
+    let resolve = |url: &str| match url.trim() {
+        "" => opts
+            .base
+            .as_deref()
+            .map(|page| domq::resolve_url(page, ""))
+            .unwrap_or_default(),
+        _ => domq::resolve_url(base.unwrap_or(""), url),
+    };
+    let mut forms: Vec<domq::Form<'_>> = dom
+        .forms(None)
+        .into_iter()
+        .filter(|f| {
+            inside
+                .as_ref()
+                .is_none_or(|marks| marks.get(f.node.id().index()).copied().unwrap_or(false))
+        })
+        .collect();
+    if opts.first {
+        forms.truncate(1);
+    }
+    for form in &mut forms {
+        form.action = resolve(form.node.attr("action").unwrap_or(""));
+        for button in &mut form.submit_buttons {
+            button.action = button.node.attr("formaction").map(resolve);
+        }
+    }
+    let matched = !forms.is_empty();
+    let text = match opts.mode {
+        Mode::Count => format!("{}\n", forms.len()),
+        Mode::Json => format!("{}\n", json::array(forms.iter().map(form_json))),
+        _ => lines(forms.iter().map(form_json), "\n"),
+    };
+    Output { text, matched }
+}
+
+/// A form as `--forms` and the MCP `forms` tool give it.
+pub(crate) fn form_json(form: &domq::Form<'_>) -> String {
+    let fields = form.fields.iter().map(|f| {
+        let mut field = json::Object::default();
+        field
+            .field("name", &json::opt_string(f.name))
+            .field("type", &json::string(f.kind))
+            .field("label", &json::opt_string(f.label.as_deref()))
+            .field("value", &json::string(&f.value))
+            .field("required", &f.required.to_string())
+            .field("disabled", &f.disabled.to_string())
+            .field("readonly", &f.readonly.to_string());
+        if matches!(f.kind, "checkbox" | "radio") {
+            field.field("checked", &f.checked.to_string());
+        }
+        if f.kind.starts_with("select") {
+            let options = f.options.iter().map(|o| {
+                let mut option = json::Object::default();
+                option
+                    .field("value", &json::string(&o.value))
+                    .field("label", &json::string(&o.label))
+                    .field("selected", &o.selected.to_string())
+                    .field("disabled", &o.disabled.to_string());
+                option.finish()
+            });
+            field.field("options", &json::array(options));
+        }
+        field.finish()
+    });
+    let buttons = form.submit_buttons.iter().map(|b| {
+        let mut button = json::Object::default();
+        button
+            .field("name", &json::opt_string(b.name))
+            .field("value", &json::opt_string(b.value))
+            .field("label", &json::string(&b.label))
+            .field("action", &json::opt_string(b.action.as_deref()))
+            .field("method", &json::opt_string(b.method))
+            .field("disabled", &b.disabled.to_string());
+        button.finish()
+    });
+    let mut out = json::Object::default();
+    out.field("action", &json::string(&form.action))
+        .field("method", &json::string(form.method))
+        .field("enctype", &json::string(form.enctype))
+        .field("id", &json::opt_string(form.node.attr("id")))
+        .field("name", &json::opt_string(form.node.attr("name")))
+        .field("fields", &json::array(fields))
+        .field("submit_buttons", &json::array(buttons));
+    out.finish()
 }
 
 /// The outline of every match of `sel`, renumbered from 1. Matches inside
