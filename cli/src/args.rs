@@ -176,6 +176,10 @@ RULES:
                                  anyway (&copy 2026; also a bare & in a URL
                                  in text: ?a=1&copy=2 reads as ?a=1©=2)
 
+    Content in a hidden or aria-hidden=true element needs no name or alt and
+    is not part of the heading order; <template> content has its own ids and
+    heading order.
+
 OPTIONS:
         --format <FORMAT>       text (default) or json: one JSON array of
                                 {file, line, column, level, rule, message}

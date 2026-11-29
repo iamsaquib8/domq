@@ -27,6 +27,11 @@ and 2 on bad usage or an unreadable file.
 | `unknown-entity` | note | an `&name;` that is no character reference |
 | `missing-semicolon` | note | a character reference without its `;` (often a URL pasted into text) |
 
+Content inside a `hidden` or `aria-hidden="true"` element needs no name or
+`alt` and does not count toward the heading order, and `<template>` content
+has its own ids and heading order, so template-heavy pages (Alpine, Vue, web
+components) do not trip over content that is not on the page yet.
+
 `-q` hides notes; `--format json` prints a JSON array of
 `{file, line, column, level, rule, message}`.
 
