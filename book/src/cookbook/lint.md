@@ -35,6 +35,23 @@ components) do not trip over content that is not on the page yet.
 `-q` hides notes; `--format json` prints a JSON array of
 `{file, line, column, level, rule, message}`.
 
+## Adopt it on an existing site
+
+Turn off the rules your site cannot satisfy yet with `--allow`, and make the
+ones you care most about fail the run with `--deny` (it reports the rule as an
+error, notes included). Both repeat and take comma-separated lists; the last
+one given for a rule wins, and a misspelled rule name is a usage error:
+
+```console
+$ domq lint --allow heading-order,implicitly-closed --deny missing-semicolon public/*.html
+public/post.html:96:34: error: <a> link has no text or accessible name [empty-link]
+public/post.html:140:22: error: character reference without its ';' [missing-semicolon]
+2 errors, 0 warnings, 0 notes in 12 files
+```
+
+The last line, on stderr, sums up the run whenever anything was reported;
+`--summary` prints it in every format, also on a clean run.
+
 ## GitHub Actions
 
 Turn the JSON report into annotations on the pull request's lines:
@@ -48,5 +65,5 @@ Turn the JSON report into annotations on the pull request's lines:
       | jq -r '.[] | "::\(if .level == "error" then "error" else "warning" end) file=\(.file),line=\(.line),col=\(.column)::\(.message) [\(.rule)]"'
 ```
 
-A reusable action, SARIF output and per-rule `--allow`/`--deny` are on the
+A reusable action and SARIF output are on the
 [roadmap](https://github.com/iamsaquib8/domq/blob/main/ROADMAP.md).

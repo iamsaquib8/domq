@@ -1365,6 +1365,98 @@ fn lint_usage() {
 }
 
 #[test]
+fn lint_allow_and_deny_rules() {
+    // `--allow` drops a rule, and the exit code follows what is left.
+    let (out, err, code) = domq(
+        &["lint", "--allow", "heading-order"],
+        "<h1>a</h1><h3>b</h3>",
+    );
+    assert_eq!((out.as_str(), err.as_str(), code), ("", "", 0));
+    // `--deny` turns notes into errors that fail the run, also under -q.
+    let (out, _, code) = domq(
+        &["lint", "-q", "--deny", "implicitly-closed"],
+        "<ul><li>a<li>b</ul>",
+    );
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "<stdin>:1:10: error: <li> implicitly closed by <li> [implicitly-closed]\n\
+         <stdin>:1:15: error: <li> implicitly closed by </ul> [implicitly-closed]\n"
+    );
+    // Lists, repeats, and the last word on a rule wins.
+    let (out, _, code) = domq(
+        &[
+            "lint",
+            "--deny=heading-order,stray-end-tag",
+            "--allow",
+            "heading-order, img-alt",
+            "--allow=implicitly-closed",
+            "--allow=empty-link,empty-button",
+        ],
+        LINTED,
+    );
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "<stdin>:3:1: error: duplicate id \"top\" (first used at 1:1) [duplicate-id]\n\
+         <stdin>:6:10: error: stray end tag with no matching open element: </div> [stray-end-tag]\n"
+    );
+    // JSON reports the level a rule ends up with.
+    let (out, _, _) = domq(
+        &["lint", "--format=json", "--deny", "unknown-entity"],
+        "<p>&bogus;</p>",
+    );
+    assert!(
+        out.contains(r#""level":"error","rule":"unknown-entity""#),
+        "{out}"
+    );
+    // Unknown rules are usage errors.
+    let err = usage_error(&["lint", "--allow", "img-alts"], "");
+    assert!(
+        err.contains("unknown lint rule 'img-alts'") && err.contains("domq lint --help"),
+        "{err}"
+    );
+    assert!(usage_error(&["lint", "--deny"], "").contains("needs a value"));
+}
+
+#[test]
+fn lint_summary() {
+    // In text mode the summary follows on stderr when anything was reported.
+    let (_, err, code) = domq(&["lint"], LINTED);
+    assert_eq!(
+        (err.as_str(), code),
+        ("4 errors, 2 warnings, 2 notes in 1 file\n", 1)
+    );
+    let (_, err, _) = domq(&["lint", "-q", "--allow", "duplicate-id"], LINTED);
+    assert_eq!(err, "3 errors, 2 warnings in 1 file\n");
+    let (_, err, code) = domq(&["lint"], "<ul><li>a</ul>");
+    assert_eq!(
+        (err.as_str(), code),
+        ("0 errors, 0 warnings, 1 note in 1 file\n", 0)
+    );
+    // Nothing reported: no summary, unless asked for.
+    assert_eq!(domq(&["lint", "-q"], "<ul><li>a</ul>").1, "");
+    let (out, err, code) = domq(&["lint", "--summary", "-", "-"], "<p>fine</p>");
+    assert_eq!(
+        (out.as_str(), err.as_str(), code),
+        ("", "0 errors, 0 warnings, 0 notes in 2 files\n", 0)
+    );
+    // JSON keeps stdout machine-readable, and stderr quiet unless asked.
+    let (out, err, _) = domq(&["lint", "--format=json"], LINTED);
+    assert!(out.starts_with('[') && err.is_empty(), "{err}");
+    let (out, err, _) = domq(&["lint", "--format=json", "--summary"], "<img>");
+    assert!(out.starts_with('['), "{out}");
+    assert_eq!(err, "1 error, 0 warnings, 0 notes in 1 file\n");
+    // Unreadable files are counted.
+    let (_, err, code) = domq(&["lint", "no-such-file.html", "-"], "<img>");
+    assert_eq!(code, 2);
+    assert!(
+        err.ends_with("1 error, 0 warnings, 0 notes in 1 file; 1 file could not be read\n"),
+        "{err}"
+    );
+}
+
+#[test]
 fn lint_accepts_end_tags_with_junk() {
     // `</span` cut off by the end of input still closes the `<span>`.
     let (out, _, code) = domq(&["lint", "-q"], "<div><span>x</span");

@@ -197,7 +197,7 @@ tests/pages/messy.html:7:54: warning: stray end tag with no matching open elemen
 | `heading-order` | warning | a skipped heading level (`<h4>` right after `<h2>`) |
 | `unclosed-element` | warning | an element whose end tag HTML requires, closed by another tag or never closed |
 | `mismatched-end-tag` | warning | an end tag that also closed such elements (`<b><i>x</b>`) |
-| `stray-end-tag`, `unterminated-tag`, `unterminated-comment`, `unterminated-cdata`, `unexpected-eof`, `bogus-comment` | warning | other markup the parser recovered from |
+| `stray-end-tag`, `unterminated-tag`, `unterminated-comment`, `unterminated-cdata`, `unexpected-eof`, `bogus-comment`, `unexpected-equals-sign`, `parse-error` | warning | other markup the parser recovered from |
 | `implicitly-closed` | note | an omitted *optional* end tag (`</li>`, `</p>`, `</td>`, …) — valid HTML |
 | `unknown-entity` | note | an `&name;` or `&#…` that is no character reference, left as written |
 | `missing-semicolon` | note | a character reference without its `;`, decoded anyway as browsers do (`&copy 2026`; also a URL in text: `?a=1&copy=2` reads as `?a=1©=2`) |
@@ -210,13 +210,27 @@ Every parse error the parser recovers from is reported; the source positions of
 the elements it closed decide whether it was valid HTML (a note) or a real
 problem (a warning). Notes never fail a run, and `-q`/`--quiet` hides them.
 
+`--allow RULE` stops reporting a rule, and `--deny RULE` reports it as an
+error, so that it fails the run (a note too). Both repeat and take
+comma-separated lists, and the last one given for a rule wins; an unknown rule
+name is a usage error. When anything was reported, a summary line follows on
+stderr (`--summary` prints it in every format, also when nothing was found):
+
+```console
+$ domq lint --allow heading-order --deny implicitly-closed public/*.html
+public/post.html:96:34: error: <a> link has no text or accessible name [empty-link]
+public/post.html:112:9: error: <li> implicitly closed by <li> [implicitly-closed]
+2 errors, 0 warnings, 0 notes in 12 files
+```
+
 `--format json` prints one JSON array of
 `{"file", "line", "column", "level", "rule", "message"}` objects instead.
 Columns count characters, and lines end at `\n`, `\r\n` or `\r`.
 `--encoding` works as above.
 
-Exit codes: `0` no errors or warnings, `1` errors or warnings found, `2` bad
-usage or an unreadable file (the other files are still checked). To query an
+Exit codes: `0` no errors or warnings, `1` errors or warnings found (after
+`--allow` and `--deny`), `2` bad usage or an unreadable file (the other files
+are still checked). To query an
 element named `<lint>`, write `domq -- lint`.
 
 ## MCP server
