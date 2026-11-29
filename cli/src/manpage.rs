@@ -305,7 +305,7 @@ fn sections(help: &str, level: &str, roff: &mut Roff) {
                 match labelled(&text) {
                     Some((label, rest)) => {
                         roff.heading(level, &label.to_ascii_uppercase());
-                        roff.paragraph(rest);
+                        roff.paragraph(&capitalised(rest));
                     }
                     None => roff.paragraph(&text),
                 }

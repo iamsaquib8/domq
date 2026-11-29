@@ -82,7 +82,8 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `-b, --base <URL>` | make relative `href`/`src`/`srcset`/… URLs absolute |
 | `-B, --detect-base` | use the document's `<base href>` (itself resolved against `-b`) |
 | `--encoding <LABEL>` | decode the input as `utf-8`, `utf-16le`, `utf-16be` or `windows-1252` |
-| `-f, --filename <FILE>` / `-o, --output <FILE>` | read / write a file instead of stdin / stdout |
+| `-f, --filename <FILE>` / `-o, --output <FILE>` | read / write a file instead of stdin / stdout; repeat `-f` for several files (see below) |
+| `--no-filename` | with several files, print each one's output as is, without `FILE:` prefixes or `"file"` fields |
 
 Several selector arguments are joined with spaces (`domq ul '>' li`). With no
 selector, the whole document is used.
@@ -104,6 +105,30 @@ Exit codes: `0` success (including "no matches" unless `--exit-status` is set),
 `1` invalid selector, I/O error or no matches with `--exit-status`, `2` bad
 command-line usage. Run on a terminal with nothing piped in and no `-f`, `domq`
 prints a hint and exits 2 rather than wait for input (`-f -` reads the terminal).
+
+## Several files
+
+Repeat `-f` to run over several files in one go, as `grep` does:
+
+```console
+$ domq -t h1 -f a.html -f b.html
+a.html:Welcome
+b.html:Pricing
+$ domq -c img -f a.html -f b.html
+a.html:3
+b.html:0
+```
+
+Every output line starts with `FILE:` (stdin is `<stdin>`); `--jsonl` adds a
+`"file"` field to each object (a value that is not an object, such as an `-a`
+string, becomes `{"file": …, "value": …}`); `--json` prints one array of
+`{"file": …, "matches": …}`, with what `--json` prints for that file; and
+`--csv` adds a first column with the file name. `--no-filename` prints each
+file's output as is, one after another (Markdown and CSV with a blank line
+between). `-1` keeps the first match of each file, `--exit-status` fails only
+when no file matches, and `-o` writes one combined output. A file that cannot
+be read is reported on stderr and skipped, and the run exits 1. With one `-f`,
+the output is exactly that of the same HTML on stdin.
 
 ## Extract structured data
 

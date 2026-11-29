@@ -25,9 +25,10 @@ domq — query HTML with CSS selectors
 
 USAGE:
     domq [OPTIONS] [SELECTOR]...
+    domq [OPTIONS] [SELECTOR]... -f FILE -f FILE...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
-    domq completions SHELL           Print completions for bash, zsh, fish or powershell
+    domq completions SHELL           Shell completions: bash, zsh, fish or powershell
     domq man                         Print the man page (roff)
 
     Reads HTML from stdin (or --filename) and prints every element matching
@@ -43,6 +44,7 @@ EXAMPLES:
     domq --csv -1 < report.html > report.csv
     domq -c 'img:not([alt])' < page.html
     domq lint index.html docs/*.html
+    domq -t h1 -f a.html -f b.html
 
 OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
 --csv and -c each pick the format, so give at most one):
@@ -98,7 +100,10 @@ DOCUMENT:
                                 against --base (falls back to --base)
 
 INPUT / OUTPUT:
-    -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin)
+    -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin);
+                                repeat it to read several files (see below)
+        --no-filename           With several files, print each one's output
+                                as is, one after another (no FILE: or "file")
     -o, --output <FILE>         Write to FILE instead of stdout
         --encoding <LABEL>      Decode the input as LABEL: utf-8, utf-16le,
                                 utf-16be or windows-1252 (default: detected from
@@ -107,6 +112,12 @@ INPUT / OUTPUT:
 
     -h, --help                  Print this help
     -V, --version               Print the version
+
+Several files: each output line starts with FILE: (so -c prints FILE:N),
+--jsonl adds a "file" field, --json prints [{"file": FILE, "matches": ...}],
+and --csv adds a first column with FILE. -1 applies to each file, and
+--exit-status to all of them. An unreadable file is reported and skipped (exit
+code 1).
 
 Selectors: type, .class, #id, [attr op value], descendant/child/sibling
 combinators, :nth-child(), :not(), :is(), :has(), :contains("text"), and more.

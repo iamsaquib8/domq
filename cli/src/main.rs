@@ -88,15 +88,40 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(&opts) {
-        Ok(out) => match write_output(opts.output.as_deref(), &out.text) {
-            Ok(()) if opts.exit_status && !out.matched => ExitCode::FAILURE,
-            Ok(()) => ExitCode::SUCCESS,
+    // A selector that does not compile fails the same way for every input:
+    // say so once, before reading any.
+    if let Err(e) = check_selectors(&opts) {
+        warn!("domq: {e}");
+        return ExitCode::FAILURE;
+    }
+    let paths: Vec<Option<&str>> = match opts.inputs.as_slice() {
+        [] => vec![None],
+        inputs => inputs.iter().map(|p| Some(p.as_str())).collect(),
+    };
+    let several = paths.len() > 1;
+    let mut outputs: Vec<(&str, Output)> = Vec::new();
+    let mut failed = false;
+    for path in paths {
+        // An unreadable file is reported, and the others still run.
+        match read_input(path, opts.encoding.as_deref()).and_then(|html| run(&html, &opts)) {
+            Ok(out) => outputs.push((input_name(path), out)),
             Err(e) => {
                 warn!("domq: {e}");
-                ExitCode::FAILURE
+                failed = true;
             }
-        },
+        }
+    }
+    if outputs.is_empty() && failed {
+        return ExitCode::FAILURE;
+    }
+    let matched = outputs.iter().any(|(_, out)| out.matched);
+    let text = match outputs.as_slice() {
+        [(_, out)] if !several => out.text.clone(),
+        _ => combine(&outputs, &opts),
+    };
+    match write_output(opts.output.as_deref(), &text) {
+        Ok(()) if failed || (opts.exit_status && !matched) => ExitCode::FAILURE,
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             warn!("domq: {e}");
             ExitCode::FAILURE
@@ -104,9 +129,156 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(opts: &Options) -> Result<Output, String> {
-    let html = read_input(opts.input.as_deref(), opts.encoding.as_deref())?;
-    let mut dom = domq::parse(&html);
+/// Compile every selector the options hold, for their errors.
+fn check_selectors(opts: &Options) -> Result<(), String> {
+    for remove in &opts.remove {
+        compile_for(remove, Some(Use::Remove))?;
+    }
+    if !opts.selector.is_empty() {
+        compile_for(&opts.selector, Some(Use::Query))?;
+    }
+    extract::compile_with(&opts.extract, |s| compile_for(s, Some(Use::Field)))?;
+    Ok(())
+}
+
+/// An input's name in `FILE:` prefixes and `"file"` fields.
+fn input_name(path: Option<&str>) -> &str {
+    match path {
+        None | Some("-") => "<stdin>",
+        Some(path) => path,
+    }
+}
+
+/// How an input's output is laid out, which decides how the outputs of
+/// several inputs are told apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// Lines of text (HTML, `-t`, `-m`, `-a`, `--links`, `--outline`,
+    /// `-c`): each line starts with `FILE:`, as in `grep`.
+    Lines,
+    /// One JSON value per line: each gets a `"file"` field.
+    JsonLines,
+    /// One JSON value: each goes in a `{"file", "matches"}` object, in one
+    /// array.
+    Json,
+    /// CSV: each record gets a first column with the file name.
+    Csv,
+}
+
+impl Layout {
+    fn of(opts: &Options) -> Layout {
+        match opts.mode {
+            Mode::Csv => Layout::Csv,
+            Mode::Json => Layout::Json,
+            Mode::Jsonl => Layout::JsonLines,
+            Mode::Count => Layout::Lines,
+            // `--meta` prints one object, and `-e` one object or (with a
+            // SELECTOR) an array of them.
+            _ if opts.meta => Layout::JsonLines,
+            _ if !opts.extract.is_empty() && opts.selector.is_empty() => Layout::JsonLines,
+            _ if !opts.extract.is_empty() => Layout::Json,
+            Mode::Html | Mode::Text | Mode::Markdown => Layout::Lines,
+        }
+    }
+}
+
+/// The outputs of several inputs as one: told apart by file name (see
+/// [`Layout`]), or with `--no-filename` one after another as they are.
+fn combine(outputs: &[(&str, Output)], opts: &Options) -> String {
+    let layout = Layout::of(opts);
+    if opts.no_filename {
+        // Markdown documents and CSV tables keep a blank line between them,
+        // as within one input.
+        let gap = match (layout, opts.mode) {
+            (Layout::Csv, _) => "\r\n",
+            (_, Mode::Markdown) => "\n",
+            _ => "",
+        };
+        let texts: Vec<&str> = outputs
+            .iter()
+            .map(|(_, out)| out.text.as_str())
+            .filter(|text| !text.is_empty())
+            .collect();
+        return texts.join(gap);
+    }
+    match layout {
+        Layout::Lines => outputs
+            .iter()
+            .flat_map(|(name, out)| {
+                out.text
+                    .split_inclusive('\n')
+                    .map(move |line| format!("{name}:{line}"))
+            })
+            .collect(),
+        Layout::JsonLines => outputs
+            .iter()
+            .flat_map(|(name, out)| {
+                let file = json::string(name);
+                out.text
+                    .lines()
+                    .filter(|line| !line.is_empty())
+                    .map(move |line| with_file(line, &file))
+            })
+            .collect(),
+        Layout::Json => {
+            let items = outputs.iter().map(|(name, out)| {
+                let value = out.text.trim_end();
+                let mut obj = json::Object::default();
+                obj.field("file", &json::string(name))
+                    .field("matches", if value.is_empty() { "null" } else { value });
+                obj.finish()
+            });
+            format!("{}\n", json::array(items))
+        }
+        Layout::Csv => {
+            let tables: Vec<String> = outputs
+                .iter()
+                .filter(|(_, out)| !out.text.is_empty())
+                .map(|(name, out)| csv_with_file(&out.text, name))
+                .collect();
+            tables.join("\r\n")
+        }
+    }
+}
+
+/// One line of JSON Lines output with a `"file"` field (`file`, as JSON)
+/// first: added to an object, or around any other value as `"value"`.
+fn with_file(line: &str, file: &str) -> String {
+    match line.strip_prefix('{') {
+        Some(rest) if rest.trim_start().starts_with('}') => format!("{{\"file\":{file}}}\n"),
+        Some(rest) => format!("{{\"file\":{file},{rest}\n"),
+        None => format!("{{\"file\":{file},\"value\":{line}}}\n"),
+    }
+}
+
+/// `csv` with a first column holding `file` in every record. Blank lines
+/// (between tables) stay blank, and line breaks inside quoted fields are not
+/// record ends.
+fn csv_with_file(csv: &str, file: &str) -> String {
+    let cell = domq::to_csv([[file]]);
+    let cell = cell.trim_end_matches(['\r', '\n']);
+    let mut out = String::with_capacity(csv.len() + csv.len() / 4);
+    let (mut record_start, mut quoted) = (true, false);
+    for c in csv.chars() {
+        if record_start && c != '\r' && c != '\n' {
+            out.push_str(cell);
+            out.push(',');
+        }
+        record_start = false;
+        out.push(c);
+        match c {
+            '"' => quoted = !quoted,
+            '\n' if !quoted => record_start = true,
+            '\r' if !quoted => record_start = true,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The output for one input's HTML.
+fn run(html: &str, opts: &Options) -> Result<Output, String> {
+    let mut dom = domq::parse(html);
 
     for remove in &opts.remove {
         let sel = compile_for(remove, Some(Use::Remove))?;
