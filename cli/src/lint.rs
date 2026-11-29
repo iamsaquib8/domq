@@ -198,53 +198,63 @@ fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
         }
     }
 
-    let mut ids: HashMap<&str, usize> = HashMap::new();
-    let mut last_heading: Option<u8> = None;
+    // Per node, top-down: the `<template>` whose content it is (that content
+    // is a separate fragment, with its own ids and heading sequence), or
+    // `DOCUMENT`; and whether it is in a `hidden` / `aria-hidden` subtree.
+    const DOCUMENT: usize = usize::MAX;
+    let mut scope = vec![DOCUMENT; dom.len()];
+    let mut hidden = vec![false; dom.len()];
+    for node in order {
+        let (in_scope, in_hidden) = node.parent().map_or((DOCUMENT, false), |p| {
+            let i = p.id().index();
+            let in_scope = if p.tag_name() == Some("template") {
+                i
+            } else {
+                scope.get(i).copied().unwrap_or(DOCUMENT)
+            };
+            (in_scope, hidden.get(i).copied().unwrap_or(false))
+        });
+        let i = node.id().index();
+        if let Some(slot) = scope.get_mut(i) {
+            *slot = in_scope;
+        }
+        if let Some(slot) = hidden.get_mut(i) {
+            *slot = in_hidden || hides_subtree(*node);
+        }
+    }
+
+    let mut ids: HashMap<(usize, &str), usize> = HashMap::new();
+    let mut last_heading: HashMap<usize, u8> = HashMap::new();
     for node in order {
         let Some(tag) = node.tag_name() else {
             continue;
         };
         let at = start(*node);
-        let has_name = named.get(node.id().index()).copied().unwrap_or(false);
-        let empty = match tag {
-            "img" if !img_has_alternative(*node) => Some((
-                "img-alt",
-                "<img> has no alt attribute (use alt=\"\" for a decorative image)".to_string(),
-            )),
-            "input" if input_type(*node) == "image" && !has_name => Some((
-                "img-alt",
-                "<input type=image> has no alt text or accessible name".to_string(),
-            )),
-            "a" | "area" if node.has_attr("href") && !has_name => Some((
-                "empty-link",
-                format!("<{tag}> link has no text or accessible name"),
-            )),
-            "button" if !has_name => Some((
-                "empty-button",
-                "<button> has no text or accessible name".to_string(),
-            )),
-            "input" if input_type(*node) == "button" && !has_name => Some((
-                "empty-button",
-                "<input type=button> has no value or accessible name".to_string(),
-            )),
-            _ => None,
-        };
-        if let Some((rule, message)) = empty {
-            out.push(Raw::new(at, Level::Error, rule, message));
-        }
-        if let Some(level) = heading_level(tag) {
-            if let Some(prev) = last_heading.filter(|&prev| level > prev + 1) {
-                out.push(Raw::new(
-                    at,
-                    Level::Warning,
-                    "heading-order",
-                    format!("heading level skipped: <h{level}> after <h{prev}>"),
-                ));
+        let i = node.id().index();
+        let in_scope = scope.get(i).copied().unwrap_or(DOCUMENT);
+        // Content nobody sees or hears needs no name, and is no heading.
+        if !hidden.get(i).copied().unwrap_or(false) {
+            let has_name = named.get(i).copied().unwrap_or(false);
+            if let Some((rule, message)) = missing_name(*node, tag, has_name) {
+                out.push(Raw::new(at, Level::Error, rule, message));
             }
-            last_heading = Some(level);
+            if let Some(level) = heading_level(tag) {
+                if let Some(&prev) = last_heading
+                    .get(&in_scope)
+                    .filter(|&&prev| level > prev + 1)
+                {
+                    out.push(Raw::new(
+                        at,
+                        Level::Warning,
+                        "heading-order",
+                        format!("heading level skipped: <h{level}> after <h{prev}>"),
+                    ));
+                }
+                last_heading.insert(in_scope, level);
+            }
         }
         if let Some(id) = node.attr("id").filter(|id| !id.is_empty()) {
-            match ids.entry(id) {
+            match ids.entry((in_scope, id)) {
                 Entry::Occupied(first) => out.push(
                     Raw::new(
                         at,
@@ -259,6 +269,34 @@ fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
                 }
             }
         }
+    }
+}
+
+/// The `img-alt`, `empty-link` or `empty-button` finding for an element
+/// that needs a name (or an image alternative) and has none.
+fn missing_name(node: NodeRef<'_>, tag: &str, has_name: bool) -> Option<(&'static str, String)> {
+    match tag {
+        "img" if !img_has_alternative(node) => Some((
+            "img-alt",
+            "<img> has no alt attribute (use alt=\"\" for a decorative image)".to_string(),
+        )),
+        "input" if input_type(node) == "image" && !has_name => Some((
+            "img-alt",
+            "<input type=image> has no alt text or accessible name".to_string(),
+        )),
+        "a" | "area" if node.has_attr("href") && !has_name => Some((
+            "empty-link",
+            format!("<{tag}> link has no text or accessible name"),
+        )),
+        "button" if !has_name => Some((
+            "empty-button",
+            "<button> has no text or accessible name".to_string(),
+        )),
+        "input" if input_type(node) == "button" && !has_name => Some((
+            "empty-button",
+            "<input type=button> has no value or accessible name".to_string(),
+        )),
+        _ => None,
     }
 }
 
@@ -293,7 +331,13 @@ fn is_hidden(node: NodeRef<'_>) -> bool {
     matches!(
         node.tag_name(),
         Some("script" | "style" | "template" | "head")
-    ) || node.has_attr("hidden")
+    ) || hides_subtree(node)
+}
+
+/// Elements that hide themselves and all their content: `hidden`, or
+/// `aria-hidden=true` (hidden from assistive technology).
+fn hides_subtree(node: NodeRef<'_>) -> bool {
+    node.has_attr("hidden")
         || node
             .attr("aria-hidden")
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
@@ -786,6 +830,58 @@ mod tests {
                 (11, "heading level skipped: <h3> after <h1>"),
                 (41, "heading level skipped: <h6> after <h3>"),
             ]
+        );
+    }
+
+    #[test]
+    fn template_content_has_its_own_ids_and_headings() {
+        for ok in [
+            "<template><div id=row></div></template><div id=row></div>",
+            "<div id=row></div><template><div id=row></div></template>",
+            "<template><p id=a></p></template><template><p id=a></p></template>",
+            "<h1>a</h1><template><h4>x</h4></template>",
+            "<h1>a</h1><template><h2>x</h2></template><h2>b</h2>",
+            "<template><h3>x</h3></template><h1>a</h1><h2>b</h2>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        // Within one template (or one nested in it), the checks still apply.
+        assert_eq!(
+            rules(
+                "<template><p id=a></p><p id=a></p><h1>x</h1><h3>y</h3><img>\
+                 <template><p id=a></p><h3>z</h3></template></template>"
+            ),
+            [
+                (1, 23, "duplicate-id"),
+                (1, 45, "heading-order"),
+                (1, 55, "img-alt")
+            ]
+        );
+        // The document's sequence carries on past a template.
+        assert_eq!(
+            rules("<h1>a</h1><template><h2>x</h2></template><h3>b</h3>"),
+            [(1, 42, "heading-order")]
+        );
+    }
+
+    #[test]
+    fn hidden_content_needs_no_name() {
+        for ok in [
+            "<h1>a</h1><h4 hidden>x</h4>",
+            "<h1>a</h1><div aria-hidden=true><h4>x</h4></div><h2>b</h2>",
+            "<a href=/x hidden></a>",
+            "<div hidden><a href=/x></a><button></button></div>",
+            "<img src=x aria-hidden=true>",
+            "<img src=x aria-hidden=' TRUE '>",
+            "<span aria-hidden=true><img src=x><input type=image></span>",
+            "<a href=/ aria-hidden=true><svg></svg></a>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        // `aria-hidden=false` hides nothing; ids still have to be unique.
+        assert_eq!(
+            rules("<img src=x aria-hidden=false><p id=a hidden></p><p id=a></p>"),
+            [(1, 1, "img-alt"), (1, 49, "duplicate-id")]
         );
     }
 

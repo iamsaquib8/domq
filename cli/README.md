@@ -202,6 +202,10 @@ tests/pages/messy.html:7:54: warning: stray end tag with no matching open elemen
 | `unknown-entity` | note | an `&name;` or `&#…` that is no character reference, left as written |
 | `missing-semicolon` | note | a character reference without its `;`, decoded anyway as browsers do (`&copy 2026`; also a URL in text: `?a=1&copy=2` reads as `?a=1©=2`) |
 
+Content inside a `hidden` or `aria-hidden="true"` element is skipped by the
+name, `alt` and heading checks (ids must still be unique), and `<template>`
+content is a separate fragment with its own ids and heading order.
+
 Every parse error the parser recovers from is reported; the source positions of
 the elements it closed decide whether it was valid HTML (a note) or a real
 problem (a warning). Notes never fail a run, and `-q`/`--quiet` hides them.
