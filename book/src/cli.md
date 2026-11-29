@@ -73,6 +73,9 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 alt or drop
         --markdown-drop-data-uris
                                 Strip data: URIs in Markdown links and images
+        --frontmatter           Start the Markdown with the page's metadata as
+                                YAML frontmatter (title, canonical, author,
+                                published, description, ..., word_count)
 
 EXTRACT:
     -e, --extract <NAME=SPEC>   Print a JSON object with a NAME key (repeat it);
@@ -246,7 +249,8 @@ TOOLS (all read-only):
 
     markdown and chunks also take links (inline, reference, footer), images
     (keep, alt, drop) and drop_data_uris, like the --markdown-* flags. Chunks
-    always write links inline: each chunk must stand alone.
+    always write links inline: each chunk must stand alone. markdown takes
+    frontmatter too, like --frontmatter.
 
 SETUP:
     Claude Code:   claude mcp add domq -- domq mcp

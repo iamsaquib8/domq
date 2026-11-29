@@ -25,7 +25,7 @@ The WASI build works too: `"command": "wasmtime", "args": ["domq.wasm", "mcp"]`.
 
 | Tool | Arguments (besides `html`) | Returns |
 |---|---|---|
-| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris` | the page, or each match, as Markdown |
+| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `frontmatter` | the page, or each match, as Markdown; with `frontmatter: true`, behind the page's metadata as YAML frontmatter |
 | `text` | `selector`, `main` | readable text |
 | `outline` | `selector` | `{count, outline: [{ref, role, name, level, selector, href, tag, depth, source_range}]}` |
 | `select` | `selector`, `limit` (50), `include_html`, `max_chars` (1000) | `{count, truncated, matches: [{tag, attrs, text, html?}]}` |

@@ -327,6 +327,7 @@ fn markdown_options_reject_other_modes_in_either_order() {
         &["--markdown-links", "reference"],
         &["--markdown-images", "drop"],
         &["--markdown-drop-data-uris"],
+        &["--frontmatter"],
     ];
     for option in options {
         for (mode, name) in [
@@ -359,6 +360,7 @@ fn markdown_options_still_imply_markdown() {
         &["--markdown-links", "reference"],
         &["--markdown-images", "drop"],
         &["--markdown-drop-data-uris"],
+        &["--frontmatter"],
     ];
     for option in options {
         let implied = ok(option, PAGE);
@@ -367,6 +369,61 @@ fn markdown_options_still_imply_markdown() {
         assert_eq!(implied, ok(&explicit, PAGE), "{option:?}");
         assert_ne!(implied, ok(&[], PAGE), "{option:?}");
     }
+}
+
+#[test]
+fn frontmatter_output() {
+    let page = r#"<html lang="en"><head><title>Notes: "fast" #1</title>
+        <meta name="author" content="Ada"><link rel="canonical" href="/p/1">
+        <meta property="og:image" content="cover.png"></head>
+        <body><nav><a href="/">Home</a></nav>
+        <article><h1>Arena trees</h1><p>One vector holds <a href="nodes">every node</a>.</p>
+        <p>Indexes link them.</p></article></body></html>"#;
+    let head = "---\n\
+        title: \"Notes: \\\"fast\\\" #1\"\n\
+        canonical: \"/p/1\"\n\
+        author: \"Ada\"\n\
+        lang: \"en\"\n\
+        image: \"cover.png\"\n";
+    assert_eq!(
+        ok(&["--frontmatter"], page),
+        format!(
+            "{head}word_count: 11\n---\n\n[Home](/)\n\n# Arena trees\n\n\
+             One vector holds [every node](nodes).\n\nIndexes link them.\n"
+        )
+    );
+    // The metadata is the page's, read before --main narrows it; --base
+    // resolves its URLs as it does the links.
+    let md = ok(
+        &["--main", "--frontmatter", "-b", "https://ex.com/a/"],
+        page,
+    );
+    assert!(
+        md.starts_with(
+            "---\ntitle: \"Notes: \\\"fast\\\" #1\"\ncanonical: \"https://ex.com/p/1\"\n"
+        ),
+        "{md}"
+    );
+    assert!(
+        md.contains("image: \"https://ex.com/a/cover.png\"\n"),
+        "{md}"
+    );
+    assert!(
+        md.ends_with("word_count: 10\n---\n\n# Arena trees\n\nOne vector holds [every node](https://ex.com/a/nodes).\n\nIndexes link them.\n"),
+        "{md}"
+    );
+    // One frontmatter for all the matches, counting their words.
+    assert_eq!(
+        ok(&["--frontmatter", "p"], page),
+        format!(
+            "{head}word_count: 8\n---\n\n\
+             One vector holds [every node](nodes).\n\nIndexes link them.\n"
+        )
+    );
+    // Nothing matches: the frontmatter alone, and no match for --exit-status.
+    let (out, _, code) = domq(&["--frontmatter", "--exit-status", "table"], page);
+    assert_eq!(code, 1);
+    assert_eq!(out, format!("{head}word_count: 0\n---\n"));
 }
 
 #[test]

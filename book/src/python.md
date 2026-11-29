@@ -52,7 +52,7 @@ A parsed page, from `domq.parse`. Safe to share between threads.
 | `links(base_url=None)` | Every `<a href>` and `<area href>` as a `Link`. |
 | `resources(base_url=None)` | Every embedded URL as a `Resource`. |
 | `to_text()` | Readable text: no scripts or styles, whitespace collapsed, a line per block. |
-| `to_markdown(*, links=None, images=None, drop_data_uris=False, base_url=None)` | CommonMark and GFM Markdown. `links` is `"inline"`, `"reference"` or `"footer"`; `images` is `"keep"`, `"alt"` or `"drop"`. |
+| `to_markdown(*, links=None, images=None, drop_data_uris=False, base_url=None, frontmatter=False)` | CommonMark and GFM Markdown. `links` is `"inline"`, `"reference"` or `"footer"`; `images` is `"keep"`, `"alt"` or `"drop"`. `frontmatter=True` puts the page's metadata first as YAML frontmatter. |
 | `to_markdown_chunks(max_chars=None, *, links=None, images=None, drop_data_uris=False, base_url=None)` | Markdown split at headings into `Chunk`s of at most `max_chars` characters. Links are always inline. |
 | `tables(selector="table")` | Matching tables as rows of cell text, spans expanded. |
 | `to_csv(selector="table")` | Matching tables as RFC 4180 CSV. |
@@ -98,7 +98,7 @@ An element inside a `Document`; it keeps its document alive.
 | `parent` | Property: the parent element, or `None` for a top-level one. |
 | `children` | Property: the child elements (text and comments are skipped). |
 | `document` | Property: the `Document` this element belongs to. |
-| `to_markdown(*, links=None, images=None, drop_data_uris=False, base_url=None)` | This element as Markdown. |
+| `to_markdown(*, links=None, images=None, drop_data_uris=False, base_url=None, frontmatter=False)` | This element as Markdown; `frontmatter=True` puts the whole page's metadata first as YAML frontmatter. |
 | `to_markdown_chunks(max_chars=None, *, links=None, images=None, drop_data_uris=False, base_url=None)` | Markdown chunks for this element's subtree. |
 | `outline()` | A `PageOutline` for this element's subtree. |
 | `to_json()` | This element's subtree as a JSON string. |
