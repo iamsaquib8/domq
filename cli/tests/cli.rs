@@ -765,11 +765,46 @@ fn main_narrows_the_document() {
 }
 
 #[test]
-fn main_falls_back_to_the_whole_document() {
-    assert_eq!(
-        ok(&["--main", "-t"], "<nav><a href=/>Home</a></nav>"),
-        "Home\n"
+fn main_is_the_whole_document() {
+    // Selectors see the main element itself, and it is the output when
+    // there is no selector.
+    let (out, _, code) = domq(&["--main", "--exit-status", "-c", ".post"], ARTICLE);
+    assert_eq!((out.as_str(), code), ("1\n", 0));
+    let html = ok(&["--main"], ARTICLE);
+    assert!(
+        html.starts_with("<div class=\"post\">\n  <h1>") && html.ends_with("</p>\n</div>\n"),
+        "{html}"
     );
+    assert_eq!(domq(&["--main", "--exit-status"], ARTICLE).2, 0);
+}
+
+#[test]
+fn main_without_main_content_matches_nothing() {
+    let nav = "<nav><a href=/>Home</a></nav>";
+    let (out, err, code) = domq(&["--main", "--exit-status"], nav);
+    assert_eq!((out.as_str(), err.as_str(), code), ("", "", 1));
+    let (out, err, code) = domq(&["--main"], nav);
+    assert_eq!((out.as_str(), err.as_str(), code), ("", "", 0));
+    for args in [
+        &["-t"][..],
+        &["-m"],
+        &["a"],
+        &["-a", "href"],
+        &["--links"],
+        &["--outline"],
+        &["--csv"],
+        &["--jsonl", "a"],
+    ] {
+        let (out, _, code) = domq(&[&["--main", "--exit-status"][..], args].concat(), nav);
+        assert_eq!((out.as_str(), code), ("", 1), "{args:?}");
+    }
+    // Formats that always print a value print the empty one.
+    let (out, _, code) = domq(&["--main", "--exit-status", "-c", "a"], nav);
+    assert_eq!((out.as_str(), code), ("0\n", 1));
+    let (out, _, code) = domq(&["--main", "--exit-status", "-j", "a"], nav);
+    assert_eq!((out.as_str(), code), ("[]\n", 1));
+    let (out, _, code) = domq(&["--main", "--exit-status", "-e", "x=a", "-e", "all="], nav);
+    assert_eq!((out.as_str(), code), ("{\"x\":null,\"all\":\"\"}\n", 1));
 }
 
 #[test]

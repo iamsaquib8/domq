@@ -123,8 +123,9 @@ Traversal is cheap, removal is a flag, and nothing is reference-counted.
 ```
 
 When no container stands out, `main_content()` gives `None` (`undefined` in
-JavaScript, and the CLI keeps the whole page): fall back to the whole
-document, as the Rust line above does.
+JavaScript): fall back to the whole document, as the Rust line above does.
+The CLI prints nothing then, and exits 1 with `--exit-status`, so a script
+can retry without `--main`.
 
 ## Chunks for embeddings
 

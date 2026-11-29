@@ -22,7 +22,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-use domq::{Dom, NodeRef, Selector};
+use domq::{Dom, NodeId, NodeRef, Selector};
 
 use args::{Command, Mode, Options};
 
@@ -110,24 +110,42 @@ fn run(opts: &Options) -> Result<Output, String> {
             matched: true,
         });
     }
-    if opts.main
-        && let Some(main) = dom.main_content().map(|m| m.to_html())
-    {
-        dom = domq::parse(&main);
-    }
+    let has_main = !opts.main || narrow_to_main(&mut dom);
+    let mut out = query(&dom, base.as_deref(), opts)?;
+    // Without main content, nothing matches: the output is that of an empty
+    // document.
+    out.matched &= has_main;
+    Ok(out)
+}
 
+/// `--main`: narrow the document to the main content element. Without main
+/// content, the document is emptied. Returns whether there was any.
+fn narrow_to_main(dom: &mut Dom) -> bool {
+    if let Some(main) = dom.main_content().map(|m| m.to_html()) {
+        *dom = domq::parse(&main);
+        return true;
+    }
+    let roots: Vec<NodeId> = dom.roots().map(|n| n.id()).collect();
+    for id in roots {
+        dom.remove(id);
+    }
+    false
+}
+
+/// The output for the selector and output flags, over `dom` as `run` left it.
+fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String> {
     let scope = match opts.selector.as_str() {
         "" => None,
         s => Some(compile(s)?),
     };
     if !opts.extract.is_empty() {
-        return extract_output(&dom, scope.as_ref(), opts);
+        return extract_output(dom, scope.as_ref(), opts);
     }
     if opts.links {
-        return Ok(links_output(&dom, scope.as_ref(), base.as_deref(), opts));
+        return Ok(links_output(dom, scope.as_ref(), base, opts));
     }
     if opts.outline {
-        return Ok(outline_output(&dom, scope.as_ref(), opts));
+        return Ok(outline_output(dom, scope.as_ref(), opts));
     }
 
     let selector = match (scope, &opts.attribute, opts.mode) {
@@ -139,7 +157,7 @@ fn run(opts: &Options) -> Result<Output, String> {
 
     let Some(selector) = selector else {
         return Ok(Output {
-            text: document_output(&dom, opts),
+            text: document_output(dom, opts),
             matched: true,
         });
     };
