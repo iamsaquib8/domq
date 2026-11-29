@@ -50,6 +50,7 @@ files.
 | `img-dimensions` | note | an `<img>` without `width` and `height`, so the page shifts as it loads |
 | `button-type` | note | a `<button>` in a form without `type`, so it submits the form |
 | `target-blank` | note | `target=_blank` to an `http(s)` URL without `rel=noopener` (for older browsers), or with `rel=opener` |
+| `unused-suppression` | note | a `domq-disable` comment that suppresses nothing (see [below](#suppress-single-findings)) |
 
 The rules cover what people compare against markuplint, HTMLHint,
 html-validate and axe-core's static checks. Notes are valid HTML that may
@@ -106,6 +107,61 @@ public/post.html:140:22: error: character reference without its ';' [missing-sem
 
 The last line, on stderr, sums up the run whenever anything was reported;
 `--summary` prints it in every format, also on a clean run.
+
+### Keep the settings in a `.domqlint`
+
+Rather than repeating `--allow` and `--deny` in every script, put the levels in
+a `.domqlint` file at the root of the project. `domq lint` reads the one in the
+current directory, or else in the nearest parent directory (`--config FILE`
+names another, `--no-config` reads none). One `RULE = LEVEL` per line, LEVEL
+being `off`, `note`, `warning` or `error`:
+
+```ini
+# .domqlint
+heading-order = off       # the CMS skips heading levels
+implicitly-closed = off
+img-dimensions = error    # we care about layout shift
+```
+
+`--allow` and `--deny` still override the file for one run, and the last word
+on a rule wins. A misspelled rule or level stops the run with exit code 2 and
+names the line:
+
+```console
+$ domq lint public/
+domq: .domqlint:2: unknown lint rule 'heading-ordre' (did you mean 'heading-order'?)
+```
+
+### Suppress single findings
+
+When one finding is known and accepted, suppress it where it is, with an HTML
+comment, instead of turning the rule off for the whole site:
+
+```html
+<!-- domq-disable-next-line img-alt -- alt text comes from the CMS at runtime -->
+<img src="/product/123.jpg" width="640" height="480">
+
+<!-- domq-disable heading-order, empty-link -->
+<div class="legacy-widget">...</div>
+<!-- domq-enable -->
+```
+
+`domq-disable-next-line` covers the line after the comment; `domq-disable`
+covers everything up to a `domq-enable` (or the end of the file), and
+`domq-enable RULE` ends a single rule's region. Without rule names, a comment
+covers every rule; a reason may follow `--`. A finding sits where its element
+starts, so put the comment on the line above the start tag. Suppressions win
+over `--deny`, and a suppression that no longer suppresses anything (or names
+an unknown rule) shows up as an `unused-suppression` note, so stale ones do not
+pile up:
+
+```console
+$ domq lint page.html
+page.html:7:1: note: domq-disable-next-line img-alt suppresses nothing [unused-suppression]
+0 errors, 0 warnings, 1 note in 1 file
+```
+
+`domq mcp`'s `lint` tool honours the same comments.
 
 ## pre-commit
 

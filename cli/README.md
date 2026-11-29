@@ -275,6 +275,7 @@ tests/pages/messy.html:7:54: warning: stray end tag with no matching open elemen
 | `img-dimensions` | note | `<img>` without `width` and `height` (attributes, or `width` / `height` / `aspect-ratio` in its `style`): the page shifts when it loads |
 | `button-type` | note | `<button>` in a form without `type` (or with an unknown one): it submits the form |
 | `target-blank` | note | `target=_blank` to an `http(s)` URL without `rel=noopener` or `noreferrer` (current browsers imply it; older ones let the new page navigate yours), or with `rel=opener` |
+| `unused-suppression` | note | a `<!-- domq-disable … -->` comment that suppresses nothing, or names an unknown rule (see below) |
 
 Content inside a `hidden`, `aria-hidden="true"` or inline `display: none` /
 `visibility: hidden` element is skipped by the name, `alt`, label, title, size
@@ -303,6 +304,41 @@ public/post.html:112:9: error: <li> implicitly closed by <li> [implicitly-closed
 2 errors, 0 warnings, 0 notes in 12 files
 ```
 
+To keep a known finding without turning its rule off everywhere, suppress it
+with an HTML comment. `domq-disable-next-line` covers the line after the
+comment, and `domq-disable` everything up to a `domq-enable` (or the end of the
+file). They take rule names (commas or spaces between them; none means every
+rule) and an optional reason after `--`. A finding sits where its element
+starts. A suppression that suppresses nothing, or names an unknown rule, is
+reported as an `unused-suppression` note:
+
+```html
+<!-- domq-disable-next-line img-alt -- product shots get alt text from the CMS -->
+<img src="/p/123.jpg">
+<!-- domq-disable heading-order, empty-link -->
+...legacy markup...
+<!-- domq-enable -->
+```
+
+Per-project rule levels live in a `.domqlint` file, read from the current
+directory or else the nearest parent directory that has one (`--config FILE`
+names another, `--no-config` reads none). Each line is `RULE = LEVEL`, with
+LEVEL `off`, `note`, `warning` or `error`, and `#` starts a comment; there is
+no other syntax to learn, and no parser dependency behind it:
+
+```ini
+# .domqlint
+heading-order = off      # the CMS skips levels
+img-dimensions = error
+button-type = warning
+```
+
+Precedence, lowest first: each rule's default level, then `.domqlint`, then
+`--allow` / `--deny` on the command line (the last word on a rule wins); inline
+suppressions then drop single findings, whatever level their rule ends up with.
+An unknown rule or level in the file stops the run with exit code 2, naming the
+file and line.
+
 `--format json` prints one JSON array of
 `{"file", "line", "column", "level", "rule", "message"}` objects instead, and
 `--format sarif` a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
@@ -325,8 +361,8 @@ repos:
 ```
 
 Exit codes: `0` no errors or warnings, `1` errors or warnings found (after
-`--allow` and `--deny`), `2` bad usage or an unreadable file (the other files
-are still checked). To query an
+`.domqlint`, `--allow` and `--deny`), `2` bad usage, a bad `.domqlint` or an
+unreadable file (the other files are still checked). To query an
 element named `<lint>`, write `domq -- lint`.
 
 ## MCP server

@@ -213,11 +213,98 @@ pub const RULES: &[Rule] = &[
         level: Level::Note,
         summary: "A target=_blank link to an http(s) URL without rel=noopener, or with rel=opener",
     },
+    Rule {
+        name: "unused-suppression",
+        level: Level::Note,
+        summary: "A domq-disable comment that suppresses nothing, or names an unknown rule",
+    },
 ];
 
 /// The rule called `name`.
 pub fn rule(name: &str) -> Option<&'static Rule> {
     RULES.iter().find(|r| r.name == name)
+}
+
+/// The message for a rule name that is not one, with the likely one.
+pub fn unknown_rule(name: &str) -> String {
+    match closest_rule(name) {
+        Some(close) => format!(
+            "unknown lint rule '{}' (did you mean '{close}'?)",
+            capped(name)
+        ),
+        None => format!("unknown lint rule '{}'", capped(name)),
+    }
+}
+
+/// The rule that `name` (which is none) is most likely a typo of.
+fn closest_rule(name: &str) -> Option<&'static str> {
+    // Long words are no typos, and would make the edit distance slow.
+    (name.len() <= 40)
+        .then(|| crate::args::closest(&name.to_ascii_lowercase(), RULES.iter().map(|r| r.name)))
+        .flatten()
+}
+
+/// The name of the configuration file `domq lint` looks for.
+pub const CONFIG_FILE: &str = ".domqlint";
+
+/// Rule levels in the order they were set (the last one for a rule wins);
+/// `None` turns a rule off.
+pub type Levels = Vec<(&'static str, Option<Level>)>;
+
+/// Rule levels from the text of a `.domqlint` file: one `RULE = LEVEL` per
+/// line, LEVEL being `off`, `note`, `warning` or `error`; blank lines and
+/// `#` comments are skipped. An error names its line (1-based).
+pub fn parse_config(text: &str) -> Result<Levels, (usize, String)> {
+    let mut levels = Vec::new();
+    for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((name, level)) = line.split_once('=') else {
+            return Err((
+                i + 1,
+                format!("expected 'RULE = LEVEL', not '{}'", capped(line)),
+            ));
+        };
+        let (name, level) = (name.trim(), level.trim());
+        let rule = rule(name).ok_or_else(|| (i + 1, unknown_rule(name)))?;
+        let level = match level.to_ascii_lowercase().as_str() {
+            "off" => None,
+            "note" => Some(Level::Note),
+            "warning" => Some(Level::Warning),
+            "error" => Some(Level::Error),
+            _ => {
+                return Err((
+                    i + 1,
+                    format!(
+                        "level must be off, note, warning or error, not '{}'",
+                        capped(level)
+                    ),
+                ));
+            }
+        };
+        levels.push((rule.name, level));
+    }
+    Ok(levels)
+}
+
+/// The rule levels of `--config FILE`, or of the nearest `.domqlint` (none
+/// with `--no-config`, or when there is none).
+fn config_levels(opts: &LintOptions) -> Result<Levels, String> {
+    if opts.no_config {
+        return Ok(Vec::new());
+    }
+    let path = match &opts.config {
+        Some(path) => std::path::PathBuf::from(path),
+        None => match crate::files::find_upward(CONFIG_FILE) {
+            Some(path) => path,
+            None => return Ok(Vec::new()),
+        },
+    };
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    parse_config(&text).map_err(|(line, message)| format!("{}:{line}: {message}", path.display()))
 }
 
 /// A finding with its position resolved.
@@ -275,8 +362,22 @@ struct Checked {
 
 /// Lint every input.
 pub fn run(opts: &LintOptions) -> Outcome {
-    // `--allow` / `--deny`: the last one for a rule wins.
-    let levels: HashMap<&str, Option<Level>> = opts.levels.iter().copied().collect();
+    // `.domqlint`, then `--allow` / `--deny`: the last one for a rule wins.
+    let config = match config_levels(opts) {
+        Ok(config) => config,
+        Err(e) => {
+            warn!("domq: {e}");
+            return Outcome {
+                report: String::new(),
+                summary: None,
+                code: 2,
+            };
+        }
+    };
+    let levels: HashMap<&str, Option<Level>> = config
+        .into_iter()
+        .chain(opts.levels.iter().copied())
+        .collect();
     let stdin = ["-".to_string()];
     let args = if opts.files.is_empty() {
         &stdin[..]
@@ -540,6 +641,8 @@ pub fn check(src: &str) -> Vec<Finding> {
     raw.sort_by_key(|f| f.at);
 
     let index = LineIndex::new(src);
+    let mut raw = suppress(raw, src, &order, &index);
+    raw.sort_by_key(|f| f.at);
     raw.into_iter()
         .map(|f| {
             let (line, column) = index.line_col(f.at);
@@ -563,6 +666,224 @@ pub fn check(src: &str) -> Vec<Finding> {
 
 fn start(node: NodeRef<'_>) -> usize {
     node.source_range().map_or(0, |r| r.start)
+}
+
+// --- inline suppressions ----------------------------------------------------
+
+/// What a `domq-…` comment does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectiveKind {
+    /// `domq-disable-next-line`: findings on the line after the comment.
+    NextLine,
+    /// `domq-disable`: findings from the comment on, up to a `domq-enable`.
+    Disable,
+    /// `domq-enable`: ends `domq-disable` regions.
+    Enable,
+}
+
+impl DirectiveKind {
+    fn keyword(self) -> &'static str {
+        match self {
+            DirectiveKind::NextLine => "domq-disable-next-line",
+            DirectiveKind::Disable => "domq-disable",
+            DirectiveKind::Enable => "domq-enable",
+        }
+    }
+}
+
+/// A `<!-- domq-disable… -->` or `<!-- domq-enable… -->` comment.
+struct Directive {
+    kind: DirectiveKind,
+    /// Where the comment starts and ends.
+    at: usize,
+    end: usize,
+    /// The rules it names; none (and `all`) when it names none.
+    rules: Vec<&'static str>,
+    all: bool,
+    /// Per rule (or once, for `all`), whether it suppressed a finding.
+    used: Vec<bool>,
+}
+
+impl Directive {
+    /// The comment's directive, if it is one: the keyword, then rule names
+    /// separated by commas or spaces, then optionally `--` and a reason.
+    /// Unknown names are left out, and reported in `out`.
+    fn parse(body: &str, at: usize, end: usize, out: &mut Vec<Raw>) -> Option<Directive> {
+        let body = body.trim();
+        let (kind, rest) = [
+            DirectiveKind::NextLine,
+            DirectiveKind::Disable,
+            DirectiveKind::Enable,
+        ]
+        .into_iter()
+        .find_map(|kind| {
+            let rest = body.strip_prefix(kind.keyword())?;
+            (rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace()))
+                .then_some((kind, rest))
+        })?;
+        let names = rest.split_once("--").map_or(rest, |(names, _reason)| names);
+        let names: Vec<&str> = names
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|name| !name.is_empty())
+            .collect();
+        let mut rules = Vec::new();
+        let mut unknown = Vec::new();
+        for name in &names {
+            match rule(name) {
+                Some(r) if !rules.contains(&r.name) => rules.push(r.name),
+                Some(_) => {}
+                None if !unknown.contains(name) => unknown.push(*name),
+                None => {}
+            }
+        }
+        if !unknown.is_empty() {
+            let message = match unknown.as_slice() {
+                [name] => match closest_rule(name) {
+                    Some(close) => format!(
+                        "{} names unknown rule {:?} (did you mean {close:?}?)",
+                        kind.keyword(),
+                        capped(name)
+                    ),
+                    None => format!("{} names unknown rule {:?}", kind.keyword(), capped(name)),
+                },
+                names => format!("{} names unknown rules {}", kind.keyword(), quoted(names)),
+            };
+            out.push(Raw::new(at, Level::Note, "unused-suppression", message));
+        }
+        let all = names.is_empty();
+        Some(Directive {
+            kind,
+            at,
+            end,
+            used: vec![false; if all { 1 } else { rules.len() }],
+            rules,
+            all,
+        })
+    }
+
+    /// Which of its `used` flags a finding of `rule` sets, if it covers it.
+    fn slot(&self, rule: &str) -> Option<usize> {
+        if self.all {
+            Some(0)
+        } else {
+            self.rules.iter().position(|&r| r == rule)
+        }
+    }
+}
+
+/// `raw` (sorted by offset) without the findings that `domq-disable…`
+/// comments suppress, plus an `unused-suppression` note for each comment
+/// (or rule named in one) that suppressed nothing or names no rule. One
+/// pass over the findings and comments, both in document order.
+fn suppress(raw: Vec<Raw>, src: &str, order: &[NodeRef<'_>], index: &LineIndex) -> Vec<Raw> {
+    let mut notes = Vec::new();
+    let mut directives: Vec<Directive> = order
+        .iter()
+        .filter_map(|node| {
+            let body = node.comment()?;
+            let range = node.source_range()?;
+            // A real `<!-- -->` comment, not a `<!x>` read as one.
+            src.get(range.clone())?.starts_with("<!--").then_some(())?;
+            Directive::parse(body, range.start, range.end, &mut notes)
+        })
+        .collect();
+    if directives.is_empty() {
+        return raw;
+    }
+    // `domq-disable-next-line` comments by the line they cover.
+    let mut next_line: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, d) in directives.iter().enumerate() {
+        if d.kind == DirectiveKind::NextLine {
+            let (line, _) = index.line_col(d.end.saturating_sub(1));
+            next_line.entry(line + 1).or_default().push(i);
+        }
+    }
+
+    // The regions open at the current finding: a `domq-disable` of every
+    // rule (with the rules enabled again since), and of single rules, each
+    // with the directive and the slot it marks as used.
+    let mut all: Option<usize> = None;
+    let mut enabled_again: HashSet<&str> = HashSet::new();
+    let mut off: HashMap<&str, (usize, usize)> = HashMap::new();
+    let mut applied = 0;
+    let mut kept = Vec::with_capacity(raw.len());
+    for f in raw {
+        while let Some(d) = directives.get(applied).filter(|d| d.at < f.at) {
+            match d.kind {
+                DirectiveKind::NextLine => {}
+                DirectiveKind::Disable if d.all => {
+                    all = Some(applied);
+                    enabled_again.clear();
+                }
+                DirectiveKind::Disable => {
+                    for (slot, &rule) in d.rules.iter().enumerate() {
+                        off.insert(rule, (applied, slot));
+                        enabled_again.remove(rule);
+                    }
+                }
+                DirectiveKind::Enable if d.all => {
+                    all = None;
+                    enabled_again.clear();
+                    off.clear();
+                }
+                DirectiveKind::Enable => {
+                    for &rule in &d.rules {
+                        off.remove(rule);
+                        if all.is_some() {
+                            enabled_again.insert(rule);
+                        }
+                    }
+                }
+            }
+            applied += 1;
+        }
+        let (line, _) = index.line_col(f.at);
+        let by = next_line
+            .get(&line)
+            .and_then(|list| {
+                list.iter()
+                    .find_map(|&d| Some((d, directives.get(d)?.slot(f.rule)?)))
+            })
+            .or_else(|| off.get(f.rule).copied())
+            .or_else(|| {
+                all.filter(|_| !enabled_again.contains(f.rule))
+                    .map(|d| (d, 0))
+            });
+        match by.and_then(|(d, slot)| directives.get_mut(d)?.used.get_mut(slot)) {
+            Some(used) => *used = true,
+            None => kept.push(f),
+        }
+    }
+
+    for d in &directives {
+        if d.kind == DirectiveKind::Enable {
+            continue;
+        }
+        let keyword = d.kind.keyword();
+        if d.all {
+            if d.used.first() == Some(&false) {
+                notes.push(Raw::new(
+                    d.at,
+                    Level::Note,
+                    "unused-suppression",
+                    format!("{keyword} suppresses nothing"),
+                ));
+            }
+            continue;
+        }
+        for (rule, used) in d.rules.iter().zip(&d.used) {
+            if !used {
+                notes.push(Raw::new(
+                    d.at,
+                    Level::Note,
+                    "unused-suppression",
+                    format!("{keyword} {rule} suppresses nothing"),
+                ));
+            }
+        }
+    }
+    kept.extend(notes);
+    kept
 }
 
 // --- element checks ---------------------------------------------------------
@@ -2922,6 +3243,177 @@ mod tests {
     }
 
     #[test]
+    fn suppress_the_next_line() {
+        let html = "<!-- domq-disable-next-line img-alt -->\n<img src=a><img src=b>\n<img src=c>";
+        assert_eq!(rules(html), [(3, 1, "img-alt")]);
+        // Several rules, commas or spaces, a reason after `--`; none: all.
+        assert_eq!(
+            rules(
+                "<!--domq-disable-next-line img-alt,empty-link  heading-order -- legacy -->\n\
+                 <a href=/><img src=a></a><h1>a</h1><h3>b</h3>"
+            ),
+            []
+        );
+        assert_eq!(
+            rules(
+                "<!-- domq-disable-next-line -->\n<a href=/></a><button></button>\n<button></button>"
+            ),
+            [(3, 1, "empty-button")]
+        );
+        // The line after the comment's last line, wherever it starts.
+        assert_eq!(
+            rules("<p>x</p> <!--\n domq-disable-next-line\n empty-link -->\n<a href=/></a>"),
+            []
+        );
+        // A finding is where its element starts: an element that starts on
+        // the line before is not covered.
+        assert_eq!(
+            rules("<a href=/\n><!-- domq-disable-next-line empty-link -->\n</a>"),
+            [(1, 1, "empty-link"), (2, 2, "unused-suppression")]
+        );
+    }
+
+    #[test]
+    fn suppress_a_region() {
+        let html = "<!-- domq-disable img-alt -->\n<img src=a>\n<img src=b>\n\
+                    <!-- domq-enable img-alt -->\n<img src=c>";
+        assert_eq!(rules(html), [(5, 1, "img-alt")]);
+        // Without an enable, to the end of the file; end-of-input findings too.
+        assert_eq!(
+            rules("<div>\n<!-- domq-disable -->\n<img src=a><button></button>"),
+            [(1, 1, "unclosed-element")]
+        );
+        assert_eq!(rules("<!-- domq-disable -->\n<div><img src=a>"), []);
+        // Enabling one rule inside a region of every rule, then all.
+        assert_eq!(
+            rules(
+                "<!-- domq-disable -->\n<img src=a><button></button>\n\
+                 <!-- domq-enable empty-button -->\n<img src=b><button></button>\n\
+                 <!-- domq-enable -->\n<img src=c>"
+            ),
+            [(4, 12, "empty-button"), (6, 1, "img-alt")]
+        );
+        // Regions per rule end separately.
+        assert_eq!(
+            rules(
+                "<!-- domq-disable img-alt empty-button -->\n<img src=a><button></button>\n\
+                 <!-- domq-enable empty-button -->\n<img src=b><button></button>"
+            ),
+            [(4, 12, "empty-button")]
+        );
+        // `domq-enable` with nothing disabled does nothing.
+        assert_eq!(
+            rules("<!-- domq-enable -->\n<img src=a>"),
+            [(2, 1, "img-alt")]
+        );
+        // Only `domq-` comments in `<!-- -->` count, and only whole words.
+        for html in [
+            "<!-- domq-disabled -->\n<img src=a>",
+            "<!-- note: domq-disable -->\n<img src=a>",
+            "<p title='<!-- domq-disable -->'></p>\n<img src=a>",
+            "<script>// <!-- domq-disable --></script>\n<img src=a>",
+        ] {
+            assert_eq!(rules(html), [(2, 1, "img-alt")], "{html}");
+        }
+    }
+
+    #[test]
+    fn unused_suppressions_are_notes() {
+        assert_eq!(
+            report(
+                "<!-- domq-disable-next-line img-alt, empty-link -->\n<img src=a>\n\
+                 <!-- domq-disable heading-order -->\n<p>x</p>\n<!-- domq-disable -->"
+            ),
+            [
+                (
+                    1,
+                    1,
+                    Level::Note,
+                    "unused-suppression",
+                    "domq-disable-next-line empty-link suppresses nothing".to_string()
+                ),
+                (
+                    3,
+                    1,
+                    Level::Note,
+                    "unused-suppression",
+                    "domq-disable heading-order suppresses nothing".to_string()
+                ),
+                (
+                    5,
+                    1,
+                    Level::Note,
+                    "unused-suppression",
+                    "domq-disable suppresses nothing".to_string()
+                ),
+            ]
+        );
+        let messages = |html: &str| -> Vec<String> { findings(html).map(|f| f.message).collect() };
+        assert_eq!(
+            messages("<!-- domq-disable img-alts -->\n<!-- domq-enable foo, bar, baz, qux -->"),
+            [
+                "domq-disable names unknown rule \"img-alts\" (did you mean \"img-alt\"?)",
+                "domq-enable names unknown rules \"foo\", \"bar\", \"baz\" and 1 more",
+            ]
+        );
+        // Only unknown names: it suppresses nothing (it is not "every rule").
+        assert_eq!(
+            rules("<!-- domq-disable-next-line nope -->\n<img src=a>"),
+            [(1, 1, "unused-suppression"), (2, 1, "img-alt")]
+        );
+        // A suppression that covers a finding is used, whatever --allow says
+        // later: whether it is used depends on the file alone.
+        assert_eq!(
+            rules("<!-- domq-disable-next-line img-dimensions -->\n<img alt=''>"),
+            []
+        );
+        // Many comments and findings: one pass.
+        let many = "<!-- domq-disable-next-line img-alt -->\n<img src=a>\n".repeat(20_000);
+        assert_eq!(rules(&many), []);
+        let many = "<!-- domq-disable img-alt --><img src=a><!-- domq-enable -->".repeat(20_000);
+        assert_eq!(rules(&many), []);
+    }
+
+    #[test]
+    fn config_files() {
+        assert_eq!(
+            parse_config(
+                "\u{feff}# levels\n\nimg-alt = off\n  heading-order=ERROR # strict\n\
+                 button-type = warning\nimg-alt = note\n"
+            ),
+            Ok(vec![
+                ("img-alt", None),
+                ("heading-order", Some(Level::Error)),
+                ("button-type", Some(Level::Warning)),
+                ("img-alt", Some(Level::Note)),
+            ])
+        );
+        assert_eq!(parse_config(""), Ok(vec![]));
+        assert_eq!(
+            parse_config("img-alt = off\nimg-alts = off"),
+            Err((
+                2,
+                "unknown lint rule 'img-alts' (did you mean 'img-alt'?)".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_config("img-alt = warn"),
+            Err((
+                1,
+                "level must be off, note, warning or error, not 'warn'".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_config("\n\nimg-alt off"),
+            Err((3, "expected 'RULE = LEVEL', not 'img-alt off'".to_string()))
+        );
+        assert_eq!(
+            unknown_rule(&"x".repeat(100)),
+            format!("unknown lint rule '{}…'", "x".repeat(40))
+        );
+    }
+
+    #[test]
     fn omitted_optional_end_tags_are_notes() {
         let html = "<ul><li>a<li>b</ul>\n<table><tr><td>1<td>2</table><p>x<div></div>";
         let got = report(html);
@@ -3064,7 +3556,8 @@ mod tests {
                     <a href=#no>n</a><input><iframe></iframe><a href=/><button>b</button></a>\
                     <p role=buton aria-labeledby=x tabindex=1>p</p><table><tr><td>1<td>2<tr>\
                     <td>3<td>4</table><center>c</center><form><button>f</button></form>\
-                    <a href=https://example.com/ target=_blank>e</a><![CDATA[x<div><x";
+                    <a href=https://example.com/ target=_blank>e</a>\
+                    <!-- domq-disable-next-line img-alt --><![CDATA[x<div><x";
         let mut seen: Vec<&str> = Vec::new();
         for f in (0..=html.len())
             .filter_map(|end| html.get(..end))

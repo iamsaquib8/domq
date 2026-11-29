@@ -749,7 +749,8 @@ const TOOLS: &[Tool] = &[
             lang or title, nested interactive elements, invalid ARIA roles and attributes, \
             duplicate ids, references to ids that do not exist, skipped heading levels, \
             obsolete elements, and unclosed or mis-nested tags. Each finding has a line, \
-            column, level, rule and message.",
+            column, level, rule and message. <!-- domq-disable-next-line RULE --> and \
+            <!-- domq-disable RULE --> ... <!-- domq-enable --> comments suppress findings.",
         input: concat!(
             r#"{"type":"object","properties":{"#,
             html_arg!(),
@@ -1618,6 +1619,15 @@ mod tests {
             lint.to_json()
         );
         assert!(lint.to_json().contains("img-alt"));
+        // Inline suppressions apply here too.
+        let lint = call(
+            "lint",
+            r#"{"html":"<!-- domq-disable-next-line img-alt -->\n<img src=a width=1 height=1>"}"#,
+        );
+        assert_eq!(
+            text_of(&lint),
+            r#"{"errors":0,"warnings":0,"notes":0,"findings":[]}"#
+        );
     }
 
     /// Without `base_url`, an absolute `<base href>` resolves URLs in every
