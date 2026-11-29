@@ -334,6 +334,36 @@ pub enum Command {
     Version,
 }
 
+impl Command {
+    /// Whether the command reads its input from stdin without having been
+    /// told to: no input file was named (an explicit `-` asks for stdin).
+    /// `domq mcp` speaks its protocol on stdin, so it is not "input" here.
+    pub fn reads_stdin_implicitly(&self) -> bool {
+        match self {
+            Command::Run(opts) => opts.input.is_none(),
+            Command::Lint(opts) => opts.files.is_empty(),
+            _ => false,
+        }
+    }
+}
+
+/// When `cmd` would wait for input on an interactive terminal, the usage
+/// hint to print instead (a bare `domq p` would otherwise sit there, silent,
+/// until Ctrl-D).
+pub fn terminal_input_hint(cmd: &Command, stdin_is_terminal: bool) -> Option<ArgError> {
+    if !stdin_is_terminal || !cmd.reads_stdin_implicitly() {
+        return None;
+    }
+    Some(match cmd {
+        Command::Lint(_) => ArgError::lint(
+            "no input: name the files to check or pipe HTML in ('-' reads the terminal)".into(),
+        ),
+        _ => ArgError::new(
+            "no input: pipe HTML in or use -f FILE ('-f -' reads the terminal)".into(),
+        ),
+    })
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ArgError {
     message: String,
@@ -991,6 +1021,37 @@ mod tests {
         assert_eq!(err.help, "domq lint --help");
         // Only the first argument names the subcommand.
         assert_eq!(run(&["-c", "lint"]).selector, "lint");
+    }
+
+    #[test]
+    fn terminal_stdin_gets_a_hint_instead_of_a_hang() {
+        let hint = |args: &[&str], tty: bool| {
+            let cmd = try_run(args).expect("parses");
+            terminal_input_hint(&cmd, tty).map(|e| e.help)
+        };
+        // Reading stdin implicitly: a hint on a terminal, never on a pipe.
+        for args in [&["p"][..], &[], &["-t", "h1"], &["--meta"]] {
+            assert_eq!(hint(args, true), Some("domq --help"), "{args:?}");
+            assert_eq!(hint(args, false), None, "{args:?}");
+        }
+        assert_eq!(hint(&["lint"], true), Some("domq lint --help"));
+        assert_eq!(hint(&["lint", "-q"], false), None);
+        // A named input, or an explicit '-', is not waiting by accident.
+        for args in [
+            &["-f", "page.html", "p"][..],
+            &["-f", "-", "p"],
+            &["--filename=-"],
+            &["lint", "a.html"],
+            &["lint", "-"],
+            // These never read input.
+            &["--help"],
+            &["-V"],
+            &["lint", "--help"],
+            &["mcp"],
+            &["mcp", "--help"],
+        ] {
+            assert_eq!(hint(args, true), None, "{args:?}");
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ mod mcp;
 mod pretty;
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use domq::{Dom, NodeId, NodeRef, Selector};
@@ -47,7 +47,13 @@ struct Output {
 }
 
 fn main() -> ExitCode {
-    let opts = match args::parse(std::env::args_os().skip(1)) {
+    let command = args::parse(std::env::args_os().skip(1)).and_then(|cmd| {
+        match args::terminal_input_hint(&cmd, io::stdin().is_terminal()) {
+            Some(hint) => Err(hint),
+            None => Ok(cmd),
+        }
+    });
+    let opts = match command {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Lint(opts)) => {
             let outcome = lint::run(&opts);
