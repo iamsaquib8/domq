@@ -89,8 +89,8 @@ DOCUMENT:
     -r, --remove-nodes <SEL>    Remove nodes matching SEL before selecting
                                 (repeatable)
         --main                  Keep only the main content (the article, without
-                                navigation, sidebars and footer); with none
-                                found, the document is empty and nothing matches
+                                navigation, sidebars and footer); on a page with
+                                nothing to read, nothing matches
     -b, --base <URL>            Resolve relative href/src/... URLs against URL
     -B, --detect-base           Use the document's <base href>, itself resolved
                                 against --base (falls back to --base)

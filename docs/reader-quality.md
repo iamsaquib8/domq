@@ -14,7 +14,7 @@ not edit: CI regenerates it and fails when the scores change. -->
 domq's rows are measured on the commit this report was generated from
 (released versions are noted in the changelog). What is scored: the text of
 `main_content()`, or of the whole page when it
-finds no container (`domq --main -t` prints nothing then). The published rows are copied
+finds no container (as `domq --main -t` does, except that it prints nothing for a page with nothing to read). The published rows are copied
 from each benchmark's README at the pinned commit; they were produced by the
 benchmark maintainers with other tools' versions at the time, so read small
 differences with care.

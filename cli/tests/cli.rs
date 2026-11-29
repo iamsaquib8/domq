@@ -850,6 +850,20 @@ fn main_keeps_input_positions() {
 }
 
 #[test]
+fn main_keeps_a_document_that_is_the_content() {
+    // Paragraphs at the top level: `main_content()` is `None`, but there is
+    // something to read, so the whole document is kept.
+    let html = "<h1>Arena trees</h1>\
+        <p>An arena stores every node in one vector, and links them by index.</p>\
+        <p>Traversal is cheap, removal is a flag, and nothing is reference-counted.</p>";
+    let (out, _, code) = domq(&["--main", "--exit-status", "-t"], html);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("Arena trees\n\nAn arena"), "{out}");
+    assert!(out.contains("reference-counted"), "{out}");
+    assert_eq!(ok(&["--main", "-c", "p"], html), "2\n");
+}
+
+#[test]
 fn main_without_main_content_matches_nothing() {
     let nav = "<nav><a href=/>Home</a></nav>";
     let (out, err, code) = domq(&["--main", "--exit-status"], nav);

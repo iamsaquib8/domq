@@ -184,7 +184,8 @@ impl Dom {
     /// Returns `None` when no paragraph qualifies even with boilerplate allowed
     /// (an empty, links-only or garbage page), or when the best "container" is the
     /// document itself (paragraphs at the top level with no common parent
-    /// element). Use the whole document then. The chosen element is returned
+    /// element). Use the whole document then; [`Dom::has_main_content`] tells
+    /// the two cases apart. The chosen element is returned
     /// as is: boilerplate *inside* it (a share bar in an article) is not
     /// removed.
     ///
@@ -209,6 +210,37 @@ impl Dom {
     /// assert!(domq::parse("<nav><a href=/>Home</a></nav>").main_content().is_none());
     /// ```
     pub fn main_content(&self) -> Option<NodeRef<'_>> {
+        self.find_main_content().flatten()
+    }
+
+    /// Whether the page has main content to read: [`Dom::main_content`]
+    /// found an element, or the document itself holds the content
+    /// (paragraphs at the top level with no element around them, where
+    /// `main_content` returns `None`). `false` for an empty, links-only or
+    /// garbage page, where there is nothing to read.
+    ///
+    /// It tells apart the two reasons `main_content` returns `None`, for
+    /// example to print nothing instead of a page's navigation:
+    ///
+    /// ```
+    /// let nav = domq::parse("<nav><a href=/>Home</a> <a href=/blog>Blog</a></nav>");
+    /// assert!(nav.main_content().is_none());
+    /// assert!(!nav.has_main_content());
+    ///
+    /// let fragment = domq::parse(
+    ///     "<p>An arena stores every node in one vector, and links them by index.</p>\
+    ///      <p>Traversal is cheap, removal is a flag, and nothing is reference-counted.</p>",
+    /// );
+    /// assert!(fragment.main_content().is_none());
+    /// assert!(fragment.has_main_content());
+    /// ```
+    pub fn has_main_content(&self) -> bool {
+        self.find_main_content().is_some()
+    }
+
+    /// [`Dom::main_content`]'s search: `Some(None)` when the document itself
+    /// is the best container, `None` when no paragraph qualifies.
+    fn find_main_content(&self) -> Option<Option<NodeRef<'_>>> {
         let noscript = self.noscript_is_content();
         let order: Vec<NodeRef<'_>> = document_order(self).collect();
         let size = self.len();
@@ -351,13 +383,13 @@ impl Dom {
             }
         }
         if let [only] = bodies.as_slice() {
-            return Some(*only);
+            return Some(Some(*only));
         }
         if let [only] = articles.as_slice() {
-            return Some(*only);
+            return Some(Some(*only));
         }
         if let [only] = mains.as_slice() {
-            return Some(*only);
+            return Some(Some(*only));
         }
 
         // Steps 2 and 3: score paragraphs into their ancestors; the document
@@ -433,7 +465,9 @@ impl Dom {
                     }
                 }
             }
-            let mut winner = best?.0?;
+            let Some(mut winner) = best?.0 else {
+                return Some(None);
+            };
 
             // Step 4: widen to the whole article.
             while let Some(parent) = winner.parent() {
@@ -477,7 +511,7 @@ impl Dom {
                     _ => break,
                 }
             }
-            return Some(winner);
+            return Some(Some(winner));
         }
         None
     }

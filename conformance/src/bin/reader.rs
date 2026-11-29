@@ -6,7 +6,8 @@
 //! `fetch.sh` downloads them at the commit pinned in `READABILITY_COMMIT`.
 //!
 //! * **Main content**: the words of `Dom::main_content()` (the whole page when
-//!   it returns `None`; `domq --main` prints nothing then) against the words
+//!   it returns `None`, as `domq --main` does unless there is nothing to
+//!   read) against the words
 //!   of the expected article, both as `to_text`. Words are runs of letters and
 //!   digits, lower-cased, compared as bags: precision is the share of domq's
 //!   words that are in the article, recall the share of the article domq

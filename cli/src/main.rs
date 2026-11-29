@@ -120,10 +120,15 @@ fn run(opts: &Options) -> Result<Output, String> {
 
 /// `--main`: make the main content element the document's only top-level
 /// node. In place, rather than re-parsing its HTML, so nothing is parsed
-/// twice and `source_range`s still point into the input. Without main
-/// content, the document is emptied. Returns whether there was any.
+/// twice and `source_range`s still point into the input. When the document
+/// itself holds the content (paragraphs at the top level, with no element
+/// around them), it is kept whole. Without main content (a links-only or
+/// empty page), the document is emptied. Returns whether there was any.
 fn narrow_to_main(dom: &mut Dom) -> bool {
     let main = dom.main_content().map(|m| m.id());
+    if main.is_none() && dom.has_main_content() {
+        return true;
+    }
     if let (Some(main), Some(first)) = (main, dom.root().map(|r| r.id())) {
         // Out of its parent, to the top level (a no-op if it is `first`).
         dom.insert_before(first, main);
