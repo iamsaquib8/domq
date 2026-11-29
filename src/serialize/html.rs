@@ -145,14 +145,15 @@ fn write_open<'a>(
         NodeKind::Element { tag } => {
             out.push('<');
             out.push_str(tag);
+            // Always `name="value"`, as browsers serialize: the tree keeps
+            // `alt` and `alt=""` alike, and `alt=""` is the form that says
+            // "decorative" to linters. `disabled=""` is still `disabled`.
             for (k, v) in node.attributes() {
                 out.push(' ');
                 out.push_str(k);
-                if !v.is_empty() {
-                    out.push_str("=\"");
-                    escape_attr(out, v);
-                    out.push('"');
-                }
+                out.push_str("=\"");
+                escape_attr(out, v);
+                out.push('"');
             }
             out.push('>');
             if tags::is_void(tag) {

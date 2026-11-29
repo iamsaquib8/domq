@@ -68,13 +68,12 @@ fn line(out: &mut String, depth: usize, s: &str) {
 fn start_tag(n: NodeRef<'_>, tag: &str) -> String {
     let mut s = format!("<{tag}");
     for (k, v) in n.attributes() {
+        // `name="value"` even when empty, like `to_html` (`alt=""`, not `alt`).
         s.push(' ');
         s.push_str(k);
-        if !v.is_empty() {
-            s.push_str("=\"");
-            s.push_str(&v.replace('&', "&amp;").replace('"', "&quot;"));
-            s.push('"');
-        }
+        s.push_str("=\"");
+        s.push_str(&v.replace('&', "&amp;").replace('"', "&quot;"));
+        s.push('"');
     }
     s.push('>');
     s

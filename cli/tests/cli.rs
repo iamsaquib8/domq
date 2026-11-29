@@ -364,6 +364,11 @@ fn pretty_output() {
         ok(&["-p", "ul"], PAGE),
         "<ul>\n  <li>one</li>\n  <li>two</li>\n</ul>\n"
     );
+    // Empty values keep their `=""`, as in `to_html` (#38).
+    assert_eq!(
+        ok(&["-p"], "<div><img src=a.png alt=''><input disabled></div>"),
+        "<div>\n  <img src=\"a.png\" alt=\"\">\n  <input disabled=\"\">\n</div>\n"
+    );
 }
 
 #[test]

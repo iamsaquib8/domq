@@ -11,6 +11,7 @@ fn roundtrip_is_idempotent() {
         "<a href=\"/x?y=1&amp;z=2\">l</a>",
         "<!doctype html><!-- c --><p>x</p>",
         "<input type=\"text\" disabled required>",
+        "<img src=\"a.png\" alt=\"\"><input value=\"\"><div class>x</div>",
         "<script>if (a < b && c > d) x('<p>');</script>",
         "<style>a::before{content:'<'}</style>",
     ];
@@ -34,9 +35,22 @@ fn void_elements_have_no_close_tag() {
 }
 
 #[test]
-fn boolean_attributes_render_without_value() {
+fn empty_attribute_values_are_written_with_quotes() {
+    // `alt=""` marks a decorative image; a bare `alt` reads as missing alt
+    // text to linters. Like browsers, every attribute gets `="…"` (#38).
+    let dom = parse("<img src=\"a.png\" alt=\"\"><input value=''><div class>x</div>");
+    assert_eq!(
+        dom.to_html(),
+        r#"<img src="a.png" alt=""><input value=""><div class="">x</div>"#
+    );
+    // Boolean attributes mean the same either way.
     let dom = parse("<input disabled required type=text>");
-    assert_eq!(dom.to_html(), "<input disabled required type=\"text\">");
+    assert_eq!(
+        dom.to_html(),
+        r#"<input disabled="" required="" type="text">"#
+    );
+    let html = dom.to_html();
+    assert_eq!(parse(&html).to_html(), html);
 }
 
 #[test]

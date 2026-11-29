@@ -13,7 +13,7 @@ expression: parse(html).to_html()
   <!-- main content -->
   <h1 id="title">Hello — world © 2026</h1>
   <a href="/path?x=1&amp;y=2" data-id="42">link</a>
-  <input type="text" disabled required>
+  <input type="text" disabled="" required="">
   <script>if (a < b && c > 0) { render("<div>"); }</script>
 </body>
 </html>
