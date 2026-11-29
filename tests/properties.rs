@@ -90,4 +90,29 @@ proptest! {
         prop_assert!(line >= 1 && col >= 1);
         prop_assert!(line <= s.len() + 1 && col <= s.chars().count() + 1);
     }
+
+    /// `LineIndex` gives what `line_col` gives at every offset, including
+    /// past the end and inside characters, on lines longer than its 256-byte
+    /// blocks of character counts.
+    #[test]
+    fn line_index_agrees_with_line_col(
+        s in prop_oneof![
+            ".{0,64}",
+            "[a\r\n\t é😀]{0,64}",
+            proptest::collection::vec(
+                prop_oneof![
+                    8 => "[a-z<> ]{1,40}",
+                    3 => "[é€😀ж]{1,20}",
+                    2 => proptest::sample::select(&["\n", "\r", "\r\n", "\n\r"][..]).prop_map(String::from),
+                ],
+                0..40,
+            ).prop_map(|parts| parts.concat()),
+        ],
+    ) {
+        let index = domq::LineIndex::new(&s);
+        for byte in 0..=s.len() + 2 {
+            prop_assert_eq!(index.line_col(byte), domq::line_col(&s, byte), "byte {} of {:?}", byte, s);
+        }
+        prop_assert_eq!(index.line_col(usize::MAX), domq::line_col(&s, usize::MAX));
+    }
 }

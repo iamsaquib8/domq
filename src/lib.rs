@@ -75,7 +75,8 @@
 //! [`Dom::replace_with`] and friends) and edits by selector
 //! ([`Dom::remove_matching`], [`Dom::strip_tags`]).
 //! Parsed nodes also remember where they came from:
-//! [`NodeRef::source_range`] plus [`line_col`].
+//! [`NodeRef::source_range`] plus [`line_col`] (or a [`LineIndex`] for many
+//! lookups into one source).
 //!
 //! ```
 //! let src = "<p>Hello <b>world</b></p>";
@@ -305,7 +306,7 @@ pub use error::{ErrorKind, ParseError};
 pub use events::{Event, Events};
 pub use extract::{Link, Metadata, OutlineNode, PageOutline, Resource, to_csv};
 pub use node::{NodeId, NodeKind};
-pub use source::line_col;
+pub use source::{LineIndex, line_col};
 pub use token::{AttrValue, Token};
 pub use tokenizer::Tokenizer;
 pub use tree::{Descendants, Dom, NodeIterExt, NodeRef};
