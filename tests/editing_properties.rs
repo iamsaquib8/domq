@@ -103,6 +103,10 @@ enum Op {
     CreateText(String),
     AppendChild(usize, usize),
     InsertBefore(usize, usize),
+    InsertAfter(usize, usize),
+    PrependChild(usize, usize),
+    AppendRoot(usize),
+    ReplaceWith(usize, usize),
     Wrap(usize, &'static str),
     Unwrap(usize),
 }
@@ -122,6 +126,10 @@ fn op() -> impl Strategy<Value = Op> {
         text().prop_map(Op::CreateText),
         (i(), i()).prop_map(|(a, b)| Op::AppendChild(a, b)),
         (i(), i()).prop_map(|(a, b)| Op::InsertBefore(a, b)),
+        (i(), i()).prop_map(|(a, b)| Op::InsertAfter(a, b)),
+        (i(), i()).prop_map(|(a, b)| Op::PrependChild(a, b)),
+        i().prop_map(Op::AppendRoot),
+        (i(), i()).prop_map(|(a, b)| Op::ReplaceWith(a, b)),
         (i(), tag()).prop_map(|(a, t)| Op::Wrap(a, t)),
         i().prop_map(Op::Unwrap),
     ]
@@ -213,6 +221,20 @@ fn check(dom: &Dom, known: &mut Vec<NodeId>) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// Whether `id` has a place to insert next to: a parent, or the top level.
+fn has_place(dom: &Dom, id: NodeId) -> bool {
+    dom.get(id)
+        .is_some_and(|n| n.parent().is_some() || !n.is_detached())
+}
+
+/// Whether `id` is `node` or inside it.
+fn within(dom: &Dom, id: NodeId, node: NodeId) -> bool {
+    id == node
+        || dom
+            .get(id)
+            .is_some_and(|n| n.ancestors().take(dom.len()).any(|a| a.id() == node))
+}
+
 fn apply(dom: &mut Dom, known: &mut Vec<NodeId>, op: &Op) {
     // Targets are picked among every node seen so far, attached or not.
     let at = |i: usize| known[i % known.len()];
@@ -259,6 +281,88 @@ fn apply(dom: &mut Dom, known: &mut Vec<NodeId>, op: &Op) {
         }
         Op::InsertBefore(a, b) => {
             dom.insert_before(at(a), at(b));
+            vec![]
+        }
+        Op::InsertAfter(a, b) => {
+            let (reference, node) = (at(a), at(b));
+            let html = dom.to_html();
+            let possible =
+                node != reference && has_place(dom, reference) && !within(dom, reference, node);
+            let next = dom
+                .get(reference)
+                .and_then(|n| n.next_sibling())
+                .map(|n| n.id());
+            assert_eq!(dom.insert_after(reference, node), possible);
+            if possible {
+                let n = dom.get(node).unwrap();
+                assert_eq!(n.prev_sibling().map(|p| p.id()), Some(reference));
+                let r = dom.get(reference).unwrap();
+                assert_eq!(n.parent().map(|p| p.id()), r.parent().map(|p| p.id()));
+                assert_eq!(n.is_detached(), r.is_detached());
+                // The old next sibling follows, unless it was `node` itself.
+                if next != Some(node) {
+                    assert_eq!(n.next_sibling().map(|s| s.id()), next);
+                }
+            } else {
+                assert_eq!(dom.to_html(), html);
+            }
+            vec![]
+        }
+        Op::PrependChild(a, b) => {
+            let (parent, child) = (at(a), at(b));
+            let html = dom.to_html();
+            if dom.prepend_child(parent, child) {
+                let p = dom.get(parent).unwrap();
+                assert_eq!(p.first_child().map(|c| c.id()), Some(child));
+                assert_eq!(dom.get(child).unwrap().is_detached(), p.is_detached());
+            } else {
+                assert_eq!(dom.to_html(), html);
+                // Only into itself, or into what cannot have children (the
+                // void elements `tag()` and `html()` make are <br> and <img>).
+                let p = dom.get(parent).unwrap();
+                let container = p.tag_name().is_some_and(|t| !matches!(t, "br" | "img"));
+                assert!(
+                    within(dom, parent, child) || !container,
+                    "refused for no reason"
+                );
+            }
+            vec![]
+        }
+        Op::AppendRoot(a) => {
+            let node = at(a);
+            assert!(dom.append_root(node));
+            assert_eq!(dom.roots().last().map(|r| r.id()), Some(node));
+            assert!(!dom.get(node).unwrap().is_detached());
+            vec![]
+        }
+        Op::ReplaceWith(a, b) => {
+            let (old, new) = (at(a), at(b));
+            let html = dom.to_html();
+            let possible = new != old && has_place(dom, old) && !within(dom, old, new);
+            let o = dom.get(old).unwrap();
+            let place = (
+                o.parent().map(|p| p.id()),
+                o.is_detached(),
+                o.prev_sibling().map(|s| s.id()).filter(|&s| s != new),
+                o.next_sibling().map(|s| s.id()).filter(|&s| s != new),
+            );
+            assert_eq!(dom.replace_with(old, new), possible);
+            if possible {
+                let o = dom.get(old).unwrap();
+                assert!(o.is_detached() && o.parent().is_none());
+                assert!(o.prev_sibling().is_none() && o.next_sibling().is_none());
+                let n = dom.get(new).unwrap();
+                assert_eq!(n.parent().map(|p| p.id()), place.0);
+                assert_eq!(n.is_detached(), place.1);
+                if let Some(prev) = place.2 {
+                    assert_eq!(n.prev_sibling().map(|s| s.id()), Some(prev));
+                }
+                if let Some(next) = place.3 {
+                    assert_eq!(n.next_sibling().map(|s| s.id()), Some(next));
+                }
+            } else {
+                assert_eq!(dom.to_html(), html);
+            }
             vec![]
         }
         Op::Wrap(a, t) => {
@@ -511,6 +615,10 @@ enum NoscriptOp {
     InsertHtmlAfter(usize, &'static str),
     CreateNoscript(usize, usize),
     Move(usize, usize),
+    MoveAfter(usize, usize),
+    MoveFirst(usize, usize),
+    MoveToEnd(usize),
+    ReplaceWith(usize, usize),
     SetHidden(usize, bool),
 }
 
@@ -537,6 +645,10 @@ fn noscript_op() -> impl Strategy<Value = NoscriptOp> {
         (i(), fragment()).prop_map(|(a, h)| NoscriptOp::InsertHtmlAfter(a, h)),
         (i(), i()).prop_map(|(a, b)| NoscriptOp::CreateNoscript(a, b)),
         (i(), i()).prop_map(|(a, b)| NoscriptOp::Move(a, b)),
+        (i(), i()).prop_map(|(a, b)| NoscriptOp::MoveAfter(a, b)),
+        (i(), i()).prop_map(|(a, b)| NoscriptOp::MoveFirst(a, b)),
+        i().prop_map(NoscriptOp::MoveToEnd),
+        (i(), i()).prop_map(|(a, b)| NoscriptOp::ReplaceWith(a, b)),
         (i(), any::<bool>()).prop_map(|(a, h)| NoscriptOp::SetHidden(a, h)),
     ]
 }
@@ -570,6 +682,10 @@ fn apply_noscript(dom: &mut Dom, op: &NoscriptOp) {
             }
         }
         NoscriptOp::Move(a, b) => drop(dom.append_child(el(a), any(b))),
+        NoscriptOp::MoveAfter(a, b) => drop(dom.insert_after(any(a), any(b))),
+        NoscriptOp::MoveFirst(a, b) => drop(dom.prepend_child(el(a), any(b))),
+        NoscriptOp::MoveToEnd(a) => drop(dom.append_root(any(a))),
+        NoscriptOp::ReplaceWith(a, b) => drop(dom.replace_with(any(a), any(b))),
         NoscriptOp::SetHidden(a, true) => dom.set_attr(el(a), "hidden", ""),
         NoscriptOp::SetHidden(a, false) => dom.remove_attr(el(a), "hidden"),
     }

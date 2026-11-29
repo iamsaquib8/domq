@@ -33,8 +33,32 @@ assert_eq!(
 ```
 
 Also available: `remove_attr`, `set_text`, `create_element`, `create_text`,
-`append_child`, `insert_before`, `wrap`, `unwrap`, `prepend_html`,
-`insert_html_before` and `insert_html_after`.
+`wrap`, `unwrap`, `prepend_html`, `insert_html_before` and
+`insert_html_after`.
+
+Nodes move with `append_child`, `prepend_child`, `insert_before`,
+`insert_after`, `append_root` (to the end of the top level) and
+`replace_with`. The node may come from anywhere: a created node, a removed
+one, or one elsewhere in the document. Each returns `false` and changes
+nothing when the move is impossible, such as putting a node inside itself:
+
+```rust
+# extern crate domq;
+let mut dom = domq::parse("<h1>Title</h1><p>Body <span>old</span></p><hr>");
+let h1 = dom.find_by_tag("h1").next().unwrap().id();
+let hr = dom.find_by_tag("hr").next().unwrap().id();
+assert!(dom.insert_after(h1, hr));
+
+let span = dom.find_by_tag("span").next().unwrap().id();
+let em = dom.create_element("em").unwrap();
+let text = dom.create_text("new");
+dom.append_child(em, text);
+assert!(dom.replace_with(span, em));
+
+let p = dom.find_by_tag("p").next().unwrap().id();
+assert!(!dom.append_child(em, p)); // <p> contains <em>: refused
+assert_eq!(dom.to_html(), "<h1>Title</h1><hr><p>Body <em>new</em></p>");
+```
 
 Serialization: `dom.to_html()` (the repaired document: every element closed
 and properly nested), `node.outer_html()` and `node.inner_html()`,

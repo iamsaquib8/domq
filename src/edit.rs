@@ -135,6 +135,16 @@ impl Dom {
         true
     }
 
+    /// `before`, or — when that is `node` itself — the node after it, so that
+    /// placing `node` before the result leaves it where it already is.
+    fn before_other_than(&self, before: Option<NodeId>, node: NodeId) -> Option<NodeId> {
+        if before == Some(node) {
+            self.node(node).and_then(|n| n.next_sibling)
+        } else {
+            before
+        }
+    }
+
     /// Parse `html` and insert its top-level nodes into `parent` before
     /// `before`, in order.
     ///
@@ -594,6 +604,121 @@ impl Dom {
             Some(parent) => self.place(node, parent, Some(reference)),
             None => false,
         }
+    }
+
+    /// Move `node` (with its subtree) to just after `reference`, as its
+    /// sibling — at the top level if `reference` is a top-level node.
+    ///
+    /// The mirror of [`Dom::insert_before`], with the same rules: `node` may
+    /// come from anywhere, and the call returns `false` and changes nothing if
+    /// `reference` is detached with no parent, if `node` is `reference`, or if
+    /// `node` contains `reference` (a cycle). A `node` already just after
+    /// `reference` stays there (and `true` is returned).
+    ///
+    /// ```
+    /// let mut dom = domq::parse("<h1>Title</h1><p>Body</p><hr>");
+    /// let h1 = dom.root().unwrap().id();
+    /// let hr = dom.find_by_tag("hr").next().unwrap().id();
+    /// assert!(dom.insert_after(h1, hr));
+    /// assert_eq!(dom.to_html(), "<h1>Title</h1><hr><p>Body</p>");
+    ///
+    /// let mut dom = domq::parse("<div><p>x</p></div>");
+    /// let div = dom.root().unwrap().id();
+    /// let p = dom.find_by_tag("p").next().unwrap().id();
+    /// assert!(!dom.insert_after(p, div)); // <div> contains <p>: refused
+    /// ```
+    pub fn insert_after(&mut self, reference: NodeId, node: NodeId) -> bool {
+        if node == reference {
+            return false;
+        }
+        let Some(parent) = self.container(reference) else {
+            return false;
+        };
+        let next = self.node(reference).and_then(|n| n.next_sibling);
+        let before = self.before_other_than(next, node);
+        self.place(node, parent, before)
+    }
+
+    /// Move `child` (with its subtree) to the start of `parent`'s children.
+    ///
+    /// The mirror of [`Dom::append_child`], with the same rules: `child` may
+    /// come from anywhere, a detached `parent` leaves it detached, and the
+    /// call returns `false` and changes nothing if `parent` cannot have
+    /// children or if `parent` is `child` or inside it (a cycle).
+    ///
+    /// ```
+    /// let mut dom = domq::parse("<ul><li>b</li><li>a</li></ul>");
+    /// let ul = dom.root().unwrap().id();
+    /// let a = dom.find_by_tag("li").nth(1).unwrap().id();
+    /// assert!(dom.prepend_child(ul, a));
+    /// assert_eq!(dom.to_html(), "<ul><li>a</li><li>b</li></ul>");
+    /// assert!(!dom.prepend_child(a, ul)); // the <ul> contains it: refused
+    /// ```
+    pub fn prepend_child(&mut self, parent: NodeId, child: NodeId) -> bool {
+        if self.shape(parent) != Some(Shape::Container) {
+            return false;
+        }
+        let first = self.node(parent).and_then(|n| n.first_child);
+        let before = self.before_other_than(first, child);
+        self.place(child, Some(parent), before)
+    }
+
+    /// Move `node` (with its subtree) to the end of the top level, after the
+    /// last top-level node: the one place [`Dom::append_child`] (which needs
+    /// a parent) and [`Dom::insert_before`] (which needs a node to go before)
+    /// cannot reach, for instance in an empty document.
+    ///
+    /// Like `append_child`, `node` may come from anywhere: a created node, a
+    /// removed one, or one elsewhere in the document. Its subtree is part of
+    /// the document afterwards. Returns `false` only for an unknown id: no
+    /// top-level position can make a cycle.
+    ///
+    /// ```
+    /// let mut dom = domq::parse("<main><footer>f</footer><p>x</p></main>");
+    /// let footer = dom.find_by_tag("footer").next().unwrap().id();
+    /// assert!(dom.append_root(footer));
+    /// assert_eq!(dom.to_html(), "<main><p>x</p></main><footer>f</footer>");
+    ///
+    /// let mut dom = domq::parse("");
+    /// let p = dom.create_element("p").unwrap();
+    /// assert!(dom.append_root(p));
+    /// assert_eq!(dom.to_html(), "<p></p>");
+    /// ```
+    pub fn append_root(&mut self, node: NodeId) -> bool {
+        self.place(node, None, None)
+    }
+
+    /// Put `new` (with its subtree) in `old`'s place and remove `old`, which
+    /// — like any removed node (see [`Dom::remove`]) — stays valid and can be
+    /// inserted again.
+    ///
+    /// `new` may come from anywhere, like [`Dom::append_child`]'s, including
+    /// from inside `old`: replacing an element by one of its own descendants
+    /// works. Returns `false` and changes nothing if `old` has no place (it is
+    /// detached with no parent), if `new` is `old`, or if `new` contains `old`
+    /// (a cycle). In a removed subtree, `new` ends up detached with it.
+    ///
+    /// ```
+    /// let mut dom = domq::parse("<p>Hi <span class=user>Ann</span></p>");
+    /// let span = dom.find_by_tag("span").next().unwrap().id();
+    /// let b = dom.create_element("b").unwrap();
+    /// let name = dom.get(span).unwrap().first_child().unwrap().id();
+    /// assert!(dom.append_child(b, name));
+    /// assert!(dom.replace_with(span, b));
+    /// assert_eq!(dom.to_html(), "<p>Hi <b>Ann</b></p>");
+    /// assert!(dom.get(span).unwrap().is_detached());
+    ///
+    /// let p = dom.root().unwrap().id();
+    /// assert!(!dom.replace_with(b, p)); // <p> contains <b>: refused
+    /// assert!(dom.replace_with(p, b)); // but <b> may replace its ancestor
+    /// assert_eq!(dom.to_html(), "<b>Ann</b>");
+    /// ```
+    pub fn replace_with(&mut self, old: NodeId, new: NodeId) -> bool {
+        if !self.insert_before(old, new) {
+            return false;
+        }
+        self.remove(old);
+        true
     }
 
     /// Wrap a node in a new `tag` element, which takes the node's place.
