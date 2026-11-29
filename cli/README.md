@@ -254,20 +254,37 @@ tests/pages/messy.html:7:54: warning: stray end tag with no matching open elemen
 | `empty-button` | error | `<button>` / `<input type=button>` with no text or accessible name |
 | `duplicate-id` | error | an `id` already used — reported where it repeats, naming the first use |
 | `missing-id-ref` | error | an `aria-labelledby`, `aria-describedby` or `<label for>` naming an `id` no element has |
+| `html-lang` | error | `<html>` without `lang`, or with one that is no language tag (`en_US`; `en-US` is right) |
+| `missing-title` | error | a document (it has `<html>`, `<head>` or a doctype) without a `<title>`, or with an empty one |
+| `form-label` | error | `<input>`, `<select>` or `<textarea>` without a `<label>` (around it or `for` its id), `aria-label`, `aria-labelledby`, `title` or `placeholder`; hidden, submit, reset, button and image inputs need none |
+| `iframe-title` | error | `<iframe>` / `<frame>` without a `title`, `aria-label` or `aria-labelledby` |
+| `nested-interactive` | error | a link, button, form control or element with `tabindex` inside `<a href>` or `<button>` |
+| `invalid-role` | error | a `role` with no valid ARIA role (WAI-ARIA, DPub and Graphics roles; abstract ones such as `widget` do not count, fallbacks after a valid one are fine) |
+| `invalid-aria-attr` | error | an `aria-*` attribute that ARIA does not define, with the likely one (`aria-labeledby` → `aria-labelledby`) |
 | `heading-order` | warning | a skipped heading level (`<h4>` right after `<h2>`) |
 | `missing-anchor` | warning | an in-page link (`href="#x"`) to no `id` or `<a name>` (`#`, `#top`, `#/routes` and pages with a `<base href>` are not checked) |
+| `positive-tabindex` | warning | a `tabindex` above 0, which moves the element ahead of the page's focus order |
+| `table-header` | warning | a `<table>` of two or more rows and columns with no `<th>` (`role=presentation` marks a layout table) |
+| `deprecated-element` | warning | an obsolete element (`<center>`, `<font>`, `<marquee>`, `<frame>`, `<tt>`, `<strike>`, …), with what to use instead; not inside SVG or MathML |
 | `unclosed-element` | warning | an element whose end tag HTML requires, closed by another tag or never closed |
 | `mismatched-end-tag` | warning | an end tag that also closed such elements (`<b><i>x</b>`) |
 | `stray-end-tag`, `unterminated-tag`, `unterminated-comment`, `unterminated-cdata`, `unexpected-eof`, `bogus-comment`, `unexpected-equals-sign`, `parse-error` | warning | other markup the parser recovered from |
 | `implicitly-closed` | note | an omitted *optional* end tag (`</li>`, `</p>`, `</td>`, …) — valid HTML |
 | `unknown-entity` | note | an `&name;` or `&#…` that is no character reference, left as written |
 | `missing-semicolon` | note | a character reference without its `;`, decoded anyway as browsers do (`&copy 2026`; also a URL in text: `?a=1&copy=2` reads as `?a=1©=2`) |
+| `img-dimensions` | note | `<img>` without `width` and `height` (attributes, or `width` / `height` / `aspect-ratio` in its `style`): the page shifts when it loads |
+| `button-type` | note | `<button>` in a form without `type` (or with an unknown one): it submits the form |
+| `target-blank` | note | `target=_blank` to an `http(s)` URL without `rel=noopener` or `noreferrer` (current browsers imply it; older ones let the new page navigate yours), or with `rel=opener` |
 
-Content inside a `hidden` or `aria-hidden="true"` element is skipped by the
-name, `alt` and heading checks (ids must still be unique), and `<template>`
-content is a separate fragment with its own ids and heading order. References
-may point into or out of templates (scripts stamp them into the page), and an
-`aria-labelledby` only names an element when one of its ids exists.
+Content inside a `hidden`, `aria-hidden="true"` or inline `display: none` /
+`visibility: hidden` element is skipped by the name, `alt`, label, title, size
+and heading checks (ids must still be unique, and markup rules such as
+`invalid-role` still apply), and `<template>` content is a separate fragment
+with its own ids and heading order. References may point into or out of
+templates (scripts stamp them into the page), and an `aria-labelledby` only
+names an element when one of its ids exists. `html-lang` and `missing-title`
+only check documents: a fragment without `<html>`, `<head>` or a doctype has
+neither.
 
 Every parse error the parser recovers from is reported; the source positions of
 the elements it closed decide whether it was valid HTML (a note) or a real
