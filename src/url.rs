@@ -369,13 +369,7 @@ impl<'a> Parts<'a> {
 /// Push `s` with each space as `%20`, as browsers encode spaces in the path,
 /// query and fragment.
 fn push_spaces_encoded(out: &mut String, s: &str) {
-    for c in s.chars() {
-        if c == ' ' {
-            out.push_str("%20");
-        } else {
-            out.push(c);
-        }
-    }
+    out.push_str(&s.replace(' ', "%20"));
 }
 
 /// `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`

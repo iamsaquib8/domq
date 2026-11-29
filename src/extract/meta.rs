@@ -398,15 +398,18 @@ impl<'a> Scan<'a> {
 /// relative one (`//…`, `/…`, `./…`, `../…`, `?…`, `#…`), or an address
 /// without a scheme (`www.example.com`, `example.com/author/alice`).
 fn is_link(value: &str) -> bool {
+    let b = value.as_bytes();
     value.contains("://")
-        || value.starts_with(['/', '?', '#'])
-        || value.starts_with("./")
-        || value.starts_with("../")
-        || (!value.contains(char::is_whitespace)
-            && (value.starts_with("www.")
-                || value
-                    .split_once('/')
-                    .is_some_and(|(host, _)| host.contains('.'))))
+        || matches!(
+            b,
+            [b'/' | b'?' | b'#', ..] | [b'.', b'/', ..] | [b'.', b'.', b'/', ..]
+        )
+        || (!b.iter().any(u8::is_ascii_whitespace)
+            && (b.starts_with(b"www.")
+                || b.iter()
+                    .position(|&c| c == b'/')
+                    .and_then(|slash| b.get(..slash))
+                    .is_some_and(|host| host.contains(&b'.'))))
 }
 
 fn find<'v>(pairs: &'v [(String, String)], key: &str) -> Option<&'v str> {
