@@ -238,6 +238,14 @@ author, date, description, language, site name, image, keywords, word count)
 on top as YAML frontmatter, for notes apps, static-site generators and RAG
 stores: `--frontmatter` in the CLI, `frontmatter: true` in MCP,
 `to_markdown(frontmatter=True)` in Python.
+
+`MarkdownOptions::llm()` is a preset for prompts: no empty, in-page or
+redundant links, heading permalinks, tracking parameters, SVG images or
+`data:` URIs, and images as alt text. `domq::estimated_tokens(&md)` says
+about how many tokens that is (a heuristic: four characters a token for
+English). `--llm` and `--tokens` in the CLI, `preset: "llm"` and
+`estimated_tokens` in MCP, `preset="llm"` and `domq.estimated_tokens()` in
+Python.
 </details>
 
 <details>
@@ -357,7 +365,7 @@ gets back what it needs, instead of reading raw markup:
 
 | Tool | Returns |
 |---|---|
-| `markdown` | the page (or each match of a selector) as Markdown; `main` keeps just the article; `links`, `images`, `drop_data_uris`, `base_url` shape it; `frontmatter` adds the page's metadata as YAML |
+| `markdown` | the page (or each match of a selector) as Markdown; `main` keeps just the article; `links`, `images`, `drop_data_uris`, `base_url`, `preset: "llm"` shape it; `frontmatter` adds the page's metadata as YAML; with `estimated_tokens` |
 | `text` | readable text |
 | `select` | elements matching a CSS selector: tag, attributes, text (and HTML) |
 | `extract` | named fields as JSON, one object per item: `{"name": "h2", "url": "a@href"}` |

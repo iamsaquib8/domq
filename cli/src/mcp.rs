@@ -540,8 +540,15 @@ macro_rules! markdown_options_args {
         concat!(
             r#""links":{"type":"string","enum":["inline","reference","footer"],"default":"inline","description":"Link formatting style: 'inline' ([text](url)), 'reference' ([text][1]), or 'footer' (summary list at end of document). Ignored by `chunks`, which always writes links inline so each chunk stands alone."},"#,
             r#""images":{"type":"string","enum":["keep","alt","drop"],"default":"keep","description":"Image formatting style: 'keep' (![alt](url)), 'alt' (only alt text), or 'drop' (omit images)."},"#,
-            r#""drop_data_uris":{"type":"boolean","default":false,"description":"Strip data: URIs in links and images to reduce token usage."}"#
+            r#""drop_data_uris":{"type":"boolean","default":false,"description":"Strip data: URIs in links and images to reduce token usage."},"#,
+            r#""preset":{"type":"string","enum":["default","llm"],"default":"default","description":"'llm': Markdown for a prompt. Drops empty, in-page and redundant links (text = URL), heading permalinks, tracking parameters (utm_*, gclid, fbclid, ...), SVG images and data: URIs, and writes images as their alt text. links, images and drop_data_uris, when given, apply on top."}"#
         )
+    };
+}
+
+macro_rules! estimated_tokens_schema {
+    () => {
+        r#""estimated_tokens":{"type":"integer","description":"About how many tokens the Markdown takes: a heuristic (about 4 characters a token for ASCII, 3 for other scripts, 1 per CJK character), not a tokenizer count."}"#
     };
 }
 
@@ -566,7 +573,11 @@ const TOOLS: &[Tool] = &[
             r#","frontmatter":{"type":"boolean","default":false,"description":"Start the Markdown with the page's metadata as YAML frontmatter: title, canonical, author, published, description, lang, site_name, image, keywords and word_count. Read from the whole page, whatever selector and main pick."}"#,
             r#"},"required":["html"],"additionalProperties":false}"#
         ),
-        output: None,
+        output: Some(concat!(
+            r#"{"type":"object","properties":{"markdown":{"type":"string"},"#,
+            estimated_tokens_schema!(),
+            r#"},"required":["markdown","estimated_tokens"]}"#
+        )),
         run: markdown,
     },
     Tool {
@@ -670,9 +681,11 @@ const TOOLS: &[Tool] = &[
             markdown_options_args!(),
             r#"},"required":["html"],"additionalProperties":false}"#
         ),
-        output: Some(
-            r#"{"type":"object","properties":{"chunks":{"type":"array","items":{"type":"object","properties":{"context":{"type":"string","description":"The heading path joined with \" > \"."},"heading_path":{"type":"array","items":{"type":"string"}},"markdown":{"type":"string"}},"required":["context","heading_path","markdown"]}}},"required":["chunks"]}"#,
-        ),
+        output: Some(concat!(
+            r#"{"type":"object","properties":{"chunks":{"type":"array","items":{"type":"object","properties":{"context":{"type":"string","description":"The heading path joined with \" > \"."},"heading_path":{"type":"array","items":{"type":"string"}},"markdown":{"type":"string"},"#,
+            estimated_tokens_schema!(),
+            r#"},"required":["context","heading_path","markdown","estimated_tokens"]}}},"required":["chunks"]}"#
+        )),
         run: chunks,
     },
     Tool {
@@ -794,7 +807,11 @@ fn join_blocks(parts: impl Iterator<Item = String>) -> String {
 }
 
 fn parse_markdown_options(args: &Args<'_>) -> Result<domq::MarkdownOptions, String> {
-    let mut opts = domq::MarkdownOptions::default();
+    let mut opts = match args.str("preset")? {
+        None | Some("default") => domq::MarkdownOptions::default(),
+        Some("llm") => domq::MarkdownOptions::llm(),
+        Some(other) => return Err(format!("unknown preset `{other}`; expected default or llm")),
+    };
     if let Some(links) = args.str("links")? {
         opts.link_style = match links.to_ascii_lowercase().as_str() {
             "inline" => domq::LinkStyle::Inline,
@@ -819,7 +836,9 @@ fn parse_markdown_options(args: &Args<'_>) -> Result<domq::MarkdownOptions, Stri
             }
         };
     }
-    opts.drop_data_uris = args.flag("drop_data_uris")?;
+    if args.get("drop_data_uris").is_some() {
+        opts.drop_data_uris = args.flag("drop_data_uris")?;
+    }
     if let Some(base) = args.base_url()? {
         opts.base_url = Some(base.to_string());
     }
@@ -831,16 +850,35 @@ fn markdown(args: &Args<'_>) -> Result<Output, String> {
     let opts = parse_markdown_options(args)?;
     let markdown = match selected(&dom, args)? {
         None => dom.to_markdown_with(&opts),
-        Some(m) if m.is_empty() => return Ok(no_match()),
+        Some(m) if m.is_empty() => {
+            // The output schema asks for a structured result here too.
+            let structured = r#"{"markdown":"","estimated_tokens":0}"#.to_string();
+            return Ok(Output {
+                structured: Some(structured),
+                ..no_match()
+            });
+        }
         Some(m) => join_blocks(m.iter().map(|n| n.to_markdown_with(&opts))),
     };
-    if !args.flag("frontmatter")? {
-        return Ok(Output::text(markdown));
-    }
-    // The page's metadata, from before `main` narrowed it.
-    let page = domq::parse(args.required_str("html")?);
-    let meta = crate::metadata(&page, base(&page, args.base_url()?).as_deref());
-    Ok(Output::text(meta.to_markdown_document(&markdown)))
+    let markdown = if args.flag("frontmatter")? {
+        // The page's metadata, from before `main` narrowed it.
+        let page = domq::parse(args.required_str("html")?);
+        let meta = crate::metadata(&page, base(&page, args.base_url()?).as_deref());
+        meta.to_markdown_document(&markdown)
+    } else {
+        markdown
+    };
+    // The Markdown as text, for the model; the same with its token estimate
+    // as `structuredContent`.
+    let mut out = json::Object::default();
+    out.field("markdown", &json::string(&markdown)).field(
+        "estimated_tokens",
+        &domq::estimated_tokens(&markdown).to_string(),
+    );
+    Ok(Output {
+        text: markdown,
+        structured: Some(out.finish()),
+    })
 }
 
 fn text(args: &Args<'_>) -> Result<Output, String> {
@@ -1389,16 +1427,57 @@ mod tests {
             &page_args(r#","selector":"h1","frontmatter":false"#),
         );
         assert_eq!(text_of(&doc), "# Gadgets");
+        assert_eq!(
+            doc.get("structuredContent").map(Value::to_json).as_deref(),
+            Some(r##"{"markdown":"# Gadgets","estimated_tokens":3}"##)
+        );
         let bad = call("markdown", &page_args(r#","frontmatter":"yes""#));
         assert!(is_error(&bad));
         assert_eq!(text_of(&bad), "`frontmatter` must be true or false");
 
+        let none = call("markdown", &page_args(r#","selector":"video""#));
+        assert_eq!(text_of(&none), "No elements match the selector.");
+        assert_eq!(
+            none.get("structuredContent").map(Value::to_json).as_deref(),
+            Some(r#"{"markdown":"","estimated_tokens":0}"#)
+        );
         let none = call("text", &page_args(r#","selector":"video""#));
         assert_eq!(text_of(&none), "No elements match the selector.");
         let none_chunks = call("chunks", &page_args(r#","selector":"video""#));
         assert_eq!(text_of(&none_chunks), "No elements match the selector.");
         let none_tables = call("tables", &page_args(r#","selector":"video""#));
         assert_eq!(text_of(&none_tables), "No elements match the selector.");
+    }
+
+    #[test]
+    fn llm_preset() {
+        let html = r##"<h2 id=a>A<a href="#a">#</a></h2><p><a href="/x?utm_source=y&amp;k=1">x</a> <a href="#b">b</a> <img src="data:image/png;base64,AA" alt="dot"> <img src="/c.png" alt="chart"></p>"##;
+        let args = |extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(html));
+        let md = |extra: &str| text_of(&call("markdown", &args(extra)));
+        assert_eq!(md(r#","preset":"llm""#), "## A\n\n[x](/x?k=1) b dot chart");
+        assert_eq!(
+            md(r#","preset":"llm","images":"keep""#),
+            "## A\n\n[x](/x?k=1) b dot ![chart](/c.png)"
+        );
+        // drop_data_uris given explicitly wins over the preset.
+        assert_eq!(
+            md(r#","preset":"llm","images":"keep","drop_data_uris":false"#),
+            "## A\n\n[x](/x?k=1) b ![dot](data:image/png;base64,AA) ![chart](/c.png)"
+        );
+        assert_eq!(md(r#","preset":"default""#), md(""));
+        assert_ne!(md(r#","preset":"llm""#), md(""));
+        let chunks = call("chunks", &args(r#","preset":"llm""#));
+        assert!(
+            text_of(&chunks).contains(r###""markdown":"## A\n\n[x](/x?k=1) b dot chart""###),
+            "{}",
+            text_of(&chunks)
+        );
+        let bad = call("markdown", &args(r#","preset":"tiny""#));
+        assert!(is_error(&bad));
+        assert_eq!(
+            text_of(&bad),
+            "unknown preset `tiny`; expected default or llm"
+        );
     }
 
     #[test]
@@ -1519,6 +1598,11 @@ mod tests {
                     items[1].get("context").and_then(Value::as_str),
                     Some("Gadgets > Widget")
                 );
+                for item in items {
+                    let md = item.get("markdown").and_then(Value::as_str).unwrap();
+                    let tokens = domq::estimated_tokens(md).to_string();
+                    assert_eq!(item.get("estimated_tokens"), Some(&Value::Number(tokens)));
+                }
             }
             other => panic!("{other:?}"),
         }

@@ -77,7 +77,7 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `--links` | every link as `url<TAB>text` (JSON objects with `-j`/`--jsonl`) |
 | `--outline` | semantic page outline (landmarks, headings, controls) with selectors |
 | `--meta` | page metadata (title, description, canonical, OpenGraph, JSON-LD, …) as JSON |
-| `--chunks` | the page's Markdown (or each match's) in chunks for RAG, one `{context, heading_path, markdown}` object per line (an array with `-j`) |
+| `--chunks` | the page's Markdown (or each match's) in chunks for RAG, one `{context, heading_path, markdown, estimated_tokens}` object per line (an array with `-j`) |
 | `--max-chars <N>` | the largest `--chunks` chunk, in characters (default 2000) |
 | `-r, --remove-nodes <SEL>` | remove matching nodes first (repeatable) |
 | `--main` | keep only the main content (the article, without navigation, sidebars, footer); on a page with nothing to read (only links, say), nothing matches |
@@ -336,7 +336,7 @@ clients). The WASI build works too: `"command": "wasmtime", "args":
 | `text` | `selector`, `main` | readable text |
 | `select` | `selector`, `limit` (50), `include_html`, `max_chars` (1000) | `{count, truncated, matches: [{tag, attrs, text, html?}]}` |
 | `extract` | `fields` (name → spec, as in `-e`), `selector`, `base_url` | `{results: [{…}]}`, one object per match of `selector` |
-| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris` | `{chunks: [{context, heading_path, markdown}]}` |
+| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset` | `{chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
 | `links` | `selector`, `base_url` | `{count, links: [{url, text}]}` |
 | `metadata` | `base_url` | the `--meta` object |
 | `tables` | `selector` (`table`) | `{tables: [{rows: [[cell, …]]}]}` |

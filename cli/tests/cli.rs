@@ -328,6 +328,7 @@ fn markdown_options_reject_other_modes_in_either_order() {
         &["--markdown-images", "drop"],
         &["--markdown-drop-data-uris"],
         &["--frontmatter"],
+        &["--llm"],
     ];
     for option in options {
         for (mode, name) in [
@@ -361,6 +362,7 @@ fn markdown_options_still_imply_markdown() {
         &["--markdown-images", "drop"],
         &["--markdown-drop-data-uris"],
         &["--frontmatter"],
+        &["--llm"],
     ];
     for option in options {
         let implied = ok(option, PAGE);
@@ -424,6 +426,70 @@ fn frontmatter_output() {
     let (out, _, code) = domq(&["--frontmatter", "--exit-status", "table"], page);
     assert_eq!(code, 1);
     assert_eq!(out, format!("{head}word_count: 0\n---\n"));
+}
+
+#[test]
+fn llm_output() {
+    let page = r##"<article><h2 id="a">Intro<a href="#a">¶</a></h2>
+        <p>See <a href="https://ex.com/p?id=2&amp;utm_source=rss">the post</a>,
+        <a href="#b">below</a> and <a href="https://ex.com/">https://ex.com/</a>.
+        <img src="chart.png" alt="A chart"><a href="/feed"></a>
+        <img src="data:image/png;base64,AAAA" alt="a dot"></p></article>"##;
+    assert_eq!(
+        ok(&["--llm"], page),
+        "## Intro\n\nSee [the post](https://ex.com/p?id=2), below and https://ex.com/. \
+         A chart a dot\n"
+    );
+    // Explicit Markdown flags apply on top of the preset.
+    assert_eq!(
+        ok(
+            &[
+                "--llm",
+                "--markdown-images",
+                "keep",
+                "--markdown-links",
+                "footer"
+            ],
+            page
+        ),
+        "## Intro\n\nSee the post [1], below and https://ex.com/. ![A chart](chart.png) \
+         a dot\n\n### Links\n\n1. [the post](https://ex.com/p?id=2)\n"
+    );
+    // --base resolves the in-page links first; they are still in-page.
+    assert_eq!(
+        ok(&["--llm", "-b", "https://ex.com/doc", "p"], page),
+        "See [the post](https://ex.com/p?id=2), below and https://ex.com/. A chart a dot\n"
+    );
+}
+
+#[test]
+fn tokens_estimate_the_output() {
+    let estimate = |out: &str| format!("{}\n", domq::estimated_tokens(out.trim_end_matches('\n')));
+    for mode in [
+        &[][..],
+        &["-m"],
+        &["-t"],
+        &["-j"],
+        &["--llm"],
+        &["--meta"],
+        &["--links"],
+    ] {
+        let out = ok(mode, PAGE);
+        let mut args = mode.to_vec();
+        args.push("--tokens");
+        assert_eq!(ok(&args, PAGE), estimate(&out), "{mode:?}");
+    }
+    assert_eq!(ok(&["--tokens", "-t"], "<p>Hello, world!</p>"), "4\n");
+    assert_eq!(ok(&["--tokens"], ""), "0\n");
+    // Nothing matched is still nothing matched.
+    let (out, _, code) = domq(&["--tokens", "--exit-status", "video"], PAGE);
+    assert_eq!((out.as_str(), code), ("0\n", 1));
+    let (_, err, code) = domq(&["--tokens", "-c"], PAGE);
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("--tokens and --count cannot be combined"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1891,8 +1957,8 @@ fn mcp_server_over_stdio() {
 fn chunks_for_rag() {
     let page = "<nav><a href=/>Home</a></nav><article><h1>Guide</h1><p>Intro text here.</p>\
                 <h2>Install</h2><p>Run the <a href=/i>installer</a> now.</p></article>";
-    let guide = r###"{"context":"Guide","heading_path":["Guide"],"markdown":"# Guide\n\nIntro text here."}"###;
-    let install = r###"{"context":"Guide > Install","heading_path":["Guide","Install"],"markdown":"## Install\n\nRun the [installer](https://e.com/i) now."}"###;
+    let guide = r###"{"context":"Guide","heading_path":["Guide"],"markdown":"# Guide\n\nIntro text here.","estimated_tokens":6}"###;
+    let install = r###"{"context":"Guide > Install","heading_path":["Guide","Install"],"markdown":"## Install\n\nRun the [installer](https://e.com/i) now.","estimated_tokens":13}"###;
     // JSON Lines by default, an array with -j, a count with -c.
     assert_eq!(
         ok(&["--chunks", "--main", "-b", "https://e.com/"], page),
@@ -1906,7 +1972,7 @@ fn chunks_for_rag() {
     assert_eq!(ok(&["--chunks", "-c", "--max-chars", "20"], page), "5\n");
     assert_eq!(
         ok(&["--chunks", "-1", "h2"], page),
-        "{\"context\":\"Install\",\"heading_path\":[\"Install\"],\"markdown\":\"## Install\"}\n"
+        "{\"context\":\"Install\",\"heading_path\":[\"Install\"],\"markdown\":\"## Install\",\"estimated_tokens\":3}\n"
     );
     let (out, _, code) = domq(&["--chunks", "--exit-status", "video"], page);
     assert_eq!((out.as_str(), code), ("", 1));

@@ -112,6 +112,39 @@ def test_document_to_markdown_options():
         doc.to_markdown(images="invalid")
 
 
+def test_to_markdown_llm_preset():
+    doc = domq.parse(
+        "<main><h2 id=a>A<a href='#a'>#</a></h2>"
+        "<p><a href='/x?utm_source=y&amp;k=1'>x</a> <a href='#b'>b</a> "
+        "<img src='data:image/png;base64,AA' alt='dot'> <img src='/c.png' alt='chart'></p></main>"
+    )
+    assert doc.to_markdown(preset="llm") == "## A\n\n[x](/x?k=1) b dot chart"
+    assert doc.to_markdown(preset="llm", images="keep") == (
+        "## A\n\n[x](/x?k=1) b dot ![chart](/c.png)"
+    )
+    assert doc.to_markdown(preset="default") == doc.to_markdown()
+    main = doc.select_first("main")
+    assert main.to_markdown(preset="llm") == "## A\n\n[x](/x?k=1) b dot chart"
+    (chunk,) = doc.to_markdown_chunks(preset="llm")
+    assert chunk.markdown == "## A\n\n[x](/x?k=1) b dot chart"
+    (chunk,) = main.to_markdown_chunks(preset="llm")
+    assert chunk.heading_path == ["A"]
+
+    import pytest
+
+    with pytest.raises(ValueError, match="unknown preset"):
+        doc.to_markdown(preset="tiny")
+
+
+def test_estimated_tokens():
+    assert domq.estimated_tokens("") == 0
+    assert domq.estimated_tokens("Hello, world!") == 4
+    assert domq.estimated_tokens("a    b\n\n\nc") == 2
+    assert domq.estimated_tokens("日本語") == 3
+    md = domq.parse("<h1>Title</h1><p>Some text.</p>").to_markdown()
+    assert domq.estimated_tokens(md) == 5
+
+
 def test_to_markdown_frontmatter():
     doc = domq.parse(
         '<html lang="en"><head><title>Notes: "fast"</title>'

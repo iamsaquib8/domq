@@ -76,6 +76,11 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
         --frontmatter           Start the Markdown with the page's metadata as
                                 YAML frontmatter (title, canonical, author,
                                 published, description, ..., word_count)
+        --llm                   Markdown for a prompt: no empty, in-page or
+                                redundant links, tracking parameters, SVG or
+                                data: URIs; images as their alt text
+        --tokens                Print an estimate of the output's size in LLM
+                                tokens instead (about 4 characters a token)
 
 EXTRACT:
     -e, --extract <NAME=SPEC>   Print a JSON object with a NAME key (repeat it);
@@ -93,8 +98,9 @@ EXTRACT:
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
         --chunks                Print the Markdown in chunks for RAG: JSON Lines
-                                of {context, heading_path, markdown} (an array
-                                with --json); a SELECTOR chunks each match
+                                of {context, heading_path, markdown,
+                                estimated_tokens} (an array with --json); a
+                                SELECTOR chunks each match
         --max-chars <N>         The largest chunk, in characters (default 2000)
 
 DOCUMENT:
@@ -249,8 +255,9 @@ TOOLS (all read-only):
 
     markdown and chunks also take links (inline, reference, footer), images
     (keep, alt, drop) and drop_data_uris, like the --markdown-* flags. Chunks
-    always write links inline: each chunk must stand alone. markdown takes
-    frontmatter too, like --frontmatter.
+    always write links inline: each chunk must stand alone. Both take preset
+    "llm", like --llm, and report estimated_tokens (like --tokens) in their
+    structured result. markdown takes frontmatter too, like --frontmatter.
 
 SETUP:
     Claude Code:   claude mcp add domq -- domq mcp
