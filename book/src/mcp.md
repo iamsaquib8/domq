@@ -58,6 +58,12 @@ tokenizer count: see [the method](cookbook/reader-mode.md#for-a-prompt-the-llm-p
   **not** detected, so treat page text as untrusted input either way.
 - Invalid selectors and arguments come back as tool errors whose message
   points at the problem, so the model can correct itself.
+- Every page is parsed within a budget (`domq::parse_with`): 10 MiB of HTML,
+  1,000,000 nodes, and elements nested at most 512 deep. What is past it is
+  left out (whole elements, never half of one), and the result says so: a
+  second text block tells the model, and `input_truncated: true` is added to
+  the structured result. A million nodes is about 50 MB of tree, so one
+  hostile page cannot exhaust the server.
 
 ## Protocol
 

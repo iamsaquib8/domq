@@ -591,7 +591,9 @@ All tools are read-only (`readOnlyHint`) and closed-world: they work on the
 `html` argument alone and never fetch URLs or touch files. JSON results come as
 `structuredContent` (with an `outputSchema`) and as text. An invalid selector
 or argument is a tool error whose message points at the problem, so the model
-can fix it and retry.
+can fix it and retry. Each page is parsed within a budget (10 MiB, 1,000,000
+nodes, elements nested 512 deep); a result from a page over it covers what
+fits, and says so with a note and `input_truncated: true`.
 
 The server speaks MCP 2026-07-28 (per-request `_meta`, `server/discover`) and
 the handshake-based revisions 2025-11-25, 2025-06-18, 2025-03-26 and
