@@ -244,7 +244,9 @@ fn never_panics_on_garbage() {
     ];
     for i in inputs {
         let _ = parse(i);
+        #[cfg(feature = "json")]
         let _ = parse(i).to_json();
+        let _ = parse(i).to_html();
     }
 }
 
@@ -258,8 +260,10 @@ fn deeply_nested_does_not_overflow() {
     }
     let dom = parse(&html);
     assert_eq!(dom.find_by_tag("div").count(), depth);
-    // to_json is iterative, so this must not blow the stack either.
+    // The serializers are iterative, so they must not blow the stack either.
+    #[cfg(feature = "json")]
     assert!(dom.to_json().len() > depth);
+    assert!(dom.to_html().len() > depth);
 }
 
 /// Ceiling for the linear-time tests below. They guard against the quadratic
