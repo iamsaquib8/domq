@@ -27,6 +27,7 @@ __all__ = [
     "Selector",
     "__version__",
     "decode",
+    "estimated_tokens",
     "extract",
     "extract_all",
     "parse",
@@ -75,6 +76,14 @@ def resolve_url(base: str, relative: str) -> str:
 
 def resolve_srcset(base: str, srcset: str) -> str:
     """Resolve URLs in a ``srcset`` attribute string against ``base``."""
+
+def estimated_tokens(text: str) -> int:
+    """About how many tokens a language model splits ``text`` into, to budget
+    a context window: 4 characters a token for ASCII (a run of whitespace
+    counts as one), 3 for other characters and 1 per Chinese, Japanese or
+    Korean character, rounded up. A heuristic, not a tokenizer: expect it
+    within about a quarter of a real count on English prose and Markdown,
+    and further off on code, numbers, URLs and emoji."""
 
 @final
 class Selector:
@@ -293,6 +302,8 @@ class Document:
         images: Optional[Literal["keep", "alt", "drop"]] = None,
         drop_data_uris: bool = False,
         base_url: Optional[str] = None,
+        frontmatter: bool = False,
+        preset: Optional[Literal["default", "llm"]] = None,
     ) -> str:
         """CommonMark + GFM Markdown (headings, lists, links, images, code
         blocks, tables, quotes) — handy for LLM prompts and RAG indexes.
@@ -301,6 +312,13 @@ class Document:
         :param images: Image formatting: ``"keep"`` (default), ``"alt"``, or ``"drop"``.
         :param drop_data_uris: If True, data: URIs in links and images are dropped.
         :param base_url: Base URL to resolve relative URLs against.
+        :param frontmatter: If True, the page's metadata (title, canonical,
+            author, published, description, lang, site_name, image, keywords,
+            word_count) comes first as YAML frontmatter.
+        :param preset: ``"llm"`` for Markdown meant for a prompt: no empty,
+            in-page or redundant links, no tracking parameters, SVG images or
+            data: URIs, images as their alt text. The other options apply on
+            top of it.
         """
     def to_markdown_chunks(
         self,
@@ -310,11 +328,12 @@ class Document:
         images: Optional[Literal["keep", "alt", "drop"]] = None,
         drop_data_uris: bool = False,
         base_url: Optional[str] = None,
+        preset: Optional[Literal["default", "llm"]] = None,
     ) -> list[Chunk]:
         """CommonMark + GFM Markdown split at headings into chunks under ``max_chars``.
 
         Links are always written inline, whatever ``links`` says, so that each chunk
-        stands alone.
+        stands alone. ``preset`` is as in :meth:`to_markdown`.
         """
     def tables(self, selector: str = "table") -> list[list[list[str]]]:
         """Extract rows of cell text for tables matching ``selector`` (default ``"table"``)."""
@@ -414,6 +433,8 @@ class Element:
         images: Optional[Literal["keep", "alt", "drop"]] = None,
         drop_data_uris: bool = False,
         base_url: Optional[str] = None,
+        frontmatter: bool = False,
+        preset: Optional[Literal["default", "llm"]] = None,
     ) -> str:
         """This element as Markdown.
 
@@ -421,6 +442,12 @@ class Element:
         :param images: Image formatting: ``"keep"`` (default), ``"alt"``, or ``"drop"``.
         :param drop_data_uris: If True, data: URIs in links and images are dropped.
         :param base_url: Base URL to resolve relative URLs against.
+        :param frontmatter: If True, the metadata of the whole page comes
+            first as YAML frontmatter, with this element's word count.
+        :param preset: ``"llm"`` for Markdown meant for a prompt: no empty,
+            in-page or redundant links, no tracking parameters, SVG images or
+            data: URIs, images as their alt text. The other options apply on
+            top of it.
         """
     def to_markdown_chunks(
         self,
@@ -430,10 +457,12 @@ class Element:
         images: Optional[Literal["keep", "alt", "drop"]] = None,
         drop_data_uris: bool = False,
         base_url: Optional[str] = None,
+        preset: Optional[Literal["default", "llm"]] = None,
     ) -> list[Chunk]:
         """CommonMark + GFM Markdown chunks for this element's subtree.
 
-        Links are always written inline, whatever ``links`` says.
+        Links are always written inline, whatever ``links`` says. ``preset`` is
+        as in :meth:`to_markdown`.
         """
     def outline(self) -> PageOutline:
         """Extract a semantic page outline for this element's subtree."""

@@ -18,6 +18,12 @@ Prebuilt binaries for Linux (x86_64, arm64), macOS (Intel, Apple Silicon) and
 Windows, plus a WASI build (`wasmtime domq.wasm …`), are attached to every
 [GitHub release](https://github.com/iamsaquib8/domq/releases).
 
+Homebrew installs shell completions and the man page; elsewhere, `domq
+completions bash|zsh|fish|powershell` prints a completion script
+(`source <(domq completions bash)`) and `domq man` prints the `domq(1)` man
+page as roff (`domq man > ~/.local/share/man/man1/domq.1`). Both are made
+from the binary's own option table, so they always match its version.
+
 ## Examples
 
 ```sh
@@ -71,12 +77,15 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `--links` | every link as `url<TAB>text` (JSON objects with `-j`/`--jsonl`) |
 | `--outline` | semantic page outline (landmarks, headings, controls) with selectors |
 | `--meta` | page metadata (title, description, canonical, OpenGraph, JSON-LD, …) as JSON |
+| `--chunks` | the page's Markdown (or each match's) in chunks for RAG, one `{context, heading_path, markdown, estimated_tokens}` object per line (an array with `-j`) |
+| `--max-chars <N>` | the largest `--chunks` chunk, in characters (default 2000) |
 | `-r, --remove-nodes <SEL>` | remove matching nodes first (repeatable) |
 | `--main` | keep only the main content (the article, without navigation, sidebars, footer); on a page with nothing to read (only links, say), nothing matches |
 | `-b, --base <URL>` | make relative `href`/`src`/`srcset`/… URLs absolute |
 | `-B, --detect-base` | use the document's `<base href>` (itself resolved against `-b`) |
 | `--encoding <LABEL>` | decode the input as `utf-8`, `utf-16le`, `utf-16be` or `windows-1252` |
-| `-f, --filename <FILE>` / `-o, --output <FILE>` | read / write a file instead of stdin / stdout |
+| `-f, --filename <FILE>` / `-o, --output <FILE>` | read / write a file instead of stdin / stdout; repeat `-f` for several files (see below) |
+| `--no-filename` | with several files, print each one's output as is, without `FILE:` prefixes or `"file"` fields |
 
 Several selector arguments are joined with spaces (`domq ul '>' li`). With no
 selector, the whole document is used.
@@ -87,8 +96,9 @@ wins". The modifiers `-1`, `-w` and `-p` can be added to any of them; `-a`
 works with the default output, `-t`, `-j`, `--jsonl` and `-c`. `-e` prints JSON (`-j`, the default, or
 `--jsonl`); `--links` prints text lines (the default, or `-t`), `-c`, `-j` or
 `--jsonl`; `--outline` prints text lines (the default, or `-t`), `-c`, `-j` or
-`--jsonl`; `--meta` prints JSON. `-e`, `--links`, `--outline` and `--meta` are one task each
-and don't combine with each other or with `-a`.
+`--jsonl`; `--meta` prints JSON; `--chunks` prints JSON Lines (the default),
+`-j` or `-c`. `-e`, `--links`, `--outline`, `--meta` and `--chunks` are one task
+each and don't combine with each other or with `-a`.
 
 The document is prepared in this order: decode, parse, `-r` removals, `-b`/`-B`
 URL resolution, `--main`; then the selector runs. `--meta` always describes the
@@ -96,7 +106,32 @@ whole page, so `--main` does not narrow it.
 
 Exit codes: `0` success (including "no matches" unless `--exit-status` is set),
 `1` invalid selector, I/O error or no matches with `--exit-status`, `2` bad
-command-line usage.
+command-line usage. Run on a terminal with nothing piped in and no `-f`, `domq`
+prints a hint and exits 2 rather than wait for input (`-f -` reads the terminal).
+
+## Several files
+
+Repeat `-f` to run over several files in one go, as `grep` does:
+
+```console
+$ domq -t h1 -f a.html -f b.html
+a.html:Welcome
+b.html:Pricing
+$ domq -c img -f a.html -f b.html
+a.html:3
+b.html:0
+```
+
+Every output line starts with `FILE:` (stdin is `<stdin>`); `--jsonl` adds a
+`"file"` field to each object (a value that is not an object, such as an `-a`
+string, becomes `{"file": …, "value": …}`); `--json` prints one array of
+`{"file": …, "matches": …}`, with what `--json` prints for that file; and
+`--csv` adds a first column with the file name. `--no-filename` prints each
+file's output as is, one after another (Markdown and CSV with a blank line
+between). `-1` keeps the first match of each file, `--exit-status` fails only
+when no file matches, and `-o` writes one combined output. A file that cannot
+be read is reported on stderr and skipped, and the run exits 1. With one `-f`,
+the output is exactly that of the same HTML on stdin.
 
 ## Extract structured data
 
@@ -161,6 +196,25 @@ $ curl -sL https://www.rust-lang.org | domq --links --jsonl header
 `json_ld` (blocks as written, minus any CDATA or comment wrapper) and `feeds`. Missing values are `null` or `[]`; with
 `-b`/`-B`, `canonical`, `image` and `feeds` are made absolute.
 
+## Chunks for RAG
+
+`--chunks` splits the Markdown into pieces of at most `--max-chars` characters
+(2000 by default) for embeddings: at blank lines, never inside a code block,
+with a new section at each heading. Each chunk is a JSON object with the
+headings it sits under, so it can be embedded on its own:
+
+```console
+$ curl -sL https://example.com/guide | domq --main --chunks --max-chars 1500
+{"context":"Guide","heading_path":["Guide"],"markdown":"# Guide\n\nIntro…"}
+{"context":"Guide > Install","heading_path":["Guide","Install"],"markdown":"## Install\n\n…"}
+```
+
+A SELECTOR chunks each of its matches; `-j` prints one array, `-c` the number
+of chunks. Links are always inline (a chunk must stand alone, so
+`--markdown-links` is refused), while `--markdown-images`,
+`--markdown-drop-data-uris` and `-b` apply. The objects are those of the MCP
+`chunks` tool.
+
 ## Encodings
 
 Input is decoded the way a browser would, minus HTTP headers: a byte-order mark
@@ -176,7 +230,12 @@ decoded as UTF-8 if it is valid UTF-8, else as Windows-1252 with a warning.
 
 `domq lint [FILE]...` checks HTML (stdin when no file is given, or for `-`)
 and prints one line per finding, in document order — the format editors and CI
-problem matchers understand:
+problem matchers understand. A directory stands for its `.html` and `.htm`
+files at any depth, and a quoted glob pattern (`'public/**/*.html'`: `*` and
+`?` within a name, `**` for any number of directories) is expanded by `domq`
+itself, the same in every shell and on Windows. Both skip names starting with
+a dot (unless the pattern spells the dot out) and go in sorted order; a
+directory or pattern without files is an error (exit 2).
 
 ```console
 $ domq lint post.html
@@ -194,25 +253,63 @@ tests/pages/messy.html:7:54: warning: stray end tag with no matching open elemen
 | `empty-link` | error | `<a href>` / `<area href>` with no text, `aria-label`, `title` or image `alt` (hidden content does not count) |
 | `empty-button` | error | `<button>` / `<input type=button>` with no text or accessible name |
 | `duplicate-id` | error | an `id` already used — reported where it repeats, naming the first use |
+| `missing-id-ref` | error | an `aria-labelledby`, `aria-describedby` or `<label for>` naming an `id` no element has |
 | `heading-order` | warning | a skipped heading level (`<h4>` right after `<h2>`) |
+| `missing-anchor` | warning | an in-page link (`href="#x"`) to no `id` or `<a name>` (`#`, `#top`, `#/routes` and pages with a `<base href>` are not checked) |
 | `unclosed-element` | warning | an element whose end tag HTML requires, closed by another tag or never closed |
 | `mismatched-end-tag` | warning | an end tag that also closed such elements (`<b><i>x</b>`) |
-| `stray-end-tag`, `unterminated-tag`, `unterminated-comment`, `unterminated-cdata`, `unexpected-eof`, `bogus-comment` | warning | other markup the parser recovered from |
+| `stray-end-tag`, `unterminated-tag`, `unterminated-comment`, `unterminated-cdata`, `unexpected-eof`, `bogus-comment`, `unexpected-equals-sign`, `parse-error` | warning | other markup the parser recovered from |
 | `implicitly-closed` | note | an omitted *optional* end tag (`</li>`, `</p>`, `</td>`, …) — valid HTML |
 | `unknown-entity` | note | an `&name;` or `&#…` that is no character reference, left as written |
 | `missing-semicolon` | note | a character reference without its `;`, decoded anyway as browsers do (`&copy 2026`; also a URL in text: `?a=1&copy=2` reads as `?a=1©=2`) |
+
+Content inside a `hidden` or `aria-hidden="true"` element is skipped by the
+name, `alt` and heading checks (ids must still be unique), and `<template>`
+content is a separate fragment with its own ids and heading order. References
+may point into or out of templates (scripts stamp them into the page), and an
+`aria-labelledby` only names an element when one of its ids exists.
 
 Every parse error the parser recovers from is reported; the source positions of
 the elements it closed decide whether it was valid HTML (a note) or a real
 problem (a warning). Notes never fail a run, and `-q`/`--quiet` hides them.
 
+`--allow RULE` stops reporting a rule, and `--deny RULE` reports it as an
+error, so that it fails the run (a note too). Both repeat and take
+comma-separated lists, and the last one given for a rule wins; an unknown rule
+name is a usage error. When anything was reported, a summary line follows on
+stderr (`--summary` prints it in every format, also when nothing was found):
+
+```console
+$ domq lint --allow heading-order --deny implicitly-closed public/*.html
+public/post.html:96:34: error: <a> link has no text or accessible name [empty-link]
+public/post.html:112:9: error: <li> implicitly closed by <li> [implicitly-closed]
+2 errors, 0 warnings, 0 notes in 12 files
+```
+
 `--format json` prints one JSON array of
-`{"file", "line", "column", "level", "rule", "message"}` objects instead.
+`{"file", "line", "column", "level", "rule", "message"}` objects instead, and
+`--format sarif` a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
+log for GitHub code scanning (`github/codeql-action/upload-sarif`) and other
+SARIF viewers: every rule with its default level, and one result per finding
+with its rule, level, message, file (a relative URI) and start line and column.
 Columns count characters, and lines end at `\n`, `\r\n` or `\r`.
 `--encoding` works as above.
 
-Exit codes: `0` no errors or warnings, `1` errors or warnings found, `2` bad
-usage or an unreadable file (the other files are still checked). To query an
+For [pre-commit](https://pre-commit.com), the repository ships a `domq-lint`
+hook that runs `domq lint -q` on staged HTML files with the `domq` on your
+`PATH`:
+
+```yaml
+repos:
+  - repo: https://github.com/iamsaquib8/domq
+    rev: vX.Y.Z   # a release tag; `pre-commit autoupdate` picks the latest
+    hooks:
+      - id: domq-lint
+```
+
+Exit codes: `0` no errors or warnings, `1` errors or warnings found (after
+`--allow` and `--deny`), `2` bad usage or an unreadable file (the other files
+are still checked). To query an
 element named `<lint>`, write `domq -- lint`.
 
 ## MCP server
@@ -239,7 +336,7 @@ clients). The WASI build works too: `"command": "wasmtime", "args":
 | `text` | `selector`, `main` | readable text |
 | `select` | `selector`, `limit` (50), `include_html`, `max_chars` (1000) | `{count, truncated, matches: [{tag, attrs, text, html?}]}` |
 | `extract` | `fields` (name → spec, as in `-e`), `selector`, `base_url` | `{results: [{…}]}`, one object per match of `selector` |
-| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris` | `{chunks: [{context, heading_path, markdown}]}` |
+| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset` | `{chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
 | `links` | `selector`, `base_url` | `{count, links: [{url, text}]}` |
 | `metadata` | `base_url` | the `--meta` object |
 | `tables` | `selector` (`table`) | `{tables: [{rows: [[cell, …]]}]}` |
@@ -263,6 +360,11 @@ Type, `*`, `.class`, `#id`, `[attr]`, `[attr=v]`, `^=`, `$=`, `*=`, `~=`, `|=`
 (with the `i` flag), the ` `, `>`, `+`, `~` combinators, `:first-child`,
 `:last-child`, `:nth-child(2n+1)`, `:nth-of-type()`, `:not()`, `:is()`, `:has()`,
 `:empty`, `:root`, and the scraping-friendly `:contains("text")`.
+
+An invalid selector is reported with a caret under the problem, and habits
+from other tools get a hint: jQuery's `:first` or `:eq(2)` (use
+`:first-of-type`, `:nth-of-type(3)` or `-1`), Scrapy's `::text` and
+`::attr(href)` (use `-t` and `-a href`, or `@href` in an `-e` field), and XPath.
 
 ## Coming from htmlq?
 

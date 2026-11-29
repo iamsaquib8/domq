@@ -147,10 +147,13 @@ lol_html 3.0, tl 0.7).</sub>
 <summary><b>Scrape links, titles, and attributes</b></summary>
 
 ```rust
+use domq::NodeIterExt; // .attrs() and .texts() on any iterator of nodes
+
 let dom = domq::parse(html);
 
 let title = dom.select_first("title").map(|t| t.to_text());
-let links: Vec<&str> = dom.select("a[href^='https://']").filter_map(|a| a.attr("href")).collect();
+let links: Vec<&str> = dom.select("a[href^='https://']").attrs("href").collect();
+let tags: Vec<String> = dom.select(".tags li").texts().collect();
 let price = dom.select_first(".product:has(.in-stock) .price").map(|p| p.to_text());
 ```
 </details>
@@ -229,6 +232,20 @@ MCP (`links`, `images`, `drop_data_uris`, `base_url`) and Python
 (`to_markdown(links="reference")`). Not in JavaScript yet. Chunks
 (`to_markdown_chunks_with`, MCP `chunks`) always write links inline, whatever
 the style, so that each chunk stands alone.
+
+`to_markdown_document()` puts the page's metadata (title, canonical URL,
+author, date, description, language, site name, image, keywords, word count)
+on top as YAML frontmatter, for notes apps, static-site generators and RAG
+stores: `--frontmatter` in the CLI, `frontmatter: true` in MCP,
+`to_markdown(frontmatter=True)` in Python.
+
+`MarkdownOptions::llm()` is a preset for prompts: no empty, in-page or
+redundant links, heading permalinks, tracking parameters, SVG images or
+`data:` URIs, and images as alt text. `domq::estimated_tokens(&md)` says
+about how many tokens that is (a heuristic: four characters a token for
+English). `--llm` and `--tokens` in the CLI, `preset: "llm"` and
+`estimated_tokens` in MCP, `preset="llm"` and `domq.estimated_tokens()` in
+Python.
 </details>
 
 <details>
@@ -331,11 +348,12 @@ domq --csv 'table#prices' < report.html
 domq --meta < page.html
 
 # Lint HTML in CI (file:line:col, exit 1 on errors or warnings)
-domq lint public/**/*.html
+domq lint public/
 ```
 
-`domq lint` reports images without `alt`, empty links and buttons, duplicate ids
-and skipped heading levels as errors or warnings, plus every parse recovery
+`domq lint` reports images without `alt`, empty links and buttons, duplicate ids,
+references to ids that do not exist and skipped heading levels as errors or
+warnings, plus every parse recovery
 (unclosed or stray tags, bad entities) as a warning or a note; notes never fail
 a run. [Rules →](./cli/README.md#lint)
 
@@ -347,7 +365,7 @@ gets back what it needs, instead of reading raw markup:
 
 | Tool | Returns |
 |---|---|
-| `markdown` | the page (or each match of a selector) as Markdown; `main` keeps just the article; `links`, `images`, `drop_data_uris`, `base_url` shape it |
+| `markdown` | the page (or each match of a selector) as Markdown; `main` keeps just the article; `links`, `images`, `drop_data_uris`, `base_url`, `preset: "llm"` shape it; `frontmatter` adds the page's metadata as YAML; with `estimated_tokens` |
 | `text` | readable text |
 | `select` | elements matching a CSS selector: tag, attributes, text (and HTML) |
 | `extract` | named fields as JSON, one object per item: `{"name": "h2", "url": "a@href"}` |

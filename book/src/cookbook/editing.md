@@ -10,10 +10,7 @@ let mut dom = domq::parse(r#"<div id="post"><p class="ad">Buy!</p><p>Text <b>bol
   <a href="/x">link</a></div>"#);
 
 // Remove every ad.
-let ads: Vec<_> = dom.select(".ad").map(|n| n.id()).collect();
-for id in ads {
-    dom.remove(id);
-}
+assert_eq!(dom.remove_matching(".ad"), 1);
 
 // Rewrite attributes and text, rename and wrap elements.
 let link = dom.select_first("a").unwrap().id();
@@ -32,9 +29,55 @@ assert_eq!(
 );
 ```
 
-Also available: `remove_attr`, `set_text`, `create_element`, `create_text`,
-`append_child`, `insert_before`, `wrap`, `unwrap`, `prepend_html`,
-`insert_html_before` and `insert_html_after`.
+Also available: `remove_attr`, `remove_attrs`, `remove_all_attrs`,
+`retain_attrs` (an allow-list), `set_text`, `create_element`, `create_text`,
+`wrap`, `unwrap`, `prepend_html`, `insert_html_before`, `insert_html_after`
+and `replace_with_html` (the DOM's `outerHTML = …`).
+
+`select` borrows the document, so editing every match means collecting the
+ids first. Two methods do that for you: `remove_matching(selector)` removes
+every match, and `strip_tags(selector)` unwraps every match, keeping its
+children. Both return how many elements matched:
+
+```rust
+# extern crate domq;
+let mut dom = domq::parse(
+    r#"<p><font color=red>Big</font> <span class=x>sale</span><script>t()</script></p>"#,
+);
+assert_eq!(dom.remove_matching("script"), 1);
+assert_eq!(dom.strip_tags("font, span"), 2);
+let p = dom.select_first("p").unwrap();
+let (p, inner) = (p.id(), p.inner_html());
+dom.replace_with_html(p, &format!("<h2>{inner}!</h2>"));
+assert_eq!(dom.to_html(), "<h2>Big sale!</h2>");
+```
+
+For anything else (`set_attr` on every link, say), collect the ids:
+`let ids: Vec<_> = dom.select("a").map(|n| n.id()).collect();`.
+
+Nodes move with `append_child`, `prepend_child`, `insert_before`,
+`insert_after`, `append_root` (to the end of the top level) and
+`replace_with`. The node may come from anywhere: a created node, a removed
+one, or one elsewhere in the document. Each returns `false` and changes
+nothing when the move is impossible, such as putting a node inside itself:
+
+```rust
+# extern crate domq;
+let mut dom = domq::parse("<h1>Title</h1><p>Body <span>old</span></p><hr>");
+let h1 = dom.find_by_tag("h1").next().unwrap().id();
+let hr = dom.find_by_tag("hr").next().unwrap().id();
+assert!(dom.insert_after(h1, hr));
+
+let span = dom.find_by_tag("span").next().unwrap().id();
+let em = dom.create_element("em").unwrap();
+let text = dom.create_text("new");
+dom.append_child(em, text);
+assert!(dom.replace_with(span, em));
+
+let p = dom.find_by_tag("p").next().unwrap().id();
+assert!(!dom.append_child(em, p)); // <p> contains <em>: refused
+assert_eq!(dom.to_html(), "<h1>Title</h1><hr><p>Body <em>new</em></p>");
+```
 
 Serialization: `dom.to_html()` (the repaired document: every element closed
 and properly nested), `node.outer_html()` and `node.inner_html()`,

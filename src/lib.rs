@@ -71,9 +71,12 @@
 //! A [`Dom`] doubles as a small HTML rewriter: [`Dom::remove`],
 //! [`Dom::set_text`], [`Dom::set_attr`], [`Dom::rename`], [`Dom::wrap`],
 //! [`Dom::unwrap`], parsed-fragment insertion ([`Dom::append_html`] and
-//! friends) and node moves ([`Dom::append_child`], [`Dom::insert_before`]).
+//! friends), node moves ([`Dom::append_child`], [`Dom::insert_before`],
+//! [`Dom::replace_with`] and friends) and edits by selector
+//! ([`Dom::remove_matching`], [`Dom::strip_tags`]).
 //! Parsed nodes also remember where they came from:
-//! [`NodeRef::source_range`] plus [`line_col`].
+//! [`NodeRef::source_range`] plus [`line_col`] (or a [`LineIndex`] for many
+//! lookups into one source).
 //!
 //! ```
 //! let src = "<p>Hello <b>world</b></p>";
@@ -287,6 +290,7 @@ mod source;
 mod tags;
 mod token;
 mod tokenizer;
+mod tokens;
 mod tree;
 mod url;
 
@@ -303,10 +307,11 @@ pub use error::{ErrorKind, ParseError};
 pub use events::{Event, Events};
 pub use extract::{Link, Metadata, OutlineNode, PageOutline, Resource, to_csv};
 pub use node::{NodeId, NodeKind};
-pub use source::line_col;
+pub use source::{LineIndex, line_col};
 pub use token::{AttrValue, Token};
 pub use tokenizer::Tokenizer;
-pub use tree::{Descendants, Dom, NodeRef};
+pub use tokens::estimated_tokens;
+pub use tree::{Descendants, Dom, NodeIterExt, NodeRef};
 pub use url::{resolve_srcset, resolve_url};
 
 #[cfg(feature = "markdown")]

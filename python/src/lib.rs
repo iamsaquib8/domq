@@ -161,6 +161,14 @@ fn resolve_srcset(base: &str, srcset: &str) -> String {
     domq::resolve_srcset(base, srcset)
 }
 
+/// About how many tokens a language model splits `text` into: a heuristic
+/// (4 characters a token for ASCII, 3 for other scripts, 1 per CJK
+/// character), not a tokenizer.
+#[pyfunction]
+fn estimated_tokens(text: &str) -> usize {
+    domq::estimated_tokens(text)
+}
+
 /// A precompiled CSS selector for fast repeated queries.
 #[pyclass(frozen, module = "domq")]
 struct Selector {
@@ -681,12 +689,21 @@ impl Document {
 }
 
 fn parse_py_markdown_options(
+    preset: Option<&str>,
     links: Option<&str>,
     images: Option<&str>,
     drop_data_uris: bool,
     base_url: Option<String>,
 ) -> PyResult<domq::MarkdownOptions> {
-    let mut opts = domq::MarkdownOptions::default();
+    let mut opts = match preset {
+        None | Some("default") => domq::MarkdownOptions::default(),
+        Some("llm") => domq::MarkdownOptions::llm(),
+        Some(other) => {
+            return Err(PyValueError::new_err(format!(
+                "unknown preset {other:?}; expected 'default' or 'llm'"
+            )));
+        }
+    };
     if let Some(l) = links {
         opts.link_style = match l.to_ascii_lowercase().as_str() {
             "inline" => domq::LinkStyle::Inline,
@@ -711,7 +728,7 @@ fn parse_py_markdown_options(
             }
         };
     }
-    opts.drop_data_uris = drop_data_uris;
+    opts.drop_data_uris |= drop_data_uris;
     opts.base_url = base_url;
     Ok(opts)
 }
@@ -878,7 +895,10 @@ impl Document {
 
     /// CommonMark + GFM Markdown (headings, lists, links, images, code
     /// blocks, tables, quotes) — handy for LLM prompts and RAG indexes.
-    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None))]
+    /// With `frontmatter=True`, the page's metadata comes first as YAML
+    /// frontmatter; `preset="llm"` tunes it for a prompt.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None, frontmatter = false, preset = None))]
     fn to_markdown(
         &self,
         py: Python<'_>,
@@ -886,10 +906,16 @@ impl Document {
         images: Option<&str>,
         drop_data_uris: bool,
         base_url: Option<String>,
+        frontmatter: bool,
+        preset: Option<&str>,
     ) -> PyResult<String> {
-        let opts = parse_py_markdown_options(links, images, drop_data_uris, base_url)?;
+        let opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
         Ok(maybe_detach(py, self.large(), || {
-            self.dom.to_markdown_with(&opts)
+            if frontmatter {
+                self.dom.to_markdown_document_with(&opts)
+            } else {
+                self.dom.to_markdown_with(&opts)
+            }
         }))
     }
 
@@ -898,7 +924,7 @@ impl Document {
     /// Links are always written inline, whatever `links` says, so that each chunk
     /// stands alone.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = false, base_url = None))]
+    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = false, base_url = None, preset = None))]
     fn to_markdown_chunks(
         &self,
         py: Python<'_>,
@@ -907,9 +933,10 @@ impl Document {
         images: Option<&str>,
         drop_data_uris: bool,
         base_url: Option<String>,
+        preset: Option<&str>,
     ) -> PyResult<Vec<Chunk>> {
         let budget = max_chars.unwrap_or(1500);
-        let opts = parse_py_markdown_options(links, images, drop_data_uris, base_url)?;
+        let opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
         let chunks = maybe_detach(py, self.large(), || {
             self.dom.to_markdown_chunks_with(budget, &opts)
         });
@@ -1292,8 +1319,11 @@ impl Element {
         self.doc.clone_ref(py)
     }
 
-    /// This element as Markdown.
-    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None))]
+    /// This element as Markdown. With `frontmatter=True`, the metadata of
+    /// the whole page comes first as YAML frontmatter; `preset="llm"` tunes
+    /// it for a prompt.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None, frontmatter = false, preset = None))]
     fn to_markdown(
         &self,
         py: Python<'_>,
@@ -1301,15 +1331,24 @@ impl Element {
         images: Option<&str>,
         drop_data_uris: bool,
         base_url: Option<String>,
+        frontmatter: bool,
+        preset: Option<&str>,
     ) -> PyResult<String> {
-        let opts = parse_py_markdown_options(links, images, drop_data_uris, base_url)?;
-        self.detached(py, |node| node.to_markdown_with(&opts))
+        let opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
+        self.detached(py, |node| {
+            if frontmatter {
+                node.to_markdown_document_with(&opts)
+            } else {
+                node.to_markdown_with(&opts)
+            }
+        })
     }
 
     /// CommonMark + GFM Markdown chunks for this element's subtree.
     ///
     /// Links are always written inline, whatever `links` says.
-    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = false, base_url = None))]
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = false, base_url = None, preset = None))]
     fn to_markdown_chunks(
         &self,
         py: Python<'_>,
@@ -1318,9 +1357,10 @@ impl Element {
         images: Option<&str>,
         drop_data_uris: bool,
         base_url: Option<String>,
+        preset: Option<&str>,
     ) -> PyResult<Vec<Chunk>> {
         let budget = max_chars.unwrap_or(1500);
-        let opts = parse_py_markdown_options(links, images, drop_data_uris, base_url)?;
+        let opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
         let chunks = self.detached(py, |node| node.to_markdown_chunks_with(budget, &opts))?;
         Ok(chunks
             .into_iter()
@@ -1385,7 +1425,7 @@ mod py_domq {
     #[pymodule_export]
     use super::{
         Chunk, Decoded, Document, Element, Link, Metadata, OutlineNode, PageOutline, Resource,
-        Selector, decode, parse, resolve_srcset, resolve_url,
+        Selector, decode, estimated_tokens, parse, resolve_srcset, resolve_url,
     };
 
     /// The package version.

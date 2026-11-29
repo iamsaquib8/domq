@@ -89,6 +89,37 @@ fn attr_value() -> impl Strategy<Value = &'static str> {
     proptest::sample::select(vec!["1", "<inj>", "\"><inj>", "' <inj", "</script><inj>"])
 }
 
+/// Name lists for `remove_attrs` / `retain_attrs`: names the documents of
+/// both properties use, in either case, and names they never do.
+fn attr_names() -> impl Strategy<Value = Vec<&'static str>> {
+    let names = vec![
+        "data-x", "DATA-X", "title", "a", "B", "c", "src", "ALT", "class", "id", "", "x y",
+    ];
+    proptest::collection::vec(proptest::sample::select(names), 0..4)
+}
+
+/// Selectors for `strip_tags` / `remove_matching`: plain and structural,
+/// matching often or never, and invalid ones (which match nothing).
+fn selector() -> impl Strategy<Value = &'static str> {
+    proptest::sample::select(vec![
+        "b",
+        "div",
+        "li",
+        "p b",
+        "*",
+        "li + li",
+        ":not(div)",
+        "[data-x]",
+        "div > *",
+        "b, i",
+        "script, style",
+        "br",
+        ":empty",
+        "a[",
+        "p:hover",
+    ])
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Remove(usize),
@@ -103,6 +134,16 @@ enum Op {
     CreateText(String),
     AppendChild(usize, usize),
     InsertBefore(usize, usize),
+    InsertAfter(usize, usize),
+    PrependChild(usize, usize),
+    AppendRoot(usize),
+    ReplaceWith(usize, usize),
+    ReplaceWithHtml(usize, String),
+    RemoveAttrs(usize, Vec<&'static str>),
+    RemoveAllAttrs(usize),
+    RetainAttrs(usize, Vec<&'static str>),
+    StripTags(&'static str),
+    RemoveMatching(&'static str),
     Wrap(usize, &'static str),
     Unwrap(usize),
 }
@@ -122,6 +163,16 @@ fn op() -> impl Strategy<Value = Op> {
         text().prop_map(Op::CreateText),
         (i(), i()).prop_map(|(a, b)| Op::AppendChild(a, b)),
         (i(), i()).prop_map(|(a, b)| Op::InsertBefore(a, b)),
+        (i(), i()).prop_map(|(a, b)| Op::InsertAfter(a, b)),
+        (i(), i()).prop_map(|(a, b)| Op::PrependChild(a, b)),
+        i().prop_map(Op::AppendRoot),
+        (i(), i()).prop_map(|(a, b)| Op::ReplaceWith(a, b)),
+        (i(), html()).prop_map(|(a, h)| Op::ReplaceWithHtml(a, h)),
+        (i(), attr_names()).prop_map(|(a, n)| Op::RemoveAttrs(a, n)),
+        i().prop_map(Op::RemoveAllAttrs),
+        (i(), attr_names()).prop_map(|(a, n)| Op::RetainAttrs(a, n)),
+        selector().prop_map(Op::StripTags),
+        selector().prop_map(Op::RemoveMatching),
         (i(), tag()).prop_map(|(a, t)| Op::Wrap(a, t)),
         i().prop_map(Op::Unwrap),
     ]
@@ -213,6 +264,76 @@ fn check(dom: &Dom, known: &mut Vec<NodeId>) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// Whether `id` has a place to insert next to: a parent, or the top level.
+fn has_place(dom: &Dom, id: NodeId) -> bool {
+    dom.get(id)
+        .is_some_and(|n| n.parent().is_some() || !n.is_detached())
+}
+
+/// Whether `id` is `node` or inside it.
+fn within(dom: &Dom, id: NodeId, node: NodeId) -> bool {
+    id == node
+        || dom
+            .get(id)
+            .is_some_and(|n| n.ancestors().take(dom.len()).any(|a| a.id() == node))
+}
+
+#[cfg(feature = "query")]
+fn ids(dom: &Dom) -> Vec<NodeId> {
+    dom.nodes().map(|n| n.id()).collect()
+}
+
+/// `strip_tags`, checked: every match leaves the document, empty, and every
+/// other node keeps its place in document order.
+#[cfg(feature = "query")]
+fn strip_tags(dom: &mut Dom, selector: &str) {
+    let before = ids(dom);
+    let matched: HashSet<NodeId> = dom.select(selector).map(|n| n.id()).collect();
+    assert_eq!(dom.strip_tags(selector), matched.len());
+    for &id in &matched {
+        let n = dom.get(id).unwrap();
+        assert!(n.is_detached() && n.parent().is_none() && n.first_child().is_none());
+    }
+    let kept: Vec<_> = before
+        .into_iter()
+        .filter(|id| !matched.contains(id))
+        .collect();
+    assert_eq!(ids(dom), kept, "strip_tags({selector:?})");
+}
+
+/// `remove_matching`, checked: the matches and their subtrees leave the
+/// document, matches inside matches stay where they were, and every other
+/// node keeps its place in document order.
+#[cfg(feature = "query")]
+fn remove_matching(dom: &mut Dom, selector: &str) {
+    let before = ids(dom);
+    let matched: Vec<(NodeId, Option<NodeId>)> = dom
+        .select(selector)
+        .map(|n| (n.id(), n.parent().map(|p| p.id())))
+        .collect();
+    let mut gone: HashSet<NodeId> = HashSet::new();
+    for &(id, _) in &matched {
+        gone.insert(id);
+        gone.extend(dom.get(id).unwrap().descendants().map(|d| d.id()));
+    }
+    assert_eq!(dom.remove_matching(selector), matched.len());
+    for &(id, parent) in &matched {
+        let n = dom.get(id).unwrap();
+        assert!(n.is_detached());
+        match parent {
+            Some(p) if gone.contains(&p) => assert_eq!(n.parent().map(|p| p.id()), Some(p)),
+            _ => assert!(n.parent().is_none()),
+        }
+    }
+    let kept: Vec<_> = before.into_iter().filter(|id| !gone.contains(id)).collect();
+    assert_eq!(ids(dom), kept, "remove_matching({selector:?})");
+}
+
+#[cfg(not(feature = "query"))]
+fn strip_tags(_: &mut Dom, _: &str) {}
+#[cfg(not(feature = "query"))]
+fn remove_matching(_: &mut Dom, _: &str) {}
+
 fn apply(dom: &mut Dom, known: &mut Vec<NodeId>, op: &Op) {
     // Targets are picked among every node seen so far, attached or not.
     let at = |i: usize| known[i % known.len()];
@@ -259,6 +380,140 @@ fn apply(dom: &mut Dom, known: &mut Vec<NodeId>, op: &Op) {
         }
         Op::InsertBefore(a, b) => {
             dom.insert_before(at(a), at(b));
+            vec![]
+        }
+        Op::InsertAfter(a, b) => {
+            let (reference, node) = (at(a), at(b));
+            let html = dom.to_html();
+            let possible =
+                node != reference && has_place(dom, reference) && !within(dom, reference, node);
+            let next = dom
+                .get(reference)
+                .and_then(|n| n.next_sibling())
+                .map(|n| n.id());
+            assert_eq!(dom.insert_after(reference, node), possible);
+            if possible {
+                let n = dom.get(node).unwrap();
+                assert_eq!(n.prev_sibling().map(|p| p.id()), Some(reference));
+                let r = dom.get(reference).unwrap();
+                assert_eq!(n.parent().map(|p| p.id()), r.parent().map(|p| p.id()));
+                assert_eq!(n.is_detached(), r.is_detached());
+                // The old next sibling follows, unless it was `node` itself.
+                if next != Some(node) {
+                    assert_eq!(n.next_sibling().map(|s| s.id()), next);
+                }
+            } else {
+                assert_eq!(dom.to_html(), html);
+            }
+            vec![]
+        }
+        Op::PrependChild(a, b) => {
+            let (parent, child) = (at(a), at(b));
+            let html = dom.to_html();
+            if dom.prepend_child(parent, child) {
+                let p = dom.get(parent).unwrap();
+                assert_eq!(p.first_child().map(|c| c.id()), Some(child));
+                assert_eq!(dom.get(child).unwrap().is_detached(), p.is_detached());
+            } else {
+                assert_eq!(dom.to_html(), html);
+                // Only into itself, or into what cannot have children (the
+                // void elements `tag()` and `html()` make are <br> and <img>).
+                let p = dom.get(parent).unwrap();
+                let container = p.tag_name().is_some_and(|t| !matches!(t, "br" | "img"));
+                assert!(
+                    within(dom, parent, child) || !container,
+                    "refused for no reason"
+                );
+            }
+            vec![]
+        }
+        Op::AppendRoot(a) => {
+            let node = at(a);
+            assert!(dom.append_root(node));
+            assert_eq!(dom.roots().last().map(|r| r.id()), Some(node));
+            assert!(!dom.get(node).unwrap().is_detached());
+            vec![]
+        }
+        Op::ReplaceWith(a, b) => {
+            let (old, new) = (at(a), at(b));
+            let html = dom.to_html();
+            let possible = new != old && has_place(dom, old) && !within(dom, old, new);
+            let o = dom.get(old).unwrap();
+            let place = (
+                o.parent().map(|p| p.id()),
+                o.is_detached(),
+                o.prev_sibling().map(|s| s.id()).filter(|&s| s != new),
+                o.next_sibling().map(|s| s.id()).filter(|&s| s != new),
+            );
+            assert_eq!(dom.replace_with(old, new), possible);
+            if possible {
+                let o = dom.get(old).unwrap();
+                assert!(o.is_detached() && o.parent().is_none());
+                assert!(o.prev_sibling().is_none() && o.next_sibling().is_none());
+                let n = dom.get(new).unwrap();
+                assert_eq!(n.parent().map(|p| p.id()), place.0);
+                assert_eq!(n.is_detached(), place.1);
+                if let Some(prev) = place.2 {
+                    assert_eq!(n.prev_sibling().map(|s| s.id()), Some(prev));
+                }
+                if let Some(next) = place.3 {
+                    assert_eq!(n.next_sibling().map(|s| s.id()), Some(next));
+                }
+            } else {
+                assert_eq!(dom.to_html(), html);
+            }
+            vec![]
+        }
+        Op::ReplaceWithHtml(a, ref h) => {
+            let id = at(a);
+            let html = dom.to_html();
+            let had_place = has_place(dom, id);
+            let new = dom.replace_with_html(id, h);
+            let n = dom.get(id).unwrap();
+            if had_place {
+                assert!(n.is_detached() && n.parent().is_none());
+            } else {
+                assert!(new.is_empty());
+                assert_eq!(dom.to_html(), html);
+            }
+            new
+        }
+        Op::RemoveAttrs(a, ref names) => {
+            let id = at(a);
+            let removed = dom.remove_attrs(id, names);
+            let n = dom.get(id).unwrap();
+            assert!(
+                !n.attributes()
+                    .any(|(k, _)| names.iter().any(|x| k.eq_ignore_ascii_case(x)))
+            );
+            assert!(removed == 0 || n.is_element());
+            vec![]
+        }
+        Op::RemoveAllAttrs(a) => {
+            let id = at(a);
+            let count = dom.get(id).unwrap().attributes().count();
+            assert_eq!(dom.remove_all_attrs(id), count);
+            assert_eq!(dom.get(id).unwrap().attributes().count(), 0);
+            vec![]
+        }
+        Op::RetainAttrs(a, ref names) => {
+            let id = at(a);
+            let count = dom.get(id).unwrap().attributes().count();
+            let removed = dom.retain_attrs(id, names);
+            let n = dom.get(id).unwrap();
+            assert!(
+                n.attributes()
+                    .all(|(k, _)| names.iter().any(|x| k.eq_ignore_ascii_case(x)))
+            );
+            assert_eq!(n.attributes().count() + removed, count);
+            vec![]
+        }
+        Op::StripTags(sel) => {
+            strip_tags(dom, sel);
+            vec![]
+        }
+        Op::RemoveMatching(sel) => {
+            remove_matching(dom, sel);
             vec![]
         }
         Op::Wrap(a, t) => {
@@ -338,6 +593,29 @@ fn attributes_of(dom: &Dom, id: NodeId) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// Apply an attribute-list edit (`edit`) to the `a`th known node and the same
+/// filter (`keep`) to its model; both must remove the same number.
+fn model_filter(
+    dom: &mut Dom,
+    known: &[NodeId],
+    model: &mut Model,
+    a: usize,
+    keep: impl Fn(&str) -> bool,
+    edit: impl FnOnce(&mut Dom, NodeId) -> usize,
+) -> Result<(), TestCaseError> {
+    let Some(&id) = known.get(a % known.len().max(1)) else {
+        return Ok(());
+    };
+    let removed = edit(dom, id);
+    let expected = model.get_mut(&id).map_or(0, |attrs| {
+        let before = attrs.len();
+        attrs.retain(|(k, _)| keep(k));
+        before - attrs.len()
+    });
+    prop_assert_eq!(removed, expected);
+    Ok(())
+}
+
 /// Start tracking every element we do not know yet, as it is now.
 fn track_new(dom: &Dom, known: &[NodeId], model: &mut Model) {
     for &id in known {
@@ -388,6 +666,17 @@ proptest! {
                             attrs.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
                         }
                     }
+                }
+                AttrOp::Other(Op::RemoveAttrs(a, names)) => {
+                    let keep = |k: &str| !names.iter().any(|n| k.eq_ignore_ascii_case(n));
+                    model_filter(&mut dom, &known, &mut model, *a, keep, |d, id| d.remove_attrs(id, names))?;
+                }
+                AttrOp::Other(Op::RemoveAllAttrs(a)) => {
+                    model_filter(&mut dom, &known, &mut model, *a, |_| false, Dom::remove_all_attrs)?;
+                }
+                AttrOp::Other(Op::RetainAttrs(a, names)) => {
+                    let keep = |k: &str| names.iter().any(|n| k.eq_ignore_ascii_case(n));
+                    model_filter(&mut dom, &known, &mut model, *a, keep, |d, id| d.retain_attrs(id, names))?;
                 }
                 AttrOp::Other(op) => apply(&mut dom, &mut known, op),
             }
@@ -511,7 +800,26 @@ enum NoscriptOp {
     InsertHtmlAfter(usize, &'static str),
     CreateNoscript(usize, usize),
     Move(usize, usize),
+    MoveAfter(usize, usize),
+    MoveFirst(usize, usize),
+    MoveToEnd(usize),
+    ReplaceWith(usize, usize),
+    ReplaceWithHtml(usize, &'static str),
     SetHidden(usize, bool),
+    ClearAttrs(usize),
+    StripTags(&'static str),
+    RemoveMatching(&'static str),
+}
+
+fn noscript_selector() -> impl Strategy<Value = &'static str> {
+    proptest::sample::select(vec![
+        "noscript",
+        "article",
+        "div",
+        "section",
+        "noscript > *",
+        "[hidden]",
+    ])
 }
 
 fn noscript_op() -> impl Strategy<Value = NoscriptOp> {
@@ -537,6 +845,14 @@ fn noscript_op() -> impl Strategy<Value = NoscriptOp> {
         (i(), fragment()).prop_map(|(a, h)| NoscriptOp::InsertHtmlAfter(a, h)),
         (i(), i()).prop_map(|(a, b)| NoscriptOp::CreateNoscript(a, b)),
         (i(), i()).prop_map(|(a, b)| NoscriptOp::Move(a, b)),
+        (i(), i()).prop_map(|(a, b)| NoscriptOp::MoveAfter(a, b)),
+        (i(), i()).prop_map(|(a, b)| NoscriptOp::MoveFirst(a, b)),
+        i().prop_map(NoscriptOp::MoveToEnd),
+        (i(), i()).prop_map(|(a, b)| NoscriptOp::ReplaceWith(a, b)),
+        (i(), fragment()).prop_map(|(a, h)| NoscriptOp::ReplaceWithHtml(a, h)),
+        i().prop_map(NoscriptOp::ClearAttrs),
+        noscript_selector().prop_map(NoscriptOp::StripTags),
+        noscript_selector().prop_map(NoscriptOp::RemoveMatching),
         (i(), any::<bool>()).prop_map(|(a, h)| NoscriptOp::SetHidden(a, h)),
     ]
 }
@@ -570,6 +886,20 @@ fn apply_noscript(dom: &mut Dom, op: &NoscriptOp) {
             }
         }
         NoscriptOp::Move(a, b) => drop(dom.append_child(el(a), any(b))),
+        NoscriptOp::MoveAfter(a, b) => drop(dom.insert_after(any(a), any(b))),
+        NoscriptOp::MoveFirst(a, b) => drop(dom.prepend_child(el(a), any(b))),
+        NoscriptOp::MoveToEnd(a) => drop(dom.append_root(any(a))),
+        NoscriptOp::ReplaceWith(a, b) => drop(dom.replace_with(any(a), any(b))),
+        NoscriptOp::ReplaceWithHtml(a, h) => drop(dom.replace_with_html(any(a), h)),
+        NoscriptOp::ClearAttrs(a) => drop(dom.remove_all_attrs(el(a))),
+        #[cfg(feature = "query")]
+        NoscriptOp::StripTags(sel) => drop(dom.strip_tags(sel)),
+        #[cfg(feature = "query")]
+        NoscriptOp::RemoveMatching(sel) => drop(dom.remove_matching(sel)),
+        #[cfg(not(feature = "query"))]
+        NoscriptOp::StripTags(sel) | NoscriptOp::RemoveMatching(sel) => {
+            let _ = sel;
+        }
         NoscriptOp::SetHidden(a, true) => dom.set_attr(el(a), "hidden", ""),
         NoscriptOp::SetHidden(a, false) => dom.remove_attr(el(a), "hidden"),
     }

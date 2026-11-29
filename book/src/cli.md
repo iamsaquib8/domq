@@ -25,8 +25,11 @@ domq — query HTML with CSS selectors
 
 USAGE:
     domq [OPTIONS] [SELECTOR]...
+    domq [OPTIONS] [SELECTOR]... -f FILE -f FILE...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
+    domq completions SHELL           Shell completions: bash, zsh, fish or powershell
+    domq man                         Print the man page (roff)
 
     Reads HTML from stdin (or --filename) and prints every element matching
     SELECTOR. Several SELECTOR arguments are joined with spaces. With no
@@ -38,9 +41,11 @@ EXAMPLES:
     curl -sL https://example.com/post | domq --main --markdown
     domq -e title=h1 -e price=.price -e 'tags=.tag[]' < product.html
     domq '.card' -e name=h2 -e url=a@href --jsonl < list.html
+    domq --main --chunks --max-chars 1500 < post.html
     domq --csv -1 < report.html > report.csv
     domq -c 'img:not([alt])' < page.html
     domq lint index.html docs/*.html
+    domq -t h1 -f a.html -f b.html
 
 OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
 --csv and -c each pick the format, so give at most one):
@@ -68,6 +73,14 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 alt or drop
         --markdown-drop-data-uris
                                 Strip data: URIs in Markdown links and images
+        --frontmatter           Start the Markdown with the page's metadata as
+                                YAML frontmatter (title, canonical, author,
+                                published, description, ..., word_count)
+        --llm                   Markdown for a prompt: no empty, in-page or
+                                redundant links, tracking parameters, SVG or
+                                data: URIs; images as their alt text
+        --tokens                Print an estimate of the output's size in LLM
+                                tokens instead (about 4 characters a token)
 
 EXTRACT:
     -e, --extract <NAME=SPEC>   Print a JSON object with a NAME key (repeat it);
@@ -84,6 +97,11 @@ EXTRACT:
                                 canonical, OpenGraph, JSON-LD, ...) as JSON
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
+        --chunks                Print the Markdown in chunks for RAG: JSON Lines
+                                of {context, heading_path, markdown,
+                                estimated_tokens} (an array with --json); a
+                                SELECTOR chunks each match
+        --max-chars <N>         The largest chunk, in characters (default 2000)
 
 DOCUMENT:
     -r, --remove-nodes <SEL>    Remove nodes matching SEL before selecting
@@ -96,7 +114,10 @@ DOCUMENT:
                                 against --base (falls back to --base)
 
 INPUT / OUTPUT:
-    -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin)
+    -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin);
+                                repeat it to read several files (see below)
+        --no-filename           With several files, print each one's output
+                                as is, one after another (no FILE: or "file")
     -o, --output <FILE>         Write to FILE instead of stdout
         --encoding <LABEL>      Decode the input as LABEL: utf-8, utf-16le,
                                 utf-16be or windows-1252 (default: detected from
@@ -105,6 +126,12 @@ INPUT / OUTPUT:
 
     -h, --help                  Print this help
     -V, --version               Print the version
+
+Several files: each output line starts with FILE: (so -c prints FILE:N),
+--jsonl adds a "file" field, --json prints [{"file": FILE, "matches": ...}],
+and --csv adds a first column with FILE. -1 applies to each file, and
+--exit-status to all of them. An unreadable file is reported and skipped (exit
+code 1).
 
 Selectors: type, .class, #id, [attr op value], descendant/child/sibling
 combinators, :nth-child(), :not(), :is(), :has(), :contains("text"), and more.
@@ -131,6 +158,16 @@ USAGE:
 
         FILE:LINE:COLUMN: LEVEL: MESSAGE [RULE]
 
+    A directory stands for its .html and .htm files at any depth. A quoted
+    pattern is expanded by domq itself, the same in every shell: * and ?
+    match within a name, ** any number of directories
+    ('public/**/*.html'). Both skip names that start with a dot (unless the
+    pattern does) and go in sorted order.
+
+    When anything was reported, a summary follows on stderr:
+
+        2 errors, 1 warning, 0 notes in 4 files
+
 RULES:
     img-alt             error    <img> without alt (alt="" marks a decorative
                                  image; aria-label, title or role=presentation
@@ -140,13 +177,18 @@ RULES:
     empty-button        error    <button> / <input type=button> without a name
     duplicate-id        error    an id that is already used (reported where it
                                  repeats, naming the first use)
+    missing-id-ref      error    aria-labelledby, aria-describedby or <label
+                                 for> naming an id that no element has
     heading-order       warning  a skipped heading level (<h4> after <h2>)
+    missing-anchor      warning  an in-page link (href="#x") to no id or <a
+                                 name> (#, #top, #/routes and pages with a
+                                 <base href> are not checked)
     unclosed-element    warning  an element whose end tag HTML requires was
                                  closed by another tag, or never closed
     mismatched-end-tag  warning  an end tag that also closed such elements
                                  (<b><i>x</b>)
     stray-end-tag, unterminated-tag, unterminated-comment, unterminated-cdata,
-    unexpected-eof, bogus-comment
+    unexpected-eof, bogus-comment, unexpected-equals-sign, parse-error
                         warning  other markup the parser had to recover from
     implicitly-closed   note     an omitted optional end tag (</li>, </p>,
                                  </td>, ...): valid HTML
@@ -156,17 +198,32 @@ RULES:
                                  anyway (&copy 2026; also a bare & in a URL
                                  in text: ?a=1&copy=2 reads as ?a=1©=2)
 
+    Content in a hidden or aria-hidden=true element needs no name or alt and
+    is not part of the heading order; <template> content has its own ids and
+    heading order (references may still point into or out of it). An
+    aria-labelledby names an element only when one of its ids exists.
+
 OPTIONS:
-        --format <FORMAT>       text (default) or json: one JSON array of
-                                {file, line, column, level, rule, message}
+        --format <FORMAT>       Output format: text (default), json or sarif.
+                                json: one JSON array of {file, line, column,
+                                level, rule, message}; sarif: a SARIF 2.1.0 log,
+                                for GitHub code scanning (upload-sarif)
     -q, --quiet                 Do not print notes
+        --allow <RULE>          Do not report RULE (repeatable; or a comma-
+                                separated list of rules)
+        --deny <RULE>           Report RULE as an error, so that it fails the
+                                run (repeatable; or a comma-separated list);
+                                the last --allow or --deny of a rule wins
+        --summary               Print the summary in every format, also when
+                                nothing is found
         --encoding <LABEL>      Decode the input as LABEL (see 'domq --help')
     -h, --help                  Print this help
 
 EXIT CODES:
     0  no errors or warnings (notes do not count)
-    1  errors or warnings found
-    2  bad usage, or a FILE could not be read
+    1  errors or warnings found (after --allow and --deny)
+    2  bad usage, a FILE could not be read, or a directory or pattern has no
+       files (the other FILEs are still checked)
 ```
 
 ## `domq mcp`
@@ -198,7 +255,9 @@ TOOLS (all read-only):
 
     markdown and chunks also take links (inline, reference, footer), images
     (keep, alt, drop) and drop_data_uris, like the --markdown-* flags. Chunks
-    always write links inline: each chunk must stand alone.
+    always write links inline: each chunk must stand alone. Both take preset
+    "llm", like --llm, and report estimated_tokens (like --tokens) in their
+    structured result. markdown takes frontmatter too, like --frontmatter.
 
 SETUP:
     Claude Code:   claude mcp add domq -- domq mcp

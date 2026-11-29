@@ -4,6 +4,8 @@
 
 ```rust
 # extern crate domq;
+use domq::NodeIterExt; // .attrs() and .texts() on any iterator of nodes
+
 let dom = domq::parse(r#"
   <ul id="links">
     <li><a href="https://example.com/a" class="ext">Alpha</a></li>
@@ -12,8 +14,10 @@ let dom = domq::parse(r#"
   </ul>"#);
 
 // Every match, in document order.
-let hrefs: Vec<&str> = dom.select("#links a[href]").filter_map(|a| a.attr("href")).collect();
+let hrefs: Vec<&str> = dom.select("#links a").attrs("href").collect();
 assert_eq!(hrefs, ["https://example.com/a", "/b"]);
+let names: Vec<String> = dom.select("#links a").texts().collect();
+assert_eq!(names, ["Alpha", "Beta"]);
 
 // The first match.
 let first = dom.select_first("a.ext").unwrap();

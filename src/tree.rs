@@ -461,7 +461,8 @@ impl<'a> NodeRef<'a> {
     }
 
     /// The byte range this node was parsed from, in the original input
-    /// string (pair it with [`crate::line_col`] for line/column positions).
+    /// string (pair it with [`crate::line_col`], or a [`crate::LineIndex`] for
+    /// many lookups, for line/column positions).
     ///
     /// - **Text, comments, doctypes, CDATA:** exactly their markup, raw —
     ///   `&amp;` in the source spans 5 bytes even though the text is `&`.
@@ -668,6 +669,26 @@ impl<'a> NodeRef<'a> {
         out
     }
 
+    /// The text of this node's direct text children only, concatenated in
+    /// order (entity-decoded, whitespace as written): what is left of
+    /// [`text_content`](Self::text_content) without the text inside child
+    /// elements. Comments are skipped. For a text node, its own text.
+    ///
+    /// ```
+    /// let dom = domq::parse("<li>Price <span>$9</span> each<!-- sale --></li>");
+    /// let li = dom.root().unwrap();
+    /// assert_eq!(li.own_text(), "Price  each");
+    /// assert_eq!(li.text_content(), "Price $9 each");
+    /// assert_eq!(li.first_child().unwrap().own_text(), "Price ");
+    /// ```
+    pub fn own_text(&self) -> String {
+        let mut out = String::from(self.text().unwrap_or(""));
+        for child in self.children() {
+            out.push_str(child.text().unwrap_or(""));
+        }
+        out
+    }
+
     // --- traversal -------------------------------------------------------
 
     /// This node's parent, if any.
@@ -809,6 +830,69 @@ impl<'a> fmt::Debug for Kids<'a> {
             .finish()
     }
 }
+
+/// Shorthands for any iterator of [`NodeRef`]s: the results of `select`,
+/// [`Dom::find_by_tag`], [`NodeRef::children`], … Read one attribute or the
+/// text of every node without writing the closure.
+///
+/// Bring it into scope with `use domq::NodeIterExt;`. It is implemented for
+/// every `Iterator<Item = NodeRef>`, and plain iteration is unchanged. The
+/// first node and the number of nodes are the iterator's own `next()` (or
+/// `select_first`) and `count()`.
+///
+/// ```
+/// use domq::NodeIterExt;
+///
+/// let dom = domq::parse(
+///     r#"<ul><li><a href="/a">One</a></li><li><a>Two</a></li><li><a href="/c">Three</a></li></ul>"#,
+/// );
+/// # #[cfg(feature = "query")] {
+/// let hrefs: Vec<&str> = dom.select("li a").attrs("href").collect();
+/// assert_eq!(hrefs, ["/a", "/c"]);
+/// let items: Vec<String> = dom.select("li").texts().collect();
+/// assert_eq!(items, ["One", "Two", "Three"]);
+/// assert_eq!(dom.select("a[href]").count(), 2);
+/// assert_eq!(dom.select("a").next().unwrap().text_content(), "One");
+/// # }
+///
+/// // Any node iterator, not only selections:
+/// let ul = dom.root().unwrap();
+/// assert_eq!(ul.children().texts().last().as_deref(), Some("Three"));
+/// assert_eq!(dom.find_by_tag("a").attrs("href").count(), 2);
+/// ```
+pub trait NodeIterExt<'a>: Iterator<Item = NodeRef<'a>> + Sized {
+    /// The value of attribute `name` of each node that has it, skipping those
+    /// that don't (see [`NodeRef::attr`]). Borrows from the document: no
+    /// allocation.
+    ///
+    /// ```
+    /// use domq::NodeIterExt;
+    ///
+    /// let dom = domq::parse("<img src=a.png><img alt=x><img SRC=c.png>");
+    /// let srcs: Vec<&str> = dom.find_by_tag("img").attrs("src").collect();
+    /// assert_eq!(srcs, ["a.png", "c.png"]);
+    /// ```
+    fn attrs(self, name: &str) -> impl Iterator<Item = &'a str> {
+        self.filter_map(move |node| node.attr(name))
+    }
+
+    /// The [`text_content`](NodeRef::text_content) of each node: all of its
+    /// text, as written. For readable text (whitespace collapsed, scripts
+    /// and hidden elements left out), map with `to_text` instead.
+    ///
+    /// ```
+    /// use domq::NodeIterExt;
+    ///
+    /// let dom = domq::parse("<p>Hello <b>world</b></p><p>Bye &amp; thanks</p>");
+    /// let texts: Vec<String> = dom.find_by_tag("p").texts().collect();
+    /// assert_eq!(texts, ["Hello world", "Bye & thanks"]);
+    /// ```
+    fn texts(self) -> impl Iterator<Item = String> {
+        self.map(|node| node.text_content())
+    }
+}
+
+impl<'a, I: Iterator<Item = NodeRef<'a>>> NodeIterExt<'a> for I {}
 
 /// Pre-order descendant iterator (see [`NodeRef::descendants`]).
 pub struct Descendants<'a> {
