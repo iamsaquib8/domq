@@ -455,10 +455,9 @@ fn pretty_keeps_the_text() {
         ),
     ];
     // The sample pages (skipped outside the repository).
-    let mut dirs = vec![std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../tests/pages"
-    ))];
+    let samples = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/pages"));
+    let in_repo = samples.is_dir();
+    let mut dirs = vec![samples];
     while let Some(dir) = dirs.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -473,7 +472,7 @@ fn pretty_keeps_the_text() {
             }
         }
     }
-    assert!(pages.len() > 2, "no sample pages found");
+    assert!(!in_repo || pages.len() > 2, "no sample pages found");
     for (name, html) in &pages {
         let pretty = ok(&["-p"], html);
         assert_eq!(ok(&["-t"], &pretty), ok(&["-t"], html), "{name}:\n{pretty}");

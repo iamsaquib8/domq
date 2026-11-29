@@ -402,3 +402,27 @@ fn srcset_descriptors_keep_parentheses() {
         "https://x.dev/a.png 2x"
     );
 }
+
+#[test]
+fn base_dot_segments_and_hostless_double_slash_paths() {
+    // The base's own dot segments are removed before its directory is taken.
+    assert_eq!(
+        resolve_url("https://example.com/a/%2e%2e", "child"),
+        "https://example.com/child"
+    );
+    assert_eq!(
+        resolve_url("https://example.com/a/..", "child"),
+        "https://example.com/child"
+    );
+    assert_eq!(
+        resolve_url("https://example.com/a/b/.", "c"),
+        "https://example.com/a/b/c"
+    );
+    // An opaque base path is not made of segments.
+    assert_eq!(resolve_url("data:a/../b", "#x"), "data:a/../b#x");
+    // A host-less path that starts `//` after dot removal keeps a `/.` so it
+    // does not read back as a host.
+    assert_eq!(resolve_url("", "foo:/%2e//host/path"), "foo:/.//host/path");
+    assert_eq!(resolve_url("", "foo:/.//host/path"), "foo:/.//host/path");
+    assert_eq!(resolve_url("", "foo://host/path"), "foo://host/path");
+}

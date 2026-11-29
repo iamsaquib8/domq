@@ -27,8 +27,9 @@ const MULTILINE: usize = usize::MAX / 4;
 /// of a document, or a single match), to `out`.
 pub fn write<'a>(nodes: impl IntoIterator<Item = NodeRef<'a>>, out: &mut String) {
     let tokens = Tokens::build(nodes);
-    if !tokens.list.is_empty() {
-        Layout::new(&tokens).write(out);
+    // Nothing ends a `<plaintext>`: the output stops with it, without the
+    // ancestors' end tags or a newline, which would read back as its text.
+    if !tokens.list.is_empty() && !Layout::new(&tokens).write(out) {
         out.push('\n');
     }
 }
@@ -116,6 +117,8 @@ struct Tokens {
     seps: Vec<Sep>,
     /// Whitespace is pending before the next token.
     space: bool,
+    /// The first `<plaintext>`: everything after it would be its text.
+    plaintext: Option<usize>,
 }
 
 impl Tokens {
@@ -213,7 +216,7 @@ impl Tokens {
         let unsure = !skipped && (tag == "noscript" || veiled(n));
         let own_line = block || cell || in_head || matches!(tag, "head" | "template" | "noscript");
 
-        if is_void(tag) || verbatim(tag) {
+        if is_void(tag) || verbatim(tag) || keeps_space(n) {
             let content = !skipped && !is_void(tag);
             let shown = !skipped && !unsure && !ctx.strict;
             let breaks = in_head || (shown && (block || tag == "br"));
@@ -226,6 +229,9 @@ impl Tokens {
             let i = self.push(&n.to_html(), depth, Kind::Atom, flags);
             if let Some(t) = self.list.get_mut(i) {
                 t.br = tag == "br";
+            }
+            if tag == "plaintext" && self.plaintext.is_none() {
+                self.plaintext = Some(i);
             }
             return;
         }
@@ -419,7 +425,9 @@ impl<'t> Layout<'t> {
         width
     }
 
-    fn write(mut self, out: &mut String) {
+    /// Lay the tokens out into `out`. Returns whether the output ended at a
+    /// `<plaintext>`, which nothing after it may follow.
+    fn write(mut self, out: &mut String) -> bool {
         let mut col = 0usize;
         // The depth the current line is indented to.
         let mut line_depth = 0usize;
@@ -477,7 +485,11 @@ impl<'t> Layout<'t> {
             if flat.is_some_and(|(_, e)| e == i) {
                 flat = None;
             }
+            if self.tokens.plaintext == Some(i) {
+                return true;
+            }
         }
+        false
     }
 
     fn mark_broken(&mut self, start: usize) {
@@ -524,6 +536,20 @@ fn verbatim(tag: &str) -> bool {
             | "noembed"
             | "noframes"
     )
+}
+
+/// An inline `style` that keeps whitespace (`white-space: pre`, `pre-wrap`,
+/// `pre-line`, `break-spaces`, or `white-space-collapse: preserve`): the
+/// element is written as parsed, like `<pre>`, since a browser shows its
+/// spaces and line breaks.
+fn keeps_space(n: NodeRef<'_>) -> bool {
+    n.attr("style").is_some_and(|style| {
+        let style = style.to_ascii_lowercase();
+        style.contains("white-space")
+            && (style.contains("pre")
+                || style.contains("break-spaces")
+                || style.contains("preserve"))
+    })
 }
 
 fn is_void(tag: &str) -> bool {
@@ -679,6 +705,29 @@ mod tests {
     }
 
     #[test]
+    fn plaintext_ends_the_output() {
+        // Nothing after `<plaintext>` may be written: it would be its text.
+        assert_eq!(pretty("<div><plaintext>x"), "<div><plaintext>x");
+        assert_eq!(pretty("<plaintext>x"), "<plaintext>x");
+        let once = pretty("<p>a</p><div><plaintext>x</div>y");
+        assert_eq!(pretty(&once), once);
+        assert!(!once.ends_with('\n'), "{once:?}");
+    }
+
+    #[test]
+    fn white_space_pre_styles_are_kept_as_written() {
+        for html in [
+            "<span style=\"white-space: pre\">a  b</span>",
+            "<div style=\"WHITE-SPACE:pre-wrap\">a\n  b</div>",
+            "<p style=\"white-space-collapse: preserve\">a   b</p>",
+        ] {
+            assert_eq!(pretty(html), format!("{html}\n"));
+        }
+        // Without such a style, spaces still collapse.
+        assert_eq!(pretty("<span>a  b</span>"), "<span>a b</span>\n");
+    }
+
+    #[test]
     fn verbatim_elements_are_kept_byte_for_byte() {
         let html = "<div>a <pre>\n\n  x  </pre><textarea>\n t </textarea>\
                     <xmp> <b> </xmp><listing>\n\nl</listing></div>";
@@ -713,7 +762,7 @@ mod tests {
             }
             flush(&mut text, &mut out);
             match n.kind() {
-                NodeKind::Element { tag } if enter && !verbatim(tag) => {
+                NodeKind::Element { tag } if enter && !verbatim(tag) && !keeps_space(n) => {
                     let attrs: Vec<_> = n.attributes().collect();
                     out.push(format!("<{tag} {attrs:?}>"));
                     stack.push((n, false));

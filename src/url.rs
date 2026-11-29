@@ -71,7 +71,12 @@ pub fn resolve_url(base: &str, reference: &str) -> String {
     let base = slashes(clean(base), None);
     let base_scheme = scheme(&base);
     let reference = slashes(clean(reference), base_scheme);
-    let b = Parts::split(&base);
+    let mut b = Parts::split(&base);
+    // The base's own dot segments go first, so its directory is right
+    // (`/a/%2e%2e` is `/`, whose directory is `/`, not `/a/`).
+    if !b.is_opaque() {
+        b.path = remove_dot_segments(&b.path);
+    }
     let mut r = Parts::split(&reference);
     // `https:foo` on an `https` page is relative (RFC 3986's non-strict
     // reading), but browsers only read it so in the special schemes.
@@ -352,6 +357,11 @@ impl<'a> Parts<'a> {
         if opaque {
             out.push_str(&self.path);
         } else {
+            // Without a host, a path starting `//` would read back as one:
+            // `/.` keeps it a path, as browsers serialize it.
+            if self.authority.is_none() && self.path.starts_with("//") {
+                out.push_str("/.");
+            }
             push_spaces_encoded(&mut out, &self.path);
         }
         if let Some(q) = self.query {
