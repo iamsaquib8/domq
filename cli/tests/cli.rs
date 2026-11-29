@@ -1856,6 +1856,145 @@ fn lint_document_form_and_aria_rules() {
     }
 }
 
+/// `domq` with `args` and `stdin`, run in `dir`.
+fn domq_in(dir: &std::path::Path, args: &[&str], stdin: &str) -> (String, String, i32) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_domq"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn domq");
+    if let Err(e) = child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+    {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "write stdin: {e}");
+    }
+    let out = child.wait_with_output().expect("wait");
+    (
+        String::from_utf8(out.stdout).expect("utf8 stdout"),
+        String::from_utf8(out.stderr).expect("utf8 stderr"),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+#[test]
+fn lint_inline_suppressions() {
+    let html = "<!-- domq-disable-next-line img-alt -- the CMS writes these -->\n\
+                <img src=a.png width=1 height=1>\n\
+                <!-- domq-disable empty-link, heading-order -->\n\
+                <a href=/></a><h1>a</h1><h3>b</h3>\n\
+                <!-- domq-enable -->\n\
+                <a href=/x></a>\n\
+                <!-- domq-disable-next-line empty-button -->\n\
+                <p>x</p>";
+    let (out, err, code) = domq(&["lint"], html);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        out,
+        "<stdin>:6:1: error: <a> link has no text or accessible name [empty-link]
+<stdin>:7:1: note: domq-disable-next-line empty-button suppresses nothing [unused-suppression]
+"
+    );
+    // Unused suppressions are notes: -q hides them, --allow turns them off,
+    // --deny makes them fail the run.
+    let html = "<!-- domq-disable img-alts -->\n<p>x</p>";
+    let (out, _, code) = domq(&["lint"], html);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "<stdin>:1:1: note: domq-disable names unknown rule \"img-alts\" (did you mean \"img-alt\"?) [unused-suppression]\n",
+            0
+        )
+    );
+    assert_eq!(domq(&["lint", "-q"], html).0, "");
+    assert_eq!(domq(&["lint", "--allow=unused-suppression"], html).0, "");
+    assert_eq!(domq(&["lint", "--deny=unused-suppression"], html).2, 1);
+    // --deny cannot bring a suppressed finding back.
+    let (out, _, code) = domq(
+        &["lint", "--deny", "img-alt"],
+        "<!-- domq-disable-next-line img-alt -->\n<img src=a width=1 height=1>",
+    );
+    assert_eq!((out.as_str(), code), ("", 0));
+}
+
+#[test]
+fn lint_config_file() {
+    let dir = std::env::temp_dir().join(format!("domq-lint-config-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let sub = dir.join("site").join("docs");
+    std::fs::create_dir_all(&sub).expect("mkdir");
+    std::fs::write(
+        dir.join(".domqlint"),
+        "# levels for this site\nheading-order = error   # strict\nimg-alt = warning\n\
+         img-dimensions = off\n",
+    )
+    .expect("write");
+    let html = "<h1>a</h1><h3>b</h3><img src=a>";
+    let strict = "<stdin>:1:11: error: heading level skipped: <h3> after <h1> [heading-order]
+<stdin>:1:21: warning: <img> has no alt attribute (use alt=\"\" for a decorative image) [img-alt]
+";
+    // Found in the current directory, or the nearest parent with one.
+    for cwd in [&dir, &sub] {
+        let (out, err, code) = domq_in(cwd, &["lint"], html);
+        assert_eq!((out.as_str(), code), (strict, 1), "{err}");
+        assert_eq!(err, "1 error, 1 warning, 0 notes in 1 file\n");
+    }
+    // --allow / --deny override it.
+    let (out, _, _) = domq_in(
+        &sub,
+        &["lint", "--allow=heading-order", "--deny", "img-alt"],
+        html,
+    );
+    assert_eq!(
+        out,
+        "<stdin>:1:21: error: <img> has no alt attribute (use alt=\"\" for a decorative image) [img-alt]\n"
+    );
+    // --no-config: the default levels.
+    let (out, _, _) = domq_in(&sub, &["lint", "--no-config"], html);
+    assert!(
+        out.contains("warning: heading level skipped")
+            && out.contains("error: <img> has no alt")
+            && out.contains("[img-dimensions]"),
+        "{out}"
+    );
+    // --config names another file, relative to the current directory.
+    std::fs::write(
+        sub.join("ci.domqlint"),
+        "img-alt = off\nimg-dimensions = off\n",
+    )
+    .expect("write");
+    let (out, _, code) = domq_in(&sub, &["lint", "--config", "ci.domqlint"], html);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "<stdin>:1:11: warning: heading level skipped: <h3> after <h1> [heading-order]\n",
+            1
+        )
+    );
+    // A bad file is a usage error: exit 2, nothing checked.
+    std::fs::write(sub.join(".domqlint"), "img-alt = off\nimg-alts = off\n").expect("write");
+    let (out, err, code) = domq_in(&sub, &["lint"], html);
+    assert_eq!(
+        (out.as_str(), err.as_str(), code),
+        (
+            "",
+            "domq: .domqlint:2: unknown lint rule 'img-alts' (did you mean 'img-alt'?)\n",
+            2
+        )
+    );
+    let (_, err, code) = domq_in(&sub, &["lint", "--config", "missing.domqlint"], html);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("domq: reading missing.domqlint: "), "{err}");
+    let err = usage_error(&["lint", "--config=a", "--no-config"], "");
+    assert!(err.contains("cannot be combined"), "{err}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn lint_allow_and_deny_rules() {
     // `--allow` drops a rule, and the exit code follows what is left.

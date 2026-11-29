@@ -85,6 +85,19 @@ pub fn expand(arg: &str) -> Expanded {
     expanded
 }
 
+/// The file called `name` in the current directory (as `name`) or else in
+/// the nearest parent directory that has one (as an absolute path).
+pub fn find_upward(name: &str) -> Option<PathBuf> {
+    if Path::new(name).is_file() {
+        return Some(PathBuf::from(name));
+    }
+    let cwd = std::env::current_dir().ok()?;
+    cwd.ancestors()
+        .skip(1)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
 /// `dir`, or the current directory for the empty path (so that the paths
 /// found in it have no `./` in front).
 fn readable(dir: &Path) -> &Path {

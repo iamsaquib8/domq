@@ -226,6 +226,8 @@ RULES:
     target-blank        note     target=_blank to an http(s) URL without
                                  rel=noopener or noreferrer (only older
                                  browsers need it), or with rel=opener
+    unused-suppression  note     a domq-disable comment that suppresses
+                                 nothing, or names an unknown rule
 
     Content in a hidden, aria-hidden=true or inline display: none element
     needs no name, alt, label, title or size and is not part of the heading
@@ -233,6 +235,33 @@ RULES:
     may still point into or out of it). An aria-labelledby names an element
     only when one of its ids exists. html-lang and missing-title only check
     documents, not fragments.
+
+SUPPRESSIONS:
+    An HTML comment turns rules off in part of a file, to keep a known
+    finding without turning its rule off everywhere:
+
+        <!-- domq-disable-next-line img-alt -->     on the next line
+        <!-- domq-disable img-alt, empty-link -->   from here on, up to
+        <!-- domq-enable img-alt -->                this (or the end of file)
+
+    Without rule names they cover every rule, and a reason may follow a
+    '--' (<!-- domq-disable heading-order -- the CMS writes these -->). A
+    finding is where its element starts. A domq-disable that suppresses
+    nothing, or names an unknown rule, is an unused-suppression note.
+
+CONFIGURATION:
+    Rule levels can come from a .domqlint file: the one named by --config,
+    else the first found in the current directory and then its parents
+    (--no-config reads none). Each line sets one rule's level to off, note,
+    warning or error; # starts a comment:
+
+        # .domqlint
+        heading-order = off
+        img-dimensions = error
+
+    The command line's --allow and --deny override the file (the last word
+    on a rule wins); inline suppressions then drop single findings, at any
+    level. An unknown rule or level in the file is an error (exit 2).
 
 OPTIONS:
         --format <FORMAT>       Output format: text (default), json or sarif.
@@ -245,6 +274,9 @@ OPTIONS:
         --deny <RULE>           Report RULE as an error, so that it fails the
                                 run (repeatable; or a comma-separated list);
                                 the last --allow or --deny of a rule wins
+        --config <FILE>         Read rule levels from FILE, not the nearest
+                                .domqlint (see CONFIGURATION)
+        --no-config             Do not read a .domqlint file
         --summary               Print the summary in every format, also when
                                 nothing is found
         --encoding <LABEL>      Decode the input as LABEL (see 'domq --help')
@@ -252,9 +284,9 @@ OPTIONS:
 
 EXIT CODES:
     0  no errors or warnings (notes do not count)
-    1  errors or warnings found (after --allow and --deny)
-    2  bad usage, a FILE could not be read, or a directory or pattern has no
-       files (the other FILEs are still checked)
+    1  errors or warnings found (after .domqlint, --allow and --deny)
+    2  bad usage, a bad .domqlint, a FILE could not be read, or a directory
+       or pattern has no files (the other FILEs are still checked)
 ```
 
 ## `domq mcp`
