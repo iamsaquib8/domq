@@ -779,6 +779,22 @@ fn main_is_the_whole_document() {
 }
 
 #[test]
+fn main_keeps_input_positions() {
+    // Not positions in a re-serialized copy of the main element.
+    let link = r#"<a href="rc">nothing is reference-counted</a>"#;
+    let at = ARTICLE.find(link).expect("link in ARTICLE");
+    let range = format!("\"source_range\":[{},{}]", at, at + link.len());
+    for args in [
+        &["--main", "--outline", "--jsonl"][..],
+        &["--main", "--outline", "-j", "p"],
+        &["-r", "nav", "--main", "--outline", "-j"],
+    ] {
+        let out = ok(args, ARTICLE);
+        assert!(out.contains(&range), "{args:?}: {out}");
+    }
+}
+
+#[test]
 fn main_without_main_content_matches_nothing() {
     let nav = "<nav><a href=/>Home</a></nav>";
     let (out, err, code) = domq(&["--main", "--exit-status"], nav);

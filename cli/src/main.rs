@@ -118,18 +118,25 @@ fn run(opts: &Options) -> Result<Output, String> {
     Ok(out)
 }
 
-/// `--main`: narrow the document to the main content element. Without main
+/// `--main`: make the main content element the document's only top-level
+/// node. In place, rather than re-parsing its HTML, so nothing is parsed
+/// twice and `source_range`s still point into the input. Without main
 /// content, the document is emptied. Returns whether there was any.
 fn narrow_to_main(dom: &mut Dom) -> bool {
-    if let Some(main) = dom.main_content().map(|m| m.to_html()) {
-        *dom = domq::parse(&main);
-        return true;
+    let main = dom.main_content().map(|m| m.id());
+    if let (Some(main), Some(first)) = (main, dom.root().map(|r| r.id())) {
+        // Out of its parent, to the top level (a no-op if it is `first`).
+        dom.insert_before(first, main);
     }
-    let roots: Vec<NodeId> = dom.roots().map(|n| n.id()).collect();
-    for id in roots {
+    let others: Vec<NodeId> = dom
+        .roots()
+        .map(|n| n.id())
+        .filter(|&id| Some(id) != main)
+        .collect();
+    for id in others {
         dom.remove(id);
     }
-    false
+    main.is_some()
 }
 
 /// The output for the selector and output flags, over `dom` as `run` left it.
