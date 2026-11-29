@@ -71,7 +71,8 @@
 //! A [`Dom`] doubles as a small HTML rewriter: [`Dom::remove`],
 //! [`Dom::set_text`], [`Dom::set_attr`], [`Dom::rename`], [`Dom::wrap`],
 //! [`Dom::unwrap`], parsed-fragment insertion ([`Dom::append_html`] and
-//! friends) and node moves ([`Dom::append_child`], [`Dom::insert_before`]).
+//! friends) and node moves ([`Dom::append_child`], [`Dom::insert_before`],
+//! [`Dom::replace_with`] and friends).
 //! Parsed nodes also remember where they came from:
 //! [`NodeRef::source_range`] plus [`line_col`].
 //!

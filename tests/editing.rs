@@ -70,6 +70,12 @@ fn assert_consistent(dom: &Dom, extra: &[NodeId]) {
     );
 }
 
+/// An id past the end of `dom`'s arena (from a bigger document).
+fn unknown_id(dom: &Dom) -> NodeId {
+    let bigger = parse(&"<i></i>".repeat(dom.len() + 2));
+    bigger.nodes().last().unwrap().id()
+}
+
 fn tag_ids(dom: &Dom, tag: &str) -> Vec<NodeId> {
     dom.find_by_tag(tag).map(|n| n.id()).collect()
 }
@@ -853,6 +859,310 @@ fn removed_subtrees_can_be_reattached() {
         "<footer><p>a </p></footer>"
     );
     assert_consistent(&dom, &[footer, b]);
+}
+
+// --- insert_after / prepend_child / append_root / replace_with -----------
+
+#[test]
+fn insert_after_in_the_middle_at_the_end_and_at_the_top_level() {
+    let mut dom = parse("<ol><li>1</li><li>3</li></ol><p>x</p>");
+    let li = tag_ids(&dom, "li");
+    let two = dom.create_element("li").unwrap();
+    let t = dom.create_text("2");
+    dom.append_child(two, t);
+    assert!(dom.insert_after(li[0], two));
+    assert_eq!(texts(&dom), ["1", "2", "3", "x"]);
+    // After the last child: the parent's last_child follows.
+    assert!(dom.insert_after(li[1], li[0]));
+    assert_eq!(texts(&dom), ["2", "3", "1", "x"]);
+    let ol = tag_ids(&dom, "ol")[0];
+    assert_eq!(dom.get(ol).unwrap().last_child().unwrap().id(), li[0]);
+    // After the last top-level node, and between two.
+    let p = tag_ids(&dom, "p")[0];
+    assert!(dom.insert_after(p, li[1]));
+    assert_eq!(
+        dom.to_html(),
+        "<ol><li>2</li><li>1</li></ol><p>x</p><li>3</li>"
+    );
+    assert!(dom.insert_after(ol, li[1]));
+    assert_eq!(
+        dom.to_html(),
+        "<ol><li>2</li><li>1</li></ol><li>3</li><p>x</p>"
+    );
+    assert_eq!(dom.roots().count(), 3);
+    assert_consistent(&dom, &[]);
+}
+
+#[test]
+fn insert_after_its_own_next_sibling_or_itself() {
+    let mut dom = parse("<p>a</p><p>b</p><p>c</p>");
+    let p = tag_ids(&dom, "p");
+    // Already right after the reference: stays, and that is a success.
+    assert!(dom.insert_after(p[0], p[1]));
+    assert_eq!(dom.to_html(), "<p>a</p><p>b</p><p>c</p>");
+    assert!(dom.insert_after(p[1], p[2]));
+    assert_eq!(dom.to_html(), "<p>a</p><p>b</p><p>c</p>");
+    // Swapping neighbours both ways.
+    assert!(dom.insert_after(p[1], p[0]));
+    assert_eq!(dom.to_html(), "<p>b</p><p>a</p><p>c</p>");
+    assert!(dom.insert_after(p[2], p[0]));
+    assert_eq!(dom.to_html(), "<p>b</p><p>c</p><p>a</p>");
+    // Itself: refused.
+    assert!(!dom.insert_after(p[2], p[2]));
+    assert_eq!(dom.to_html(), "<p>b</p><p>c</p><p>a</p>");
+    assert_consistent(&dom, &[]);
+}
+
+#[test]
+fn insert_after_refuses_cycles_and_orphans() {
+    let mut dom = parse("<div id=a><div id=b><p id=c>x</p></div></div>");
+    let a = dom.find_by_id("a").unwrap().id();
+    let b = dom.find_by_id("b").unwrap().id();
+    let c = dom.find_by_id("c").unwrap().id();
+    let html = dom.to_html();
+    assert!(!dom.insert_after(c, a));
+    assert!(!dom.insert_after(c, b));
+    assert!(!dom.insert_after(b, a));
+    let orphan = dom.create_element("i").unwrap();
+    assert!(!dom.insert_after(orphan, c));
+    assert!(!dom.insert_after(a, unknown_id(&dom)));
+    assert_eq!(dom.to_html(), html);
+    // A removed top-level node is no longer a place to insert at.
+    dom.remove(a);
+    assert!(!dom.insert_after(a, orphan));
+    assert!(dom.get(orphan).unwrap().is_detached());
+    assert_consistent(&dom, &[a, orphan]);
+}
+
+#[test]
+fn insert_after_into_and_out_of_removed_subtrees() {
+    let mut dom = parse("<main><p>a</p></main><aside><b>b</b><i>i</i></aside>");
+    let aside = tag_ids(&dom, "aside")[0];
+    let b = tag_ids(&dom, "b")[0];
+    let i = tag_ids(&dom, "i")[0];
+    let p = tag_ids(&dom, "p")[0];
+    dom.remove(aside);
+    // Next to a node in a removed subtree: the moved node is detached too.
+    assert!(dom.insert_after(b, p));
+    assert!(dom.get(p).unwrap().is_detached());
+    assert_eq!(
+        dom.get(aside).unwrap().to_html(),
+        "<aside><b>b</b><p>a</p><i>i</i></aside>"
+    );
+    assert_eq!(dom.to_html(), "<main></main>");
+    // And back out of it, attached again with its subtree.
+    let main = tag_ids(&dom, "main")[0];
+    assert!(dom.insert_after(main, i));
+    assert!(!dom.get(i).unwrap().is_detached());
+    assert_eq!(dom.to_html(), "<main></main><i>i</i>");
+    assert_consistent(&dom, &[aside]);
+}
+
+#[test]
+fn prepend_child_puts_nodes_first() {
+    let mut dom = parse("<ul><li>b</li></ul><div></div><p>t<br></p>");
+    let ul = tag_ids(&dom, "ul")[0];
+    let div = tag_ids(&dom, "div")[0];
+    let li = tag_ids(&dom, "li")[0];
+    let a = dom.create_element("li").unwrap();
+    let t = dom.create_text("a");
+    assert!(dom.prepend_child(a, t)); // into an empty, detached element
+    assert!(dom.get(t).unwrap().is_detached());
+    assert!(dom.prepend_child(ul, a));
+    assert!(!dom.get(t).unwrap().is_detached());
+    assert_eq!(
+        dom.to_html(),
+        "<ul><li>a</li><li>b</li></ul><div></div><p>t<br></p>"
+    );
+    // Already first: stays, and that is a success.
+    assert!(dom.prepend_child(ul, a));
+    assert_eq!(dom.get(ul).unwrap().first_child().unwrap().id(), a);
+    // Into an empty element: first and last child at once.
+    assert!(dom.prepend_child(div, li));
+    let d = dom.get(div).unwrap();
+    assert_eq!(d.first_child().map(|n| n.id()), Some(li));
+    assert_eq!(d.last_child().map(|n| n.id()), Some(li));
+    // A top-level node into an element.
+    assert!(dom.prepend_child(div, ul));
+    assert_eq!(
+        dom.to_html(),
+        "<div><ul><li>a</li></ul><li>b</li></div><p>t<br></p>"
+    );
+    assert_eq!(texts(&dom), ["a", "b", "t"]);
+    assert_consistent(&dom, &[]);
+}
+
+#[test]
+fn prepend_child_refuses_non_containers_and_cycles() {
+    let mut dom = parse("<div id=a><p id=b>t<br><!--c--></p></div>");
+    let a = dom.find_by_id("a").unwrap().id();
+    let b = dom.find_by_id("b").unwrap().id();
+    let html = dom.to_html();
+    let x = dom.create_element("x").unwrap();
+    let kids: Vec<_> = dom.get(b).unwrap().children().map(|n| n.id()).collect();
+    for &k in &kids {
+        assert!(!dom.prepend_child(k, x)); // text, <br>, comment
+    }
+    assert!(!dom.prepend_child(a, a));
+    assert!(!dom.prepend_child(b, a));
+    assert!(dom.get(x).unwrap().is_detached());
+    assert_eq!(dom.to_html(), html);
+    assert_consistent(&dom, &[x]);
+}
+
+#[test]
+fn append_root_moves_nodes_to_the_end_of_the_top_level() {
+    let mut dom = parse("<!doctype html><main><nav>n</nav><p>x</p></main><footer>f</footer>");
+    let nav = tag_ids(&dom, "nav")[0];
+    let footer = tag_ids(&dom, "footer")[0];
+    assert!(dom.append_root(nav));
+    assert_eq!(
+        dom.to_html(),
+        "<!doctype html><main><p>x</p></main><footer>f</footer><nav>n</nav>"
+    );
+    // Already last: stays.
+    assert!(dom.append_root(nav));
+    assert_eq!(dom.roots().last().unwrap().id(), nav);
+    // A top-level node from the front.
+    let doctype = dom.root().unwrap().id();
+    assert!(dom.append_root(doctype));
+    assert_eq!(dom.root().unwrap().tag_name(), Some("main"));
+    assert_eq!(dom.roots().last().unwrap().id(), doctype);
+    // A removed node, subtree and all, comes back.
+    dom.remove(footer);
+    assert!(dom.append_root(footer));
+    assert!(
+        !dom.get(dom.get(footer).unwrap().first_child().unwrap().id())
+            .unwrap()
+            .is_detached()
+    );
+    assert_eq!(
+        dom.to_html(),
+        "<main><p>x</p></main><nav>n</nav><!doctype html><footer>f</footer>"
+    );
+    #[cfg(feature = "query")]
+    assert_eq!(dom.select("main ~ footer").count(), 1);
+    assert!(!dom.append_root(unknown_id(&dom)));
+    assert_consistent(&dom, &[]);
+}
+
+#[test]
+fn append_root_fills_an_emptied_document() {
+    let mut dom = parse("<p>a</p>");
+    let p = dom.root().unwrap().id();
+    dom.remove(p);
+    assert_eq!(dom.roots().count(), 0);
+    let t = dom.create_text("text");
+    assert!(dom.append_root(t));
+    assert!(dom.append_root(p));
+    assert_eq!(dom.root().unwrap().id(), t);
+    assert_eq!(dom.to_html(), "text<p>a</p>");
+    assert_eq!(texts(&dom), ["text", "a"]);
+    assert_consistent(&dom, &[]);
+}
+
+#[test]
+fn replace_with_created_moved_and_inner_nodes() {
+    let mut dom = parse("<p>a <span>b</span> c</p><hr><div class=w><em>keep</em></div>");
+    let span = tag_ids(&dom, "span")[0];
+    let b = dom.create_element("b").unwrap();
+    let t = dom.create_text("B");
+    dom.append_child(b, t);
+    assert!(dom.replace_with(span, b));
+    assert_eq!(
+        dom.to_html(),
+        "<p>a <b>B</b> c</p><hr><div class=\"w\"><em>keep</em></div>"
+    );
+    assert!(dom.get(span).unwrap().is_detached());
+    assert_eq!(dom.get(span).unwrap().to_html(), "<span>b</span>");
+
+    // A wrapper replaced by its own child.
+    let w = dom.find_by_class("w").next().unwrap().id();
+    let em = tag_ids(&dom, "em")[0];
+    assert!(dom.replace_with(w, em));
+    assert_eq!(dom.to_html(), "<p>a <b>B</b> c</p><hr><em>keep</em>");
+    assert_eq!(dom.get(w).unwrap().children().count(), 0);
+
+    // By a sibling: the sibling moves into its place.
+    let hr = tag_ids(&dom, "hr")[0];
+    let p = tag_ids(&dom, "p")[0];
+    assert!(dom.replace_with(p, em));
+    assert_eq!(dom.to_html(), "<em>keep</em><hr>");
+    assert_eq!(dom.root().unwrap().id(), em);
+    assert_eq!(dom.roots().last().unwrap().id(), hr);
+
+    // The replaced node can go back in.
+    assert!(dom.replace_with(hr, p));
+    assert_eq!(dom.to_html(), "<em>keep</em><p>a <b>B</b> c</p>");
+    assert_consistent(&dom, &[span, w, hr]);
+}
+
+#[test]
+fn replace_with_refuses_cycles_itself_and_orphans() {
+    let mut dom = parse("<div id=a><div id=b><p id=c>x</p></div></div><hr>");
+    let a = dom.find_by_id("a").unwrap().id();
+    let b = dom.find_by_id("b").unwrap().id();
+    let c = dom.find_by_id("c").unwrap().id();
+    let html = dom.to_html();
+    assert!(!dom.replace_with(c, a));
+    assert!(!dom.replace_with(c, b));
+    assert!(!dom.replace_with(b, a));
+    assert!(!dom.replace_with(a, a));
+    let orphan = dom.create_element("i").unwrap();
+    assert!(!dom.replace_with(orphan, c));
+    assert!(!dom.replace_with(unknown_id(&dom), c));
+    assert!(!dom.replace_with(c, unknown_id(&dom)));
+    assert_eq!(dom.to_html(), html);
+    assert!(dom.get(orphan).unwrap().is_detached());
+    // The other way round is fine: an ancestor replaced by a descendant.
+    assert!(dom.replace_with(a, c));
+    assert_eq!(dom.to_html(), r#"<p id="c">x</p><hr>"#);
+    assert_eq!(
+        dom.get(a).unwrap().to_html(),
+        r#"<div id="a"><div id="b"></div></div>"#
+    );
+    assert_consistent(&dom, &[a, orphan]);
+}
+
+#[test]
+fn replace_with_inside_a_removed_subtree() {
+    let mut dom = parse("<main><p>a</p></main><section><b>b</b></section>");
+    let section = tag_ids(&dom, "section")[0];
+    let b = tag_ids(&dom, "b")[0];
+    let p = tag_ids(&dom, "p")[0];
+    dom.remove(section);
+    assert!(dom.replace_with(b, p));
+    assert!(dom.get(p).unwrap().is_detached());
+    assert!(dom.get(b).unwrap().is_detached());
+    assert_eq!(
+        dom.get(section).unwrap().to_html(),
+        "<section><p>a</p></section>"
+    );
+    assert_eq!(dom.to_html(), "<main></main>");
+    assert_consistent(&dom, &[section, b]);
+}
+
+#[test]
+fn moves_on_deep_trees_do_not_recurse() {
+    let depth = 100_000;
+    let mut dom = parse(&format!("<body></body>{}", "<div>".repeat(depth)));
+    let body = dom.root().unwrap().id();
+    let divs = tag_ids(&dom, "div");
+    let (outer, innermost) = (divs[0], divs[depth - 1]);
+    // Every cycle check climbs the whole chain.
+    assert!(!dom.insert_after(innermost, outer));
+    assert!(!dom.prepend_child(innermost, outer));
+    assert!(!dom.replace_with(innermost, outer));
+    // Detaching and re-attaching walks it.
+    assert!(dom.prepend_child(body, outer));
+    assert!(dom.append_root(outer));
+    let p = dom.create_element("p").unwrap();
+    assert!(dom.replace_with(outer, p));
+    assert!(dom.get(innermost).unwrap().is_detached());
+    assert_eq!(dom.nodes().count(), 2);
+    assert!(dom.insert_after(body, outer));
+    assert_eq!(dom.nodes().count(), depth + 2);
+    assert!(!dom.get(innermost).unwrap().is_detached());
 }
 
 // --- wrap / unwrap -------------------------------------------------------
