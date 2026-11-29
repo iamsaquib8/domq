@@ -1123,3 +1123,20 @@ fn character_references_in_destinations_keep_the_url() {
         "[q][1]\n\n[1]: /x?a=1&amp;amp;b=2 \"&amp;lt;\""
     );
 }
+
+#[test]
+fn strips_soft_hyphens_from_readable_prose_and_links() {
+    let dom = parse("<p>soft&shy;hyphen and <a href='/docs'>re&shy;ports</a></p>");
+    let opts = MarkdownOptions::default().link_style(LinkStyle::Footer);
+    assert_eq!(dom.to_text(), "softhyphen and reports");
+    assert_eq!(dom.to_markdown(), "softhyphen and [reports](/docs)");
+    assert!(dom.to_markdown_with(&opts).contains("[reports](/docs)"));
+}
+
+#[test]
+fn preserves_soft_hyphens_in_preformatted_text_and_zero_width_spaces() {
+    let dom = parse("<pre>re&shy;cord</pre><p>keep\u{200b}this</p>");
+    assert!(dom.to_text().contains("re\u{ad}cord"));
+    assert!(dom.to_markdown().contains("re\u{ad}cord"));
+    assert!(dom.to_text().contains("keep\u{200b}this"));
+}

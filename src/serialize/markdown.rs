@@ -25,7 +25,7 @@ use alloc::string::{String, ToString as _};
 use alloc::vec::Vec;
 use core::mem;
 
-use super::{is_space, push_verbatim, skip_newline, walk};
+use super::{is_space, push_verbatim, skip_newline, walk, without_soft_hyphens};
 use crate::extract::table::{MAX_SPAN, SPAN_CELLS, SPAN_FACTOR, span};
 use crate::node::{NodeId, NodeKind};
 use crate::tags::{self, Display};
@@ -780,6 +780,7 @@ impl<'a> Markdown<'a> {
             code.push(text);
             return;
         }
+        let text = without_soft_hyphens(text);
         for (i, word) in text.split(is_space).enumerate() {
             if i > 0 {
                 self.space = true;
@@ -1518,6 +1519,7 @@ fn record_reference(
     }
     let id = references.defs.len() + 1;
     let mut clean_text = String::new();
+    let text = without_soft_hyphens(text);
     for word in text.split(is_space).filter(|w| !w.is_empty()) {
         if !clean_text.is_empty() {
             clean_text.push(' ');

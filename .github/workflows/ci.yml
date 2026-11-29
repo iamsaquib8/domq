@@ -206,12 +206,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: mdbook@0.5.4,wasm-pack
-      # The book's Rust examples link against the library alone, built into
-      # its own target dir so exactly one `domq` rlib is on the path.
+      # Use Cargo's artifact list rather than its internal build-cache layout.
       - name: Test the book's Rust examples
-        run: |
-          CARGO_TARGET_DIR=target/book cargo build --lib
-          mdbook test book -L target/book/debug/deps
+        env:
+          CARGO_TARGET_DIR: target/book
+        run: python3 book/test-rust.py
       - name: Build the book
         run: mdbook build book
       # The JavaScript and Python reference pages must list every public name:
