@@ -14,11 +14,13 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::Path;
 
 use domq::{Dom, ErrorKind, LineIndex, NodeKind, NodeRef, ParseError};
 
 use crate::args::{LintFormat, LintOptions};
 use crate::json;
+use crate::links::Site;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -107,6 +109,11 @@ pub const RULES: &[Rule] = &[
         name: "invalid-aria-attr",
         level: Level::Error,
         summary: "An aria-* attribute that ARIA does not define",
+    },
+    Rule {
+        name: "broken-link",
+        level: Level::Error,
+        summary: "A relative href, src, srcset, poster or data URL to a file that does not exist",
     },
     Rule {
         name: "heading-order",
@@ -318,7 +325,7 @@ pub struct Finding {
 }
 
 /// A finding at a byte offset, before positions are resolved.
-struct Raw {
+pub(crate) struct Raw {
     at: usize,
     level: Level,
     rule: &'static str,
@@ -329,7 +336,7 @@ struct Raw {
 }
 
 impl Raw {
-    fn new(at: usize, level: Level, rule: &'static str, message: String) -> Raw {
+    pub(crate) fn new(at: usize, level: Level, rule: &'static str, message: String) -> Raw {
         Raw {
             at,
             level,
@@ -363,17 +370,26 @@ struct Checked {
 /// Lint every input.
 pub fn run(opts: &LintOptions) -> Outcome {
     // `.domqlint`, then `--allow` / `--deny`: the last one for a rule wins.
-    let config = match config_levels(opts) {
-        Ok(config) => config,
-        Err(e) => {
-            warn!("domq: {e}");
-            return Outcome {
-                report: String::new(),
-                summary: None,
-                code: 2,
-            };
+    let usage_error = |e: String| {
+        warn!("domq: {e}");
+        Outcome {
+            report: String::new(),
+            summary: None,
+            code: 2,
         }
     };
+    let config = match config_levels(opts) {
+        Ok(config) => config,
+        Err(e) => return usage_error(e),
+    };
+    if let Some(root) = opts
+        .root
+        .as_deref()
+        .filter(|root| !Path::new(root).is_dir())
+    {
+        return usage_error(format!("--root: no directory '{root}'"));
+    }
+    let mut site = Site::new(opts.root.as_deref(), opts.encoding.as_deref());
     let levels: HashMap<&str, Option<Level>> = config
         .into_iter()
         .chain(opts.levels.iter().copied())
@@ -413,7 +429,9 @@ pub fn run(opts: &LintOptions) -> Outcome {
                 continue;
             }
         };
-        let findings = check(&html)
+        // Links resolve against a file's location; stdin has none.
+        let page = (file != "-").then_some((file.as_str(), &mut site));
+        let findings = check_page(&html, page)
             .into_iter()
             .filter_map(|mut f| {
                 f.level = levels.get(f.rule).copied().unwrap_or(Some(f.level))?;
@@ -629,6 +647,13 @@ fn artifact_uri(name: &str) -> String {
 
 /// Every finding in `src`, in document order.
 pub fn check(src: &str) -> Vec<Finding> {
+    check_page(src, None)
+}
+
+/// Every finding in `src`, in document order; with the name of the file
+/// it was read from and the run's [`Site`], also its links to files that do
+/// not exist (`broken-link`) and to ids other pages lack.
+pub fn check_page(src: &str, file: Option<(&str, &mut Site)>) -> Vec<Finding> {
     let dom = domq::parse(src);
     let order: Vec<NodeRef<'_>> = dom
         .roots()
@@ -637,6 +662,9 @@ pub fn check(src: &str) -> Vec<Finding> {
     let mut raw = Vec::new();
     check_elements(&dom, &order, &mut raw);
     check_parse_errors(src, &dom, &order, &mut raw);
+    if let Some((name, site)) = file {
+        site.check(name, &order, &mut raw);
+    }
     // Stable: findings at one offset keep their check order.
     raw.sort_by_key(|f| f.at);
 
@@ -1284,7 +1312,7 @@ fn is_language_tag(tag: &str) -> bool {
 }
 
 /// `s`, cut to its first 40 characters (with `…`) for a message.
-fn capped(s: &str) -> String {
+pub(crate) fn capped(s: &str) -> String {
     const LONG: usize = 40;
     match s.char_indices().nth(LONG) {
         Some((at, _)) => format!("{}…", s.get(..at).unwrap_or(s)),
@@ -1898,7 +1926,7 @@ fn check_references(
 /// Whether a link's `#fragment` names an element of the page: not `#` or
 /// `#top` (the top of the page), a `#/route` or `#!/route` (client-side
 /// routing), or a `#:~:text=` directive.
-fn is_anchor(fragment: &str) -> bool {
+pub(crate) fn is_anchor(fragment: &str) -> bool {
     !(fragment.is_empty()
         || fragment.eq_ignore_ascii_case("top")
         || fragment.starts_with(['/', '!'])
@@ -1907,7 +1935,7 @@ fn is_anchor(fragment: &str) -> bool {
 
 /// `s` with its `%XX` escapes decoded, when it has any and the result is
 /// UTF-8.
-fn percent_decode(s: &str) -> Option<String> {
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
     if !s.contains('%') {
         return None;
     }
@@ -3248,6 +3276,36 @@ mod tests {
     }
 
     #[test]
+    fn check_links_against_files() {
+        let dir = std::env::temp_dir().join(format!("domq-lint-links-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("site/sub")).expect("mkdir");
+        std::fs::write(dir.join("site/ok.html"), "<p id=here>x</p>").expect("write");
+        std::fs::write(dir.join("site/sub/index.html"), "").expect("write");
+        let page = dir.join("site/page.html");
+        let page = page.to_str().expect("a UTF-8 path");
+        let html = "<a href=ok.html>a</a><a href=gone.html>b</a>\n<a href=sub/>c</a>\
+                    <a href='ok.html#here'>d</a><a href='ok.html#gone'>e</a>\n\
+                    <!-- domq-disable-next-line broken-link -->\n<img src=gone.png alt=''>";
+        let mut site = Site::new(None, None);
+        let found: Vec<_> = check_page(html, Some((page, &mut site)))
+            .into_iter()
+            .filter(|f| f.rule != "img-dimensions")
+            .map(|f| (f.line, f.column, f.level, f.rule))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (1, 22, Level::Error, "broken-link"),
+                (2, 47, Level::Warning, "missing-anchor")
+            ]
+        );
+        // Without a file, links are not checked.
+        assert_eq!(rules(html), [(3, 1, "unused-suppression")]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn suppress_the_next_line() {
         let html = "<!-- domq-disable-next-line img-alt -->\n<img src=a><img src=b>\n<img src=c>";
         assert_eq!(rules(html), [(3, 1, "img-alt")]);
@@ -3575,8 +3633,9 @@ mod tests {
         seen.sort_unstable();
         seen.dedup();
         // All occur above but the catch-all `parse-error` and
-        // `unexpected-eof`, which the parser does not report today.
-        assert_eq!(seen.len(), RULES.len() - 2, "{seen:?}");
+        // `unexpected-eof`, which the parser does not report today, and
+        // `broken-link`, which needs a file (`check_links_against_files`).
+        assert_eq!(seen.len(), RULES.len() - 3, "{seen:?}");
         for (i, r) in RULES.iter().enumerate() {
             assert!(crate::args::LINT_HELP.contains(r.name), "{}", r.name);
             assert!(

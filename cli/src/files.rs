@@ -108,7 +108,7 @@ fn readable(dir: &Path) -> &Path {
     }
 }
 
-fn is_html(path: &Path) -> bool {
+pub(crate) fn is_html(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))

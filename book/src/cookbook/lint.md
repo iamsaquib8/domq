@@ -37,6 +37,7 @@ files.
 | `nested-interactive` | error | a link, button, form control or `tabindex` element inside a link or button |
 | `invalid-role` | error | a `role` with no valid ARIA role |
 | `invalid-aria-attr` | error | an `aria-*` attribute that ARIA does not define (`aria-labeledby`) |
+| `broken-link` | error | a relative link or resource URL to a file that does not exist (see [below](#check-the-links-of-a-static-site)) |
 | `heading-order` | warning | a skipped heading level |
 | `missing-anchor` | warning | an in-page link (`href="#x"`) whose target does not exist |
 | `positive-tabindex` | warning | a `tabindex` above 0 |
@@ -163,6 +164,42 @@ page.html:7:1: note: domq-disable-next-line img-alt suppresses nothing [unused-s
 ```
 
 `domq mcp`'s `lint` tool honours the same comments.
+
+## Check the links of a static site
+
+Static-site builds break links silently: a renamed page, a moved image, a
+heading whose `id` changed. Lint the built site and `domq` checks every
+relative URL in `href`, `src`, `srcset`, `poster` and `data` against the files
+on disk, with no network and no separate link checker:
+
+```console
+$ domq lint -q --root public public/
+public/index.html:12:5: error: href="/css/theme.css" is a broken link (no public/css/theme.css) [broken-link]
+public/blog/post.html:40:9: error: href="../about" is a broken link (no public/about or public/about.html) [broken-link]
+public/blog/post.html:52:3: warning: link to "../guide.html#install" has no target (public/guide.html has no such id or <a name>) [missing-anchor]
+2 errors, 1 warning in 31 files
+```
+
+A URL is resolved the way a static host serves it:
+
+- against the page's directory, or its `<base href>`;
+- without its `?query` and `#fragment`, and with `%XX` escapes decoded
+  (`logo%20dark.png` is `logo dark.png`);
+- a directory, or a URL ending in `/`, stands for its `index.html` (or
+  `index.htm`);
+- `about` may also be `about.html`, for hosts that serve pretty URLs;
+- a path starting with `/` starts at `--root DIR`, the directory the site is
+  served from (without `--root` those links are not checked), and `..` stops at
+  that root, as it does in a browser.
+
+A `#fragment` into another page must name an `id` or `<a name>` in it
+(`missing-anchor`, like in-page links). Links are only checked in files, not on
+stdin, and never over the network: URLs with a scheme (`https:`, `mailto:`),
+`//host` URLs, template placeholders (`{{ }}`, `{% %}`, `${ }`) and pages whose
+`<base href>` has a scheme are left alone. `broken-link` is a rule like the
+others: `--allow broken-link` turns it off, and a
+`<!-- domq-disable-next-line broken-link -->` accepts one link that is only
+there after deployment.
 
 ## pre-commit
 
