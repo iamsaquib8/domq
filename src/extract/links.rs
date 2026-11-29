@@ -10,6 +10,7 @@ use crate::serialize::{is_space, walk};
 use crate::tags::{self, Display};
 use crate::tree::{Dom, NodeRef};
 use crate::url::{is_javascript, normalize, resolve_url, srcset_candidates};
+use crate::url_attrs::{Kind, link_attr, resource_attrs};
 
 /// A hyperlink — an `<a href>` or `<area href>` — found by [`Dom::links`].
 #[non_exhaustive]
@@ -312,24 +313,16 @@ fn collect_resources<'a>(
         let Some(tag) = node.tag_name() else {
             continue;
         };
-        let mut attrs: [Option<&'static str>; 5] =
-            [None, Some("src"), Some("srcset"), Some("poster"), None];
-        if tag == "link" {
-            attrs[0] = Some("href");
-        }
-        if tag == "object" {
-            attrs[4] = Some("data");
-        }
-        for attr in attrs.into_iter().flatten() {
-            let Some(value) = node.attr(attr) else {
+        for attr in resource_attrs(tag) {
+            let Some(value) = node.attr(attr.name) else {
                 continue;
             };
-            if attr == "srcset" {
+            if attr.kind == Kind::Srcset {
                 for (url, _) in srcset_candidates(value) {
-                    add_resource(&mut out, base, node, attr, url);
+                    add_resource(&mut out, base, node, attr.name, url);
                 }
             } else {
-                add_resource(&mut out, base, node, attr, value);
+                add_resource(&mut out, base, node, attr.name, value);
             }
         }
     }
@@ -416,8 +409,8 @@ impl<'a> TextCollector<'a> {
                 link.alt = node.attr("alt").and_then(non_empty);
             }
         }
-        if matches!(tag, "a" | "area")
-            && let Some(href) = node.attr("href").filter(|h| !is_javascript(h))
+        if let Some(name) = link_attr(tag)
+            && let Some(href) = node.attr(name).filter(|h| !is_javascript(h))
         {
             let index = found(node, href);
             // `found` pushes links in order, so `index == done.len()`.

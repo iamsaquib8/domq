@@ -42,10 +42,6 @@ pub(crate) fn emit_warn(args: std::fmt::Arguments<'_>) {
         .and_then(|()| stderr.flush());
 }
 
-/// Attributes holding a single URL, rewritten by `--base`, plus `data` on
-/// `<object>` (see [`absolutize`]).
-const URL_ATTRS: &[&str] = &["href", "src", "action", "cite", "poster", "formaction"];
-
 struct Output {
     text: String,
     matched: bool,
@@ -294,7 +290,10 @@ fn run(html: &str, opts: &Options) -> Result<Output, String> {
 
     let base = base_url(&dom, opts);
     if let Some(base) = &base {
-        absolutize(&mut dom, base, opts.base.as_deref());
+        absolutize(&mut dom, base, opts);
+    }
+    if opts.strip_tracking {
+        dom.strip_tracking_params();
     }
 
     if opts.meta {
@@ -854,44 +853,18 @@ fn base_url(dom: &Dom, opts: &Options) -> Option<String> {
     }
 }
 
-/// Rewrite every relative URL attribute in the document to an absolute one,
-/// resolved against `base`.
+/// Make every URL in the document absolute (the attributes
+/// [`Dom::rewrite_urls`] lists), against `base` as [`base_url`] found it.
 ///
-/// A `<base href>` is the exception: it is relative to the document's own
-/// URL (`--base`, if given), not to the base URL it defines — so with `-B`
-/// it is resolved once, as in [`Dom::base_url`], instead of against itself.
-///
-/// A repeated attribute (`<a href=a href=b>`) is read and rewritten through
-/// its first occurrence only — the one `NodeRef::attr` and `Dom::set_attr`
-/// use — so the value that counts is the one resolved.
-fn absolutize(dom: &mut Dom, base: &str, document_url: Option<&str>) {
-    let mut edits = Vec::new();
-    for node in dom.nodes() {
-        let base = match node.tag_name() {
-            Some("base") => match document_url {
-                Some(url) => url,
-                None => continue,
-            },
-            _ => base,
-        };
-        // `data` holds a URL only on `<object>`, as in `Dom::resources`.
-        let object_data = (node.tag_name() == Some("object")).then_some(&"data");
-        for &name in URL_ATTRS.iter().chain(object_data).chain(&["srcset"]) {
-            let Some(value) = node.attr(name) else {
-                continue;
-            };
-            let resolved = if name == "srcset" {
-                domq::resolve_srcset(base, value)
-            } else {
-                domq::resolve_url(base, value)
-            };
-            if resolved != value {
-                edits.push((node.id(), name, resolved));
-            }
-        }
-    }
-    for (id, name, value) in edits {
-        dom.set_attr(id, name, &value);
+/// With `-B` the page's `<base href>` counts, and is itself resolved against
+/// the document's URL (`--base`) rather than against itself, as
+/// [`Dom::absolutize_urls`] does. With `-b` alone every URL resolves against
+/// `--base`, `<base href>` included.
+fn absolutize(dom: &mut Dom, base: &str, opts: &Options) {
+    if opts.detect_base {
+        dom.absolutize_urls(opts.base.as_deref());
+    } else {
+        dom.rewrite_urls(|url| Some(domq::resolve_url(base, url)));
     }
 }
 

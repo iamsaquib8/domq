@@ -778,8 +778,8 @@ fn base(dom: &Dom, page: Option<&str>) -> Option<String> {
 fn document(args: &Args<'_>) -> Result<Dom, String> {
     let mut dom = domq::parse(args.required_str("html")?);
     let page = args.base_url()?;
-    if let Some(base) = base(&dom, page) {
-        crate::absolutize(&mut dom, &base, page);
+    if base(&dom, page).is_some() {
+        dom.absolutize_urls(page);
     }
     if args.flag("main")?
         && let Some(main) = dom.main_content().map(|m| m.to_html())

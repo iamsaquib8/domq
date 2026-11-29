@@ -101,6 +101,8 @@ DOCUMENT:
     -b, --base <URL>            Resolve relative href/src/... URLs against URL
     -B, --detect-base           Use the document's <base href>, itself resolved
                                 against --base (falls back to --base)
+        --strip-tracking        Remove tracking parameters (utm_*, gclid,
+                                fbclid, ...) from every URL
 
 INPUT / OUTPUT:
     -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin);
@@ -375,6 +377,8 @@ pub struct Options {
     pub main: bool,
     pub base: Option<String>,
     pub detect_base: bool,
+    /// `--strip-tracking`: remove `utm_*`, `gclid`, … from every URL.
+    pub strip_tracking: bool,
     /// The files to read, in order; empty = stdin.
     pub inputs: Vec<String>,
     pub no_filename: bool,
@@ -984,6 +988,7 @@ const FLAGS: &[(Flag, Opt)] = &[
     (Flag::Main, switch("main", None)),
     (Flag::Base, valued("base", Some('b'), "URL")),
     (Flag::DetectBase, switch("detect-base", Some('B'))),
+    (Flag::StripTracking, switch("strip-tracking", None)),
     (
         Flag::Filename,
         valued("filename", Some('f'), "FILE").repeatable(),
@@ -1146,6 +1151,7 @@ enum Flag {
     Main,
     Base,
     DetectBase,
+    StripTracking,
     Filename,
     NoFilename,
     Output,
@@ -1326,6 +1332,10 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
         }
         Flag::DetectBase => {
             opts.detect_base = true;
+            return Ok(None);
+        }
+        Flag::StripTracking => {
+            opts.strip_tracking = true;
             return Ok(None);
         }
         Flag::NoFilename => {
