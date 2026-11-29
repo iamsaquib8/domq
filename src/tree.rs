@@ -461,7 +461,8 @@ impl<'a> NodeRef<'a> {
     }
 
     /// The byte range this node was parsed from, in the original input
-    /// string (pair it with [`crate::line_col`] for line/column positions).
+    /// string (pair it with [`crate::line_col`], or a [`crate::LineIndex`] for
+    /// many lookups, for line/column positions).
     ///
     /// - **Text, comments, doctypes, CDATA:** exactly their markup, raw —
     ///   `&amp;` in the source spans 5 bytes even though the text is `&`.

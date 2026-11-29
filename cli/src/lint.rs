@@ -2,8 +2,9 @@
 //!
 //! One parse and a few linear passes per file: element checks walk the tree
 //! once in document order (accessible names are computed bottom-up, so nested
-//! links cannot make it quadratic), and positions come from a single forward
-//! scan over the source for all findings at once.
+//! links cannot make it quadratic), and positions come from a
+//! [`domq::LineIndex`]: one scan over the source, then a binary search per
+//! finding.
 //!
 //! Recovered parse errors are all reported, but classified with the source
 //! ranges of the elements they closed: omitting an *optional* end tag
@@ -14,7 +15,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use domq::{Dom, ErrorKind, NodeRef, ParseError};
+use domq::{Dom, ErrorKind, LineIndex, NodeRef, ParseError};
 
 use crate::args::LintOptions;
 use crate::json;
@@ -151,27 +152,13 @@ pub fn check(src: &str) -> Vec<Finding> {
     // Stable: findings at one offset keep their check order.
     raw.sort_by_key(|f| f.at);
 
-    let mut offsets: Vec<usize> = raw
-        .iter()
-        .flat_map(|f| std::iter::once(f.at).chain(f.related.as_ref().map(|r| r.0)))
-        .collect();
-    offsets.sort_unstable();
-    offsets.dedup();
-    let positions = positions(src, &offsets);
-    let pos = |at: usize| {
-        offsets
-            .binary_search(&at)
-            .ok()
-            .and_then(|i| positions.get(i).copied())
-            .unwrap_or((1, 1))
-    };
-
+    let index = LineIndex::new(src);
     raw.into_iter()
         .map(|f| {
-            let (line, column) = pos(f.at);
+            let (line, column) = index.line_col(f.at);
             let message = match f.related {
                 Some((at, label)) => {
-                    let (l, c) = pos(at);
+                    let (l, c) = index.line_col(at);
                     format!("{} ({label} {l}:{c})", f.message)
                 }
                 None => f.message,
@@ -631,34 +618,6 @@ fn tag_at(src: &str, at: usize) -> Option<String> {
     Some(format!("<{slash}{}>", name.to_ascii_lowercase()))
 }
 
-/// The 1-based `(line, column)` of each of the sorted byte `offsets`, as
-/// [`domq::line_col`] computes them (lines end at `\n`, `\r\n` or a lone
-/// `\r`; columns count `char`s), in one forward scan over `src`.
-fn positions(src: &str, offsets: &[usize]) -> Vec<(usize, usize)> {
-    let bytes = src.as_bytes();
-    let (mut line, mut column) = (1, 1);
-    let mut chars = src.char_indices().peekable();
-    let mut out = Vec::with_capacity(offsets.len());
-    for &offset in offsets {
-        while let Some(&(i, c)) = chars.peek() {
-            // Offsets inside a multi-byte character belong to that character.
-            if i + c.len_utf8() > offset {
-                break;
-            }
-            chars.next();
-            let breaks = c == '\n' || (c == '\r' && bytes.get(i + 1) != Some(&b'\n'));
-            if breaks {
-                line += 1;
-                column = 1;
-            } else {
-                column += 1;
-            }
-        }
-        out.push((line, column));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,14 +637,33 @@ mod tests {
     }
 
     #[test]
-    fn positions_match_line_col() {
-        let src = "a\r\nbé\rc\n\n😀x\r\n";
-        let offsets: Vec<usize> = (0..=src.len() + 2).collect();
-        let fast = positions(src, &offsets);
-        for (&offset, &got) in offsets.iter().zip(&fast) {
-            assert_eq!(got, domq::line_col(src, offset), "offset {offset}");
-        }
-        assert_eq!(positions("", &[0, 5]), [(1, 1), (1, 1)]);
+    fn positions_count_lines_and_chars_like_line_col() {
+        // `\r\n` and a lone `\r` each end a line; columns count characters.
+        let src = "<p id=a>é😀</p>\r\n<b>x\r<i>é</i> <img src=a></b><p id=a></p>";
+        let findings = check(src);
+        assert_eq!(domq::line_col(src, src.find("<img").unwrap_or(0)), (3, 10));
+        assert_eq!(domq::line_col(src, src.rfind("<p").unwrap_or(0)), (3, 25));
+        let found: Vec<_> = findings
+            .iter()
+            .map(|f| (f.line, f.column, f.rule, f.message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    3,
+                    10,
+                    "img-alt",
+                    "<img> has no alt attribute (use alt=\"\" for a decorative image)"
+                ),
+                (
+                    3,
+                    25,
+                    "duplicate-id",
+                    "duplicate id \"a\" (first used at 1:1)"
+                ),
+            ]
+        );
     }
 
     #[test]
