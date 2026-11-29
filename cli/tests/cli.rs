@@ -1365,6 +1365,24 @@ fn lint_usage() {
 }
 
 #[test]
+fn lint_missing_id_references() {
+    let (out, _, code) = domq(
+        &["lint"],
+        "<a href=/ aria-labelledby=nothere></a>\n<a href=#gone>Skip</a>",
+    );
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "<stdin>:1:1: error: <a> link has no text or accessible name [empty-link]\n\
+         <stdin>:1:1: error: aria-labelledby refers to id \"nothere\", which does not exist [missing-id-ref]\n\
+         <stdin>:2:1: warning: in-page link to \"#gone\" has no target (no such id or <a name>) [missing-anchor]\n"
+    );
+    let html = "<a href=#main>Skip</a><label for=q>Search</label><input id=q>\
+                <main id=main><button aria-labelledby=t></button><h1 id=t>Go</h1></main>";
+    assert_eq!(domq(&["lint"], html), (String::new(), String::new(), 0));
+}
+
+#[test]
 fn lint_allow_and_deny_rules() {
     // `--allow` drops a rule, and the exit code follows what is left.
     let (out, err, code) = domq(

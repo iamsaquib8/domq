@@ -731,8 +731,8 @@ const TOOLS: &[Tool] = &[
         name: "lint",
         title: "Lint HTML",
         description: "Check HTML for accessibility and markup problems: images without \
-            alt, empty links and buttons, duplicate ids, skipped heading levels, and \
-            unclosed or mis-nested tags. Each finding has a line, column, level, rule \
+            alt, empty links and buttons, duplicate ids, references to ids that do not \
+            exist, skipped heading levels, and unclosed or mis-nested tags. Each finding has a line, column, level, rule \
             and message.",
         input: concat!(
             r#"{"type":"object","properties":{"#,

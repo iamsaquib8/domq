@@ -19,7 +19,9 @@ and 2 on bad usage or an unreadable file.
 | `empty-link` | error | a link without text, `aria-label`, `title` or image `alt` |
 | `empty-button` | error | a button without an accessible name |
 | `duplicate-id` | error | an `id` used twice |
+| `missing-id-ref` | error | an `aria-labelledby`, `aria-describedby` or `<label for>` naming an `id` that does not exist |
 | `heading-order` | warning | a skipped heading level |
+| `missing-anchor` | warning | an in-page link (`href="#x"`) whose target does not exist |
 | `unclosed-element` | warning | an element whose required end tag is missing |
 | `mismatched-end-tag` | warning | an end tag that closed mis-nested elements |
 | `stray-end-tag`, `unterminated-tag`, `bogus-comment`, … | warning | other markup the parser recovered from |
@@ -31,6 +33,20 @@ Content inside a `hidden` or `aria-hidden="true"` element needs no name or
 `alt` and does not count toward the heading order, and `<template>` content
 has its own ids and heading order, so template-heavy pages (Alpine, Vue, web
 components) do not trip over content that is not on the page yet.
+
+An `aria-labelledby` only counts as a link's or button's name when one of its
+ids exists, so a reference to nothing is reported twice: as `missing-id-ref`
+and as the missing name. In-page links skip `#`, `#top`, client-side routes
+(`#/path`, `#!/path`) and pages with a `<base href>` (where `#x` points at
+another page):
+
+```console
+$ printf '<a href=/ aria-labelledby=nothere></a>\n<a href=#content>Skip</a>' | domq lint
+<stdin>:1:1: error: <a> link has no text or accessible name [empty-link]
+<stdin>:1:1: error: aria-labelledby refers to id "nothere", which does not exist [missing-id-ref]
+<stdin>:2:1: warning: in-page link to "#content" has no target (no such id or <a name>) [missing-anchor]
+2 errors, 1 warning, 0 notes in 1 file
+```
 
 `-q` hides notes; `--format json` prints a JSON array of
 `{file, line, column, level, rule, message}`.

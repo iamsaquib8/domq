@@ -45,7 +45,9 @@ pub const RULES: &[&str] = &[
     "empty-link",
     "empty-button",
     "duplicate-id",
+    "missing-id-ref",
     "heading-order",
+    "missing-anchor",
     "unclosed-element",
     "mismatched-end-tag",
     "stray-end-tag",
@@ -289,12 +291,17 @@ fn start(node: NodeRef<'_>) -> usize {
 // --- element checks ---------------------------------------------------------
 
 fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
+    let targets = Targets::new(order);
+    let has_base = order
+        .iter()
+        .any(|n| n.tag_name() == Some("base") && n.has_attr("href"));
+
     // Whether each node has (or contains) something that names it: visible
     // text, an image `alt`, an `aria-label`, … — bottom-up, in one pass.
     let mut named = vec![false; dom.len()];
     for node in order.iter().rev() {
         let i = node.id().index();
-        let has = named.get(i).copied().unwrap_or(false) || names_itself(*node);
+        let has = named.get(i).copied().unwrap_or(false) || names_itself(*node, &targets);
         if let Some(slot) = named.get_mut(i) {
             *slot = has;
         }
@@ -343,7 +350,7 @@ fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
         // Content nobody sees or hears needs no name, and is no heading.
         if !hidden.get(i).copied().unwrap_or(false) {
             let has_name = named.get(i).copied().unwrap_or(false);
-            if let Some((rule, message)) = missing_name(*node, tag, has_name) {
+            if let Some((rule, message)) = missing_name(*node, tag, has_name, &targets) {
                 out.push(Raw::new(at, Level::Error, rule, message));
             }
             if let Some(level) = heading_level(tag) {
@@ -377,14 +384,168 @@ fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
                 }
             }
         }
+        check_references(*node, tag, &targets, has_base, at, out);
     }
+}
+
+/// What in-page references can point at: every id and every `<a name>` in
+/// the file. `<template>` content counts too: scripts stamp it into the
+/// page, so references into and out of it may well resolve there.
+struct Targets<'a> {
+    ids: HashSet<&'a str>,
+    names: HashSet<&'a str>,
+}
+
+impl<'a> Targets<'a> {
+    fn new(order: &[NodeRef<'a>]) -> Targets<'a> {
+        let (mut ids, mut names) = (HashSet::new(), HashSet::new());
+        for node in order {
+            if let Some(id) = node.attr("id").filter(|id| !id.is_empty()) {
+                ids.insert(id);
+            }
+            if node.tag_name() == Some("a")
+                && let Some(name) = node.attr("name").filter(|name| !name.is_empty())
+            {
+                names.insert(name);
+            }
+        }
+        Targets { ids, names }
+    }
+
+    /// The ids in the space-separated `list` that no element has.
+    fn missing<'l>(&self, list: &'l str) -> Vec<&'l str> {
+        let mut seen = HashSet::new();
+        list.split_ascii_whitespace()
+            .filter(|id| !self.ids.contains(id) && seen.insert(*id))
+            .collect()
+    }
+
+    /// Whether the space-separated `list` names at least one existing id.
+    fn any(&self, list: Option<&str>) -> bool {
+        list.is_some_and(|list| {
+            list.split_ascii_whitespace()
+                .any(|id| self.ids.contains(id))
+        })
+    }
+
+    /// Whether an in-page link to `#fragment` has a target: an id, or an
+    /// `<a name>`, equal to the fragment as written or percent-decoded.
+    fn has_fragment(&self, fragment: &str) -> bool {
+        let found = |f: &str| self.ids.contains(f) || self.names.contains(f);
+        found(fragment) || percent_decode(fragment).is_some_and(|f| found(&f))
+    }
+}
+
+/// `missing-id-ref` and `missing-anchor`: ARIA and `<label for>` references
+/// to ids no element has, and in-page links to targets that do not exist.
+fn check_references(
+    node: NodeRef<'_>,
+    tag: &str,
+    targets: &Targets<'_>,
+    has_base: bool,
+    at: usize,
+    out: &mut Vec<Raw>,
+) {
+    // At most a few (an attribute can list thousands).
+    let quoted = |ids: &[&str]| -> String {
+        const SHOWN: usize = 3;
+        let shown: Vec<String> = ids.iter().take(SHOWN).map(|id| format!("{id:?}")).collect();
+        let mut s = shown.join(", ");
+        if ids.len() > SHOWN {
+            s.push_str(&format!(" and {} more", ids.len() - SHOWN));
+        }
+        s
+    };
+    for attr in ["aria-labelledby", "aria-describedby"] {
+        let missing = node.attr(attr).map(|list| targets.missing(list));
+        let message = match missing.as_deref() {
+            None | Some([]) => continue,
+            Some([id]) => format!("{attr} refers to id {id:?}, which does not exist"),
+            Some(ids) => format!("{attr} refers to ids {}, which do not exist", quoted(ids)),
+        };
+        out.push(Raw::new(at, Level::Error, "missing-id-ref", message));
+    }
+    if tag == "label"
+        && let Some(id) = node.attr("for").filter(|id| !id.trim().is_empty())
+        && !targets.ids.contains(id)
+    {
+        out.push(Raw::new(
+            at,
+            Level::Error,
+            "missing-id-ref",
+            format!("<label for> refers to id {id:?}, which does not exist"),
+        ));
+    }
+    // With a `<base href>`, `#x` points at the base URL's page, not this one.
+    if matches!(tag, "a" | "area")
+        && !has_base
+        && let Some(fragment) = node.attr("href").and_then(|h| h.trim().strip_prefix('#'))
+        && is_anchor(fragment)
+        && !targets.has_fragment(fragment)
+    {
+        out.push(Raw::new(
+            at,
+            Level::Warning,
+            "missing-anchor",
+            format!("in-page link to \"#{fragment}\" has no target (no such id or <a name>)"),
+        ));
+    }
+}
+
+/// Whether a link's `#fragment` names an element of the page: not `#` or
+/// `#top` (the top of the page), a `#/route` or `#!/route` (client-side
+/// routing), or a `#:~:text=` directive.
+fn is_anchor(fragment: &str) -> bool {
+    !(fragment.is_empty()
+        || fragment.eq_ignore_ascii_case("top")
+        || fragment.starts_with(['/', '!'])
+        || fragment.starts_with(":~:"))
+}
+
+/// `s` with its `%XX` escapes decoded, when it has any and the result is
+/// UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    if !s.contains('%') {
+        return None;
+    }
+    let hex = |b: u8| {
+        char::from(b)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
+    let mut bytes = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        let escape = match tail {
+            [hi, lo, more @ ..] if b == b'%' => {
+                hex(*hi).zip(hex(*lo)).map(|(h, l)| (h * 16 + l, more))
+            }
+            _ => None,
+        };
+        match escape {
+            Some((byte, more)) => {
+                bytes.push(byte);
+                rest = more;
+            }
+            None => {
+                bytes.push(b);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// The `img-alt`, `empty-link` or `empty-button` finding for an element
 /// that needs a name (or an image alternative) and has none.
-fn missing_name(node: NodeRef<'_>, tag: &str, has_name: bool) -> Option<(&'static str, String)> {
+fn missing_name(
+    node: NodeRef<'_>,
+    tag: &str,
+    has_name: bool,
+    targets: &Targets<'_>,
+) -> Option<(&'static str, String)> {
     match tag {
-        "img" if !img_has_alternative(node) => Some((
+        "img" if !img_has_alternative(node, targets) => Some((
             "img-alt",
             "<img> has no alt attribute (use alt=\"\" for a decorative image)".to_string(),
         )),
@@ -413,16 +574,14 @@ fn non_blank(value: Option<&str>) -> bool {
 }
 
 /// Whether `node` itself supplies an accessible name or visible text.
-fn names_itself(node: NodeRef<'_>) -> bool {
+fn names_itself(node: NodeRef<'_>, targets: &Targets<'_>) -> bool {
     if let Some(text) = node.text() {
         return !text.trim().is_empty();
     }
     let Some(tag) = node.tag_name() else {
         return false;
     };
-    ["aria-label", "aria-labelledby", "title"]
-        .iter()
-        .any(|a| non_blank(node.attr(a)))
+    has_label(node, targets)
         || match tag {
             "img" | "area" => non_blank(node.attr("alt")),
             "input" => match input_type(node).as_str() {
@@ -451,11 +610,17 @@ fn hides_subtree(node: NodeRef<'_>) -> bool {
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
 }
 
-fn img_has_alternative(img: NodeRef<'_>) -> bool {
+/// Whether an element is named by an attribute: `aria-label`, `title`, or
+/// an `aria-labelledby` that refers to at least one existing id.
+fn has_label(node: NodeRef<'_>, targets: &Targets<'_>) -> bool {
+    non_blank(node.attr("aria-label"))
+        || non_blank(node.attr("title"))
+        || targets.any(node.attr("aria-labelledby"))
+}
+
+fn img_has_alternative(img: NodeRef<'_>, targets: &Targets<'_>) -> bool {
     img.has_attr("alt")
-        || ["aria-label", "aria-labelledby", "title"]
-            .iter()
-            .any(|a| non_blank(img.attr(a)))
+        || has_label(img, targets)
         || img.attr("role").is_some_and(|r| {
             r.split_ascii_whitespace()
                 .any(|r| r.eq_ignore_ascii_case("presentation") || r.eq_ignore_ascii_case("none"))
@@ -872,7 +1037,7 @@ mod tests {
             "<a href=/><span><b>deep</b></span></a>",
             "<a href=/><svg><title>Home</title></svg></a>",
             "<a name=top></a>",
-            "<button aria-labelledby=l></button>",
+            "<button aria-labelledby=l></button><p id=l>Go</p>",
             "<input type=button value=Go>",
             "<input type=submit>",
             "<area href=/ alt=Map>",
@@ -886,6 +1051,131 @@ mod tests {
         );
         assert_eq!(rules("<input type=button>"), [(1, 1, "empty-button")]);
         assert_eq!(rules("<area href=/>"), [(1, 1, "empty-link")]);
+    }
+
+    #[test]
+    fn id_references_must_resolve() {
+        // An `aria-labelledby` that points at nothing names nothing.
+        assert_eq!(
+            report("<a href=/ aria-labelledby=nothere></a>"),
+            [
+                (
+                    1,
+                    1,
+                    Level::Error,
+                    "empty-link",
+                    "<a> link has no text or accessible name".to_string()
+                ),
+                (
+                    1,
+                    1,
+                    Level::Error,
+                    "missing-id-ref",
+                    "aria-labelledby refers to id \"nothere\", which does not exist".to_string()
+                ),
+            ]
+        );
+        // One existing id is enough to name it; the missing one is reported.
+        assert_eq!(
+            rules("<img src=x aria-labelledby='gone cap'><p id=cap>A cat</p>"),
+            [(1, 1, "missing-id-ref")]
+        );
+        assert_eq!(
+            report("<button aria-describedby='a b a'>x</button>\n<label for=x>X</label>")
+                .into_iter()
+                .map(|f| (f.0, f.1, f.4))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    1,
+                    1,
+                    "aria-describedby refers to ids \"a\", \"b\", which do not exist".to_string()
+                ),
+                (
+                    2,
+                    1,
+                    "<label for> refers to id \"x\", which does not exist".to_string()
+                ),
+            ]
+        );
+        for ok in [
+            "<label for=x>X</label><input id=x>",
+            "<input id=x><label for=x>X</label>",
+            "<label for=''>X</label><label for=' '>Y</label>",
+            "<p id=a>A</p><p id=b>B</p><button aria-describedby=' a  b '>x</button>",
+            "<output for=nowhere></output><a aria-labelledby=''></a>",
+            // Ids in templates count, both ways: scripts stamp them in.
+            "<template><p id=t></p></template><label for=t>T</label>",
+            "<template><label for=d>D</label></template><input id=d>",
+            // Hidden targets still name things.
+            "<a href=/ aria-labelledby=h></a><span id=h hidden>Home</span>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        // A long list is checked in linear time, and its message capped.
+        let many: String = (0..50_000).map(|i| format!("m{i} m{i} ")).collect();
+        let findings = check(&format!("<p aria-describedby='{many}'>x</p>"));
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].message,
+            "aria-describedby refers to ids \"m0\", \"m1\", \"m2\" and 49997 more, \
+             which do not exist"
+        );
+        // `for` is one id, matched exactly.
+        assert_eq!(
+            rules("<label for=' x'>X</label><input id=x>"),
+            [(1, 1, "missing-id-ref")]
+        );
+    }
+
+    #[test]
+    fn in_page_links_need_a_target() {
+        assert_eq!(
+            report("<a href=#nope>x</a>"),
+            [(
+                1,
+                1,
+                Level::Warning,
+                "missing-anchor",
+                "in-page link to \"#nope\" has no target (no such id or <a name>)".to_string()
+            )]
+        );
+        assert_eq!(
+            rules("<map><area href='#gone' alt=x></map><a href=' #Ok '>x</a><p id=ok></p>"),
+            [(1, 6, "missing-anchor"), (1, 37, "missing-anchor")]
+        );
+        for ok in [
+            "<a href=#>x</a><a href=#top>x</a><a href=#TOP>x</a>",
+            "<a href=#/route>x</a><a href='#!/route'>x</a>",
+            "<a href='#:~:text=hello'>x</a>",
+            "<a href=#s>x</a><section id=s></section>",
+            "<h2 id=s>S</h2><a href=#s>x</a>",
+            "<a href=#n>x</a><a name=n></a>",
+            "<a href='#caf%C3%A9'>x</a><p id=café></p>",
+            "<a href='#a%20b'>x</a><a name='a b'></a>",
+            "<a href='#100%'>x</a><p id=100%></p>",
+            "<a href=page.html#nope>x</a><a href=/#nope>x</a>",
+            "<link href=#nope><p id=p data-href=#nope></p>",
+            // `#x` resolves against the `<base href>`: another page.
+            "<base href=/docs/><a href=#nope>x</a>",
+        ] {
+            assert_eq!(rules(ok), [], "{ok}");
+        }
+        // Only `<a name>` is an anchor, not any `name`.
+        assert_eq!(
+            rules("<a href=#q>x</a><input name=q>"),
+            [(1, 1, "missing-anchor")]
+        );
+    }
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(percent_decode("plain"), None);
+        assert_eq!(percent_decode("caf%C3%A9").as_deref(), Some("café"));
+        assert_eq!(percent_decode("a%2"), Some("a%2".to_string()));
+        assert_eq!(percent_decode("%zz%41%").as_deref(), Some("%zzA%"));
+        assert_eq!(percent_decode("%FF"), None);
+        assert_eq!(percent_decode("é%20").as_deref(), Some("é "));
     }
 
     #[test]
@@ -1132,7 +1422,8 @@ mod tests {
         let html = "<!doctype html>\r<html><body><h3 id=a>é<a href=x><img></a>\n<div id=a>\
                     <b><i>&bogus;</b><table><tr><td>1<td></table><!-- c --><svg><path/>\
                     </div></p><button><input type=button value=''><h1>x<h2>y</h2><!x>\
-                    <h4>z</h4><p =x>&copy 2026<input type=image><![CDATA[x<div><x";
+                    <h4>z</h4><p =x>&copy 2026<input type=image><label for=no>l</label>\
+                    <a href=#no>n</a><![CDATA[x<div><x";
         let mut seen: Vec<&str> = (0..=html.len())
             .filter_map(|end| html.get(..end))
             .flat_map(check)
