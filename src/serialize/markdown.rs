@@ -30,6 +30,7 @@ use crate::extract::table::{MAX_SPAN, SPAN_CELLS, SPAN_FACTOR, span};
 use crate::node::{NodeId, NodeKind};
 use crate::tags::{self, Display};
 use crate::tree::{Dom, NodeRef};
+use crate::url::strip_tracking;
 
 /// Quotes and list items nested deeper than this are not indented further.
 const MAX_NEST: usize = 32;
@@ -236,7 +237,7 @@ impl MarkdownOptions {
     /// - **Tracking parameters** are removed from link and image URLs:
     ///   `utm_*` campaign tags and the click IDs of Google, Meta and
     ///   Microsoft ads (`gclid`, `dclid`, `gbraid`, `wbraid`, `fbclid`,
-    ///   `msclkid`).
+    ///   `msclkid`), the list [`Dom::strip_tracking_params`] uses.
     /// - **SVG images** (`.svg`, `data:image/svg+xml`), icons and logos as a
     ///   rule, are written as their alt text.
     ///
@@ -559,40 +560,6 @@ fn is_javascript_scheme(url: &str) -> bool {
         .iter()
         .all(|&want| bytes.next().is_some_and(|b| b.to_ascii_lowercase() == want))
 }
-
-/// The click IDs of Google, Meta and Microsoft ads.
-const CLICK_IDS: &[&str] = &["gclid", "dclid", "gbraid", "wbraid", "fbclid", "msclkid"];
-
-/// `url` without its tracking parameters (`utm_*` and [`CLICK_IDS`]), or
-/// `None` when it has none.
-fn strip_tracking(url: &str) -> Option<String> {
-    let (rest, fragment) = match url.split_once('#') {
-        Some((rest, fragment)) => (rest, Some(fragment)),
-        None => (url, None),
-    };
-    let (path, query) = rest.split_once('?')?;
-    let tracking = |param: &str| {
-        let key = param.split('=').next().unwrap_or("");
-        strip_prefix_ci(key, "utm_").is_some()
-            || CLICK_IDS.iter().any(|id| key.eq_ignore_ascii_case(id))
-    };
-    if !query.split('&').any(tracking) {
-        return None;
-    }
-    let mut out = String::with_capacity(url.len());
-    out.push_str(path);
-    let kept = query.split('&').filter(|p| !p.is_empty() && !tracking(p));
-    for (i, param) in kept.enumerate() {
-        out.push(if i == 0 { '?' } else { '&' });
-        out.push_str(param);
-    }
-    if let Some(fragment) = fragment {
-        out.push('#');
-        out.push_str(fragment);
-    }
-    Some(out)
-}
-
 /// Whether a link's text (Markdown) reads as its URL: the same but for
 /// backslash escapes, a `scheme://` (or `mailto:`, `tel:`) and a trailing
 /// `/`, ASCII case-insensitively.

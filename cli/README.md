@@ -81,8 +81,9 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `--max-chars <N>` | the largest `--chunks` chunk, in characters (default 2000) |
 | `-r, --remove-nodes <SEL>` | remove matching nodes first (repeatable) |
 | `--main` | keep only the main content (the article, without navigation, sidebars, footer); on a page with nothing to read (only links, say), nothing matches |
-| `-b, --base <URL>` | make relative `href`/`src`/`srcset`/… URLs absolute |
+| `-b, --base <URL>` | make relative URLs absolute: `href`, `src`, `srcset`, `action`, `ping`, CSS `url()` in `style`, a meta refresh, … (the library's `Dom::rewrite_urls` lists them all) |
 | `-B, --detect-base` | use the document's `<base href>` (itself resolved against `-b`) |
+| `--strip-tracking` | remove tracking parameters (`utm_*`, `gclid`, `fbclid`, …) from every URL |
 | `--encoding <LABEL>` | decode the input as `utf-8`, `utf-16le`, `utf-16be` or `windows-1252` |
 | `-f, --filename <FILE>` / `-o, --output <FILE>` | read / write a file instead of stdin / stdout; repeat `-f` for several files (see below) |
 | `--no-filename` | with several files, print each one's output as is, without `FILE:` prefixes or `"file"` fields |
@@ -101,7 +102,7 @@ works with the default output, `-t`, `-j`, `--jsonl` and `-c`. `-e` prints JSON 
 each and don't combine with each other or with `-a`.
 
 The document is prepared in this order: decode, parse, `-r` removals, `-b`/`-B`
-URL resolution, `--main`; then the selector runs. `--meta` always describes the
+URL resolution, `--strip-tracking`, `--main`; then the selector runs. `--meta` always describes the
 whole page, so `--main` does not narrow it.
 
 Exit codes: `0` success (including "no matches" unless `--exit-status` is set),

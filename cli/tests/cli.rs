@@ -246,6 +246,43 @@ fn base_rewrites_the_attribute_that_counts() {
 }
 
 #[test]
+fn base_covers_every_url_attribute() {
+    // The library's one list of URL attributes, beyond href/src/srcset.
+    let html = r#"<link rel=preload as=image imagesrcset="a.png 1x, b.png 2x"><svg><use xlink:href="s.svg#i"></use><image href="i.png"></image></svg><a href="x" ping="/p1 p2">x</a><table background="bg.png"><tr><td style="background:url(d.png)" data-src="lazy.png">c</td></tr></table><meta http-equiv=refresh content="0; url=next.html">"#;
+    assert_eq!(
+        ok(&["-b", "https://e.com/d/"], html),
+        r#"<link rel="preload" as="image" imagesrcset="https://e.com/d/a.png 1x, https://e.com/d/b.png 2x"><svg><use xlink:href="https://e.com/d/s.svg#i"></use><image href="https://e.com/d/i.png"></image></svg><a href="https://e.com/d/x" ping="https://e.com/p1 https://e.com/d/p2">x</a><table background="https://e.com/d/bg.png"><tr><td style="background:url(https://e.com/d/d.png)" data-src="https://e.com/d/lazy.png">c</td></tr></table><meta http-equiv="refresh" content="0; url=https://e.com/d/next.html">
+"#
+    );
+    // `-B` reads the same list.
+    let detected = r#"<base href="https://e.com/b/"><td background="bg.png"></td>"#;
+    assert_eq!(
+        ok(&["-B", "-a", "background", "td"], detected),
+        "https://e.com/b/bg.png\n"
+    );
+}
+
+#[test]
+fn strip_tracking_cleans_every_url() {
+    let html = r#"<a href="/x?id=1&amp;utm_source=a&amp;GCLID=2#t">a</a><img srcset="i.png?fbclid=1 1x, j.png 2x"><form action="/f?utm_medium=m"></form>"#;
+    assert_eq!(
+        ok(&["--strip-tracking"], html),
+        "<a href=\"/x?id=1#t\">a</a><img srcset=\"i.png 1x, j.png 2x\"><form action=\"/f\"></form>\n"
+    );
+    // After `-b`, and before the output: --links, -a, Markdown.
+    assert_eq!(
+        ok(
+            &["--strip-tracking", "-b", "https://e.com/", "--links"],
+            html
+        ),
+        "https://e.com/x?id=1#t\ta\n"
+    );
+    assert_eq!(ok(&["--strip-tracking", "-m"], html), "[a](/x?id=1#t)\n");
+    // Without the flag, URLs are kept as written.
+    assert!(ok(&["-a", "href", "a"], html).contains("utm_source=a"));
+}
+
+#[test]
 fn base_url_must_be_absolute() {
     for bad in ["/relative/", "not a url", "htps://", "https://"] {
         let (out, err, code) = domq(&["-b", bad, "-a", "href", "a"], "<a href=\"b\">B</a>");

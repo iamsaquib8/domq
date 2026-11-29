@@ -113,6 +113,8 @@ DOCUMENT:
     -b, --base <URL>            Resolve relative href/src/... URLs against URL
     -B, --detect-base           Use the document's <base href>, itself resolved
                                 against --base (falls back to --base)
+        --strip-tracking        Remove tracking parameters (utm_*, gclid,
+                                fbclid, ...) from every URL
 
 INPUT / OUTPUT:
     -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin);

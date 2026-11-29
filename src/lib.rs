@@ -98,6 +98,8 @@
 //! - [`Dom::links`] / [`Dom::resources`] — every link (with its text) and
 //!   every embedded URL, resolved against the page URL and `<base href>`
 //!   ([`resolve_url`], [`resolve_srcset`]: RFC 3986, zero-dependency).
+//!   [`Dom::absolutize_urls`], [`Dom::strip_tracking_params`] and
+//!   [`Dom::rewrite_urls`] edit every URL in the document in one pass.
 //! - [`Dom::metadata`] — title, description, canonical URL, language,
 //!   OpenGraph / Twitter-card fields, JSON-LD blocks and feeds.
 //! - [`NodeRef::table_rows`] — a `<table>` as rows of cell text with
@@ -293,6 +295,7 @@ mod tokenizer;
 mod tokens;
 mod tree;
 mod url;
+mod url_attrs;
 
 mod serialize;
 
