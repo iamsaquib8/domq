@@ -638,8 +638,8 @@ mod tests {
         );
         // Hidden content in a line stays in it too.
         assert_eq!(
-            pretty("<p>a<script>x</script>b<!--c-->d<span hidden>e</span>f</p>"),
-            "<p>a<script>x</script>b<!--c-->d<span hidden>e</span>f</p>\n"
+            pretty("<p>a<script>x</script>b<!--c-->d<span hidden=\"hidden\">e</span>f</p>"),
+            "<p>a<script>x</script>b<!--c-->d<span hidden=\"hidden\">e</span>f</p>\n"
         );
     }
 
