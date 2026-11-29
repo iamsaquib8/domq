@@ -573,25 +573,35 @@ clients). The WASI build works too: `"command": "wasmtime", "args":
 
 | Tool | Arguments (besides `html`) | Returns |
 |---|---|---|
-| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris` | Markdown of the page, or of each match |
-| `text` | `selector`, `main` | readable text |
-| `select` | `selector`, `limit` (50), `include_html`, `max_chars` (1000) | `{count, truncated, matches: [{tag, attrs, text, html?}]}` |
-| `extract` | `fields` (name → spec, as in `-e`), `selector`, `base_url` | `{results: [{…}]}`, one object per match of `selector` |
-| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset` | `{chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
-| `links` | `selector`, `region`, `base_url` | `{count, links: [{url, text}]}`; `region` keeps one part of the page, as `--region` |
-| `forms` | `selector`, `base_url` | `{count, forms: [{action, method, enctype, id, name, fields, submit_buttons}]}`, as `--forms` prints them |
+| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `frontmatter`, `max_chars` (40000), `offset` | Markdown of the page, or of each match; `{markdown, estimated_tokens, truncated, next_offset, total_chars}` |
+| `text` | `selector`, `main`, `max_chars` (40000), `offset` | readable text; `{text, estimated_tokens, truncated, next_offset, total_chars}` |
+| `select` | `selector`, `limit` (50), `cursor`, `include_html`, `max_chars` (1000) | `{count, next_cursor, truncated, matches: [{tag, attrs, text, html?}]}` |
+| `extract` | `fields` (name → spec, as in `-e`), `selector`, `base_url`, `limit` (100), `cursor` | `{count, next_cursor, results: [{…}]}`, one object per match of `selector` |
+| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `limit` (20), `cursor` | `{count, next_cursor, chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
+| `links` | `selector`, `region`, `base_url`, `limit` (200), `cursor` | `{count, next_cursor, links: [{url, text}]}`; `region` keeps one part of the page, as `--region` |
+| `forms` | `selector`, `base_url`, `limit` (20), `cursor` | `{count, next_cursor, forms: [{action, method, enctype, id, name, fields, submit_buttons}]}`, as `--forms` prints them |
 | `metadata` | `base_url` | the `--meta` object |
-| `tables` | `selector` (`table`) | `{tables: [{rows: [[cell, …]]}]}` |
-| `outline` | `selector` | `{count, outline: [{ref, role, name, level, selector, href, tag, depth, source_range}]}`, plus the indented text outline |
-| `lint` | `include_notes` | `{errors, warnings, notes, findings: [{line, column, level, rule, message}]}` |
+| `tables` | `selector` (`table`), `limit` (20), `cursor` | `{count, next_cursor, tables: [{rows: [[cell, …]]}]}` |
+| `outline` | `selector`, `limit` (200), `cursor` | `{count, next_cursor, outline: [{ref, role, name, level, selector, href, tag, depth, source_range}]}`, plus the indented text outline |
+| `lint` | `include_notes`, `limit` (200), `cursor` | `{errors, warnings, notes, count, next_cursor, findings: [{line, column, level, rule, message}]}` |
+
+Long results come in pages: `markdown` and `text` return `max_chars`
+characters from `offset` and say where the next part starts (`next_offset`);
+the list tools return `limit` items and a `next_cursor` to pass back as
+`cursor`.
 
 All tools are read-only (`readOnlyHint`) and closed-world: they work on the
 `html` argument alone and never fetch URLs or touch files. JSON results come as
 `structuredContent` (with an `outputSchema`) and as text. An invalid selector
 or argument is a tool error whose message points at the problem, so the model
-can fix it and retry. Each page is parsed within a budget (10 MiB, 1,000,000
-nodes, elements nested 512 deep); a result from a page over it covers what
-fits, and says so with a note and `input_truncated: true`.
+can fix it and retry.
+
+Limits keep one page or one result from exhausting the server or flooding
+the model's context: `--max-input-bytes` (default `10M`) refuses larger
+pages, `--max-nodes` (`1000000`) and `--max-depth` (`512`) are the parse
+budget (a result from a page over it covers what fits, and says so with a
+note and `input_truncated: true`), and `--max-output-bytes` (`1M`) turns a
+larger result into an error that asks for less.
 
 The server speaks MCP 2026-07-28 (per-request `_meta`, `server/discover`) and
 the handshake-based revisions 2025-11-25, 2025-06-18, 2025-03-26 and

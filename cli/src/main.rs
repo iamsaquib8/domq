@@ -95,7 +95,7 @@ fn main() -> ExitCode {
             }
             return ExitCode::from(outcome.code);
         }
-        Ok(Command::Mcp) => return mcp::serve(),
+        Ok(Command::Mcp(opts)) => return mcp::serve(&opts),
         Ok(Command::Completions(shell)) => return emit(None, &completions::script(shell)),
         Ok(Command::Man) => return emit(None, &manpage::render()),
         Ok(Command::Help) => return emit(None, args::HELP),

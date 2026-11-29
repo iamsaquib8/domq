@@ -100,11 +100,12 @@ for `[7]` to `select`:
 (plus `html`). The result:
 
 ```json
-{"count": 1, "truncated": false, "matches": [{"tag": "a", "attrs": {"href": "/gadgets/widget"}, "text": "", "html": "<a href=\"/gadgets/widget\"><img src=\"/img/widget.jpg\" alt=\"Widget\"></a>"}]}
+{"count": 1, "next_cursor": null, "truncated": false, "matches": [{"tag": "a", "attrs": {"href": "/gadgets/widget"}, "text": "", "html": "<a href=\"/gadgets/widget\"><img src=\"/img/widget.jpg\" alt=\"Widget\"></a>"}]}
 ```
 
 `select` returns up to `limit` matches (default 50). `truncated` says there
-were more, and `count` is the real total. Text is cut at `max_chars` (1000).
+were more, `count` is the real total, and `next_cursor`, passed back as
+`cursor`, gets the next page. Text is cut at `max_chars` (1000).
 
 ## 3. Read the repeated items: `extract`
 
@@ -119,7 +120,7 @@ scope selector, with URLs resolved against `base_url`:
 ```
 
 ```json
-{"results": [
+{"count": 3, "next_cursor": null, "results": [
   {"name": "Widget", "price": "9.5", "url": "https://shop.example/gadgets/widget", "tags": ["new", "blue"]},
   {"name": "Gizmo", "price": "12", "url": "https://shop.example/gadgets/gizmo", "tags": []},
   {"name": "Doohickey", "price": "24.99", "url": "https://shop.example/gadgets/doohickey", "tags": ["sale"]}]}
@@ -183,7 +184,7 @@ the handshake and one `select` call, and prints the result:
 ```
 
 ```json
-{"count":3,"truncated":true,"matches":[{"tag":"span","attrs":{"class":"price","data-value":"9.5"},"text":"$9.50"},{"tag":"span","attrs":{"class":"price","data-value":"12"},"text":"$12"}]}
+{"count":3,"next_cursor":"2","truncated":true,"matches":[{"tag":"span","attrs":{"class":"price","data-value":"9.5"},"text":"$9.50"},{"tag":"span","attrs":{"class":"price","data-value":"12"},"text":"$12"}]}
 ```
 
 ## What can go wrong

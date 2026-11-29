@@ -432,7 +432,7 @@ See also [AI agents (MCP)](mcp.md).
 domq mcp — an MCP server for AI agents, over stdio
 
 USAGE:
-    domq mcp
+    domq mcp [OPTIONS]
 
     Speaks the Model Context Protocol on stdin/stdout, so an agent can parse
     and query HTML it already has: the tools take the HTML as an argument and
@@ -459,10 +459,28 @@ TOOLS (all read-only):
     structured result. markdown takes frontmatter too, like --frontmatter.
 
 LIMITS:
-    Each page is parsed within a budget: 10 MiB of HTML, 1,000,000 nodes and
-    elements nested 512 deep. What is past it is left out, and the result
-    says so: a note for the model, and input_truncated in its structured
-    result.
+    One page or one result cannot exhaust the server or flood the model's
+    context. A page over the parse budget (--max-nodes, --max-depth) is read
+    as far as it fits, and the result says so: a note for the model and
+    input_truncated in its structured result. Long results come in pages:
+    markdown and text return at most max_chars characters (default 40000)
+    from offset, with truncated and next_offset; select, links, chunks,
+    outline, tables, extract and lint return at most limit items, with count
+    and next_cursor (pass it back as cursor for the next page).
+
+OPTIONS:
+        --max-input-bytes <SIZE>
+                                Refuse pages larger than SIZE (default 10M; K,
+                                M and G count in 1024s)
+        --max-nodes <N>         Parse at most N nodes of a page (default
+                                1000000)
+        --max-depth <N>         Nest a page's elements at most N deep (default
+                                512); deeper ones are left out with their
+                                content
+        --max-output-bytes <SIZE>
+                                Refuse results larger than SIZE (default 1M);
+                                the model is told to ask for less
+    -h, --help                  Print this help
 
 SETUP:
     Claude Code:   claude mcp add domq -- domq mcp

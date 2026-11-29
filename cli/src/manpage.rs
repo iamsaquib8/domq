@@ -416,9 +416,12 @@ mod tests {
         let subcommands = args::FILE_SUBCOMMANDS
             .iter()
             .map(|&(_, help, options)| (help, options.iter().collect::<Vec<_>>()));
-        for (help, options) in [(args::HELP, args::main_options().collect::<Vec<_>>())]
-            .into_iter()
-            .chain(subcommands)
+        for (help, options) in [
+            (args::HELP, args::main_options().collect::<Vec<_>>()),
+            (args::MCP_HELP, args::MCP_OPTIONS.iter().collect()),
+        ]
+        .into_iter()
+        .chain(subcommands)
         {
             for opt in options {
                 let summary = summary(help, opt).unwrap_or_default();
@@ -484,7 +487,10 @@ mod tests {
         let subcommand_options = args::FILE_SUBCOMMANDS
             .iter()
             .flat_map(|(_, _, options)| options.iter());
-        for opt in args::main_options().chain(subcommand_options) {
+        for opt in args::main_options()
+            .chain(subcommand_options)
+            .chain(args::MCP_OPTIONS)
+        {
             let long = format!("\\fB\\-\\-{}\\fR", esc(opt.long));
             assert!(page.contains(&long), "{long}");
         }

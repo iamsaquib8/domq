@@ -385,8 +385,11 @@ gets back what it needs, instead of reading raw markup:
 | `lint` | accessibility and markup problems, with line and column |
 
 Every tool is read-only and works only on the HTML in its arguments: domq never
-fetches URLs or reads files. It speaks MCP 2026-07-28 and the earlier
-handshake-based revisions (2025-11-25 back to 2024-11-05).
+fetches URLs or reads files. Long results come in pages (`max_chars` and
+`offset`, or `limit` and `cursor`), and limits on the input, the parse and the
+result keep one hostile page from exhausting the server. It speaks MCP
+2026-07-28 and the earlier handshake-based revisions (2025-11-25 back to
+2024-11-05).
 
 Text and Markdown leave out content a browser never shows: the `hidden`
 attribute, inline `display: none` or `visibility: hidden`, `<template>`,

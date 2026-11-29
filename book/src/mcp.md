@@ -25,17 +25,17 @@ The WASI build works too: `"command": "wasmtime", "args": ["domq.wasm", "mcp"]`.
 
 | Tool | Arguments (besides `html`) | Returns |
 |---|---|---|
-| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `frontmatter` | the page, or each match, as Markdown; with `frontmatter: true`, behind the page's metadata as YAML frontmatter. Also `{markdown, estimated_tokens}` |
-| `text` | `selector`, `main` | readable text |
-| `outline` | `selector` | `{count, outline: [{ref, role, name, level, selector, href, tag, depth, source_range}]}` |
-| `select` | `selector`, `limit` (50), `include_html`, `max_chars` (1000) | `{count, truncated, matches: [{tag, attrs, text, html?}]}` |
-| `extract` | `fields` (name → spec, as in `domq -e`), `selector`, `base_url` | `{results: [{…}]}`, one object per match of `selector` |
-| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset` | `{chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
-| `links` | `selector`, `region` (`content`, `navigation`, `header`, `footer`, `sidebar`, `pagination`, `other`), `base_url` | `{count, links: [{url, text}]}` |
-| `forms` | `selector`, `base_url` | `{count, forms: [{action, method, enctype, id, name, fields: [{name, type, label, value, required, disabled, readonly, checked?, options?}], submit_buttons: [{name, value, label, action, method, disabled}]}]}` |
+| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `frontmatter`, `max_chars` (40000), `offset` | the page, or each match, as Markdown; with `frontmatter: true`, behind the page's metadata as YAML frontmatter. Also `{markdown, estimated_tokens, truncated, next_offset, total_chars}` |
+| `text` | `selector`, `main`, `max_chars` (40000), `offset` | readable text. Also `{text, estimated_tokens, truncated, next_offset, total_chars}` |
+| `outline` | `selector`, `limit` (200), `cursor` | `{count, next_cursor, outline: [{ref, role, name, level, selector, href, tag, depth, source_range}]}` |
+| `select` | `selector`, `limit` (50), `cursor`, `include_html`, `max_chars` (1000) | `{count, next_cursor, truncated, matches: [{tag, attrs, text, html?}]}` |
+| `extract` | `fields` (name → spec, as in `domq -e`), `selector`, `base_url`, `limit` (100), `cursor` | `{count, next_cursor, results: [{…}]}`, one object per match of `selector` |
+| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `limit` (20), `cursor` | `{count, next_cursor, chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
+| `links` | `selector`, `region` (`content`, `navigation`, `header`, `footer`, `sidebar`, `pagination`, `other`), `base_url`, `limit` (200), `cursor` | `{count, next_cursor, links: [{url, text}]}` |
+| `forms` | `selector`, `base_url`, `limit` (20), `cursor` | `{count, next_cursor, forms: [{action, method, enctype, id, name, fields: [{name, type, label, value, required, disabled, readonly, checked?, options?}], submit_buttons: [{name, value, label, action, method, disabled}]}]}` |
 | `metadata` | `base_url` | title, description, canonical, OpenGraph, JSON-LD, feeds, … |
-| `tables` | `selector` (default `table`) | `{tables: [{rows: [[cell, …]]}]}` |
-| `lint` | `include_notes` | `{errors, warnings, notes, findings: [{line, column, level, rule, message}]}` |
+| `tables` | `selector` (default `table`), `limit` (20), `cursor` | `{count, next_cursor, tables: [{rows: [[cell, …]]}]}` |
+| `lint` | `include_notes`, `limit` (200), `cursor` | `{errors, warnings, notes, count, next_cursor, findings: [{line, column, level, rule, message}]}` |
 
 `main: true` keeps only the article ([reader mode](cookbook/reader-mode.md));
 `base_url` makes relative links absolute (and form actions: a form without
@@ -46,6 +46,48 @@ tracking parameters, SVG images or `data:` URIs, and images as their alt text
 `estimated_tokens` is a heuristic (about four characters a token), not a
 tokenizer count: see [the method](cookbook/reader-mode.md#for-a-prompt-the-llm-preset-and-a-token-estimate). A worked example, from `outline` to
 `extract`, is in [Give an agent a page](cookbook/agent-page.md).
+
+## Long results come in pages
+
+A tool result has to fit in the model's context, so long ones come a page at
+a time, and every page says how to get the next:
+
+- `markdown` and `text` return at most `max_chars` characters (40,000 by
+  default, about 10,000 tokens; `0` for no limit) starting at character
+  `offset`. A part that is cut ends at a line break (or a space) when there
+  is one in its second half. The result has `truncated`, `next_offset` (the
+  `offset` of the next part, or `null`) and `total_chars`, and a second text
+  block tells the model how to continue. The parts put together are exactly
+  the whole.
+- `select`, `links`, `chunks`, `outline`, `tables`, `extract` and `lint`
+  return at most `limit` items, with `count` (how many there are in all) and
+  `next_cursor`: pass it back as `cursor`, with the same other arguments, for
+  the next page (`null` on the last one). `outline` writes its page of the
+  text outline, refs and all, and a note with the cursor.
+
+Cursors and offsets hold no state on the server: a call with the same
+arguments and the next cursor gets the next page.
+
+## Limits
+
+`domq mcp` takes options that keep one page, or one result, from exhausting
+the server or flooding the client:
+
+| Option | Default | What it does |
+|---|---|---|
+| `--max-input-bytes SIZE` | `10M` | a larger `html` argument is refused with a tool error |
+| `--max-nodes N` | `1000000` | each page is parsed into at most N nodes |
+| `--max-depth N` | `512` | elements of a page nest at most N deep |
+| `--max-output-bytes SIZE` | `1M` | a larger result is replaced by a tool error that asks for less (a narrower selector, a smaller `limit` or `max_chars`, or the next page) |
+
+Sizes take `K`, `M` and `G` suffixes (1024-based). A JSON-RPC message
+larger than six times `--max-input-bytes` plus 1 MiB (room for escapes) is
+not read: it gets an `Invalid Request` error, and the server goes on with the
+next one.
+
+```json
+{ "mcpServers": { "domq": { "command": "domq", "args": ["mcp", "--max-input-bytes", "2M"] } } }
+```
 
 ## Safety
 
@@ -58,12 +100,12 @@ tokenizer count: see [the method](cookbook/reader-mode.md#for-a-prompt-the-llm-p
   **not** detected, so treat page text as untrusted input either way.
 - Invalid selectors and arguments come back as tool errors whose message
   points at the problem, so the model can correct itself.
-- Every page is parsed within a budget (`domq::parse_with`): 10 MiB of HTML,
-  1,000,000 nodes, and elements nested at most 512 deep. What is past it is
-  left out (whole elements, never half of one), and the result says so: a
-  second text block tells the model, and `input_truncated: true` is added to
-  the structured result. A million nodes is about 50 MB of tree, so one
-  hostile page cannot exhaust the server.
+- Every page is parsed within a budget (`domq::parse_with`): 1,000,000
+  nodes and elements nested at most 512 deep by default (see
+  [Limits](#limits)). What is past it is left out (whole elements, never half
+  of one), and the result says so: a text block tells the model, and
+  `input_truncated: true` is added to the structured result. A million nodes
+  is about 50 MB of tree, so one hostile page cannot exhaust the server.
 
 ## Protocol
 

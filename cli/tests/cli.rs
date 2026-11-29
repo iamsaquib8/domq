@@ -2666,7 +2666,7 @@ fn chunks_for_rag() {
             json(page)
         );
         let response = ok(&["mcp"], &(request + "\n"));
-        let expected = format!("\"structuredContent\":{{\"chunks\":{}}}", array.trim_end());
+        let expected = format!("\"next_cursor\":null,\"chunks\":{}}}", array.trim_end());
         assert!(
             response.contains(&expected),
             "{cli:?}:\n{response}\n{expected}"
@@ -2680,7 +2680,7 @@ fn mcp_help_and_usage() {
     let (_, err, code) = domq(&["mcp", "--port", "1"], "");
     assert_eq!(code, 2);
     assert!(
-        err.contains("domq mcp takes no options") && err.contains("domq mcp --help"),
+        err.contains("unknown mcp option '--port'") && err.contains("domq mcp --help"),
         "{err}"
     );
     // An element named <mcp> is still reachable.
