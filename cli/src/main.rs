@@ -304,28 +304,31 @@ fn outermost_tables<'a>(node: NodeRef<'a>) -> Vec<NodeRef<'a>> {
     tables
 }
 
-/// `-e`: one object, or one per match of the scope selector.
+/// `-e`: one object, or one per match of the scope selector. It matched when
+/// some field (of some object) has a value: one that is not `null` or `[]`.
 fn extract_output(dom: &Dom, scope: Option<&Selector>, opts: &Options) -> Result<Output, String> {
     let fields = extract::compile(&opts.extract)?;
     let ws = opts.ignore_whitespace;
     let Some(scope) = scope else {
+        let (object, matched) = extract::object(dom, &fields, ws);
         return Ok(Output {
-            text: format!("{}\n", extract::object(dom, &fields, ws)),
-            matched: true,
+            text: format!("{object}\n"),
+            matched,
         });
     };
     let mut scopes: Vec<NodeRef<'_>> = dom.select(scope).collect();
     if opts.first {
         scopes.truncate(1);
     }
-    let objects = extract::scoped_objects(dom, &scopes, &fields, ws).into_iter();
+    let (objects, matched) = extract::scoped_objects(dom, &scopes, &fields, ws);
+    let objects = objects.into_iter();
     Ok(Output {
         text: if opts.mode == Mode::Jsonl {
             lines(objects, "\n")
         } else {
             format!("{}\n", json::array(objects))
         },
-        matched: !scopes.is_empty(),
+        matched,
     })
 }
 

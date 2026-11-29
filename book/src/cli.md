@@ -58,7 +58,8 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
     -1, --first                 Only use the first match
     -w, --ignore-whitespace     Skip matches whose output is empty or whitespace
                                 (with --links, links without text)
-        --exit-status           Exit 1 when nothing matches
+        --exit-status           Exit 1 when nothing matches (with -e, when no
+                                field has a value: every one is null or [])
         --markdown-links <STYLE>
                                 Link style for -m/--markdown: inline (default),
                                 reference or footer

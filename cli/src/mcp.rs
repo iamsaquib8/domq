@@ -919,8 +919,8 @@ fn extract_fields(args: &Args<'_>) -> Result<Output, String> {
     let compiled = extract::compile(&fields).map_err(|e| e.replacen("--extract ", "field ", 1))?;
     let dom = document(args)?;
     let results = match selected(&dom, args)? {
-        None => vec![extract::object(&dom, &compiled, false)],
-        Some(scopes) => extract::scoped_objects(&dom, &scopes, &compiled, false),
+        None => vec![extract::object(&dom, &compiled, false).0],
+        Some(scopes) => extract::scoped_objects(&dom, &scopes, &compiled, false).0,
     };
     let mut out = json::Object::default();
     out.field("results", &json::array(results));

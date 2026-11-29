@@ -77,6 +77,43 @@ fn exit_status_is_opt_in_and_tracks_matches() {
 }
 
 #[test]
+fn exit_status_tracks_extracted_values() {
+    let html = "<p>a</p><p></p><p> </p>";
+    // Unscoped: one object, a match only when some field has a value.
+    let (out, _, code) = domq(&["--exit-status", "-e", "x=h1"], html);
+    assert_eq!((out.as_str(), code), ("{\"x\":null}\n", 1));
+    let (out, _, code) = domq(&["--exit-status", "-e", "x=h1[]", "-e", "y=p@id"], html);
+    assert_eq!((out.as_str(), code), ("{\"x\":[],\"y\":null}\n", 1));
+    assert_eq!(domq(&["-e", "x=h1"], html).2, 0);
+    assert_eq!(
+        domq(&["--exit-status", "-e", "x=h1", "-e", "y=p"], html).2,
+        0
+    );
+    assert_eq!(domq(&["--exit-status", "-e", "x=p[]"], html).2, 0);
+    // An empty string is a value, unless `-w` skips it.
+    assert_eq!(domq(&["--exit-status", "-e", "x=p:empty"], html).2, 0);
+    let (out, _, code) = domq(
+        &["--exit-status", "-w", "-e", "x=p:not(:first-child)"],
+        html,
+    );
+    assert_eq!((out.as_str(), code), ("{\"x\":null}\n", 1));
+
+    // Scoped: the same rule over every object, so no scope match is no value.
+    let cards = "<div class=card><h2>A</h2></div><div class=card></div>";
+    assert_eq!(domq(&["--exit-status", ".card", "-e", "n=h2"], cards).2, 0);
+    let (out, _, code) = domq(&["--exit-status", ".card", "-e", "p=.price"], cards);
+    assert_eq!((out.as_str(), code), ("[{\"p\":null},{\"p\":null}]\n", 1));
+    let (out, _, code) = domq(
+        &["--exit-status", "--jsonl", ".card", "-e", "p=.price[]"],
+        cards,
+    );
+    assert_eq!((out.as_str(), code), ("{\"p\":[]}\n{\"p\":[]}\n", 1));
+    let (out, _, code) = domq(&["--exit-status", ".missing", "-e", "n=h2"], cards);
+    assert_eq!((out.as_str(), code), ("[]\n", 1));
+    assert_eq!(domq(&[".card", "-e", "p=.price"], cards).2, 0);
+}
+
+#[test]
 fn exit_status_tracks_text_after_ignoring_whitespace() {
     let whitespace = "<span>   </span>";
     assert_eq!(
