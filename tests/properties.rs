@@ -24,7 +24,9 @@ proptest! {
     #[test]
     fn parse_never_panics(s in html_soup()) {
         let dom = parse(&s);
+        #[cfg(feature = "json")]
         let _ = dom.to_json();
+        let _ = dom.to_html();
     }
 
     #[test]
