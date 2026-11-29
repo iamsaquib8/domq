@@ -216,10 +216,10 @@ RULES:
     aria-labelledby names an element only when one of its ids exists.
 
 OPTIONS:
-        --format <FORMAT>       text (default); json: one JSON array of
-                                {file, line, column, level, rule, message}; or
-                                sarif: a SARIF 2.1.0 log, for GitHub code
-                                scanning (github/codeql-action/upload-sarif)
+        --format <FORMAT>       Output format: text (default), json or sarif.
+                                json: one JSON array of {file, line, column,
+                                level, rule, message}; sarif: a SARIF 2.1.0 log,
+                                for GitHub code scanning (upload-sarif)
     -q, --quiet                 Do not print notes
         --allow <RULE>          Do not report RULE (repeatable; or a comma-
                                 separated list of rules)
@@ -879,7 +879,10 @@ const ALIASES: &[(&str, &str)] = &[("remove", "remove-nodes"), ("file", "filenam
 
 /// Every option of `domq lint`, in `domq lint --help` order.
 pub(crate) const LINT_OPTIONS: &[Opt] = &[
-    choice("format", "FORMAT", &["text", "json"]),
+    choice("format", "FORMAT", &["text", "json", "sarif"]),
+    valued("allow", None, "RULE"),
+    valued("deny", None, "RULE"),
+    switch("summary", None),
     switch("quiet", Some('q')),
     choice("encoding", "LABEL", ENCODINGS),
     switch("help", Some('h')),
