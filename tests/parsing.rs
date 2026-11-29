@@ -521,7 +521,7 @@ fn p_is_closed_by_every_block_start_tag() {
     // `<plaintext>` has no end tag: everything after it is its text.
     assert_eq!(
         structure("<p>a<plaintext>b</plaintext><i>"),
-        "<p>a</p><plaintext>b<\\/plaintext><i></plaintext>"
+        "<p>a</p><plaintext>b</plaintext><i>"
     );
     // Inline content stays inside.
     for tag in ["span", "a", "b", "img", "button", "label", "q"] {

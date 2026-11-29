@@ -114,6 +114,65 @@ fn edited_script_text_reparses_to_a_single_script() {
 }
 
 #[test]
+fn plaintext_has_no_end_tag() {
+    // Nothing ends `<plaintext>`: the rest of the document is its text. So
+    // no end tag is written for it or the elements around it, and its text
+    // is written as it is (#103).
+    for html in [
+        "<plaintext>a</plaintext>b",
+        "<plaintext>",
+        "<div><b><plaintext>x</b></div>y",
+        "<plaintext>&amp; <script></script>",
+    ] {
+        assert_eq!(parse(html).to_html(), html);
+    }
+    let once = parse("<p>a<plaintext>b</plaintext><i>").to_html();
+    assert_eq!(once, "<p>a</p><plaintext>b</plaintext><i>");
+    assert_eq!(parse(&once).to_html(), once);
+
+    let dom = parse("<div><plaintext>a</plaintext>b</div>");
+    let div = dom.root().unwrap();
+    assert_eq!(div.to_html(), "<div><plaintext>a</plaintext>b</div>");
+    assert_eq!(div.inner_html(), "<plaintext>a</plaintext>b</div>");
+    let plaintext = div.first_child().unwrap();
+    assert_eq!(plaintext.inner_html(), "a</plaintext>b</div>");
+}
+
+#[test]
+fn edited_plaintext_followed_by_nodes() {
+    // An edit can put nodes after `<plaintext>`. They are written after its
+    // text, and read back as part of it, as a browser would read them.
+    let mut dom = parse("<div><plaintext>a");
+    let div = dom.root().unwrap().id();
+    let p = dom.create_element("p").unwrap();
+    let t = dom.create_text("b");
+    dom.append_child(p, t);
+    dom.append_child(div, p);
+    let i = dom.create_element("i").unwrap();
+    dom.insert_before(div, i);
+    let html = dom.to_html();
+    assert_eq!(html, "<i></i><div><plaintext>a<p>b</p>");
+    let reparsed = parse(&html);
+    let tags: Vec<_> = reparsed.nodes().filter_map(|n| n.tag_name()).collect();
+    assert_eq!(tags, ["i", "div", "plaintext"]);
+    let plaintext = reparsed.find_by_tag("plaintext").next().unwrap();
+    assert_eq!(plaintext.text_content(), "a<p>b</p>");
+    assert_eq!(reparsed.to_html(), html);
+
+    // Moved into an element whose content is text up to its end tag, it is
+    // just text there: that element's end tag is still written.
+    let mut dom = parse("<textarea></textarea><p>x</p>");
+    let textarea = dom.root().unwrap().id();
+    let plaintext = dom.create_element("plaintext").unwrap();
+    dom.append_child(textarea, plaintext);
+    let html = dom.to_html();
+    assert_eq!(html, "<textarea><plaintext></plaintext></textarea><p>x</p>");
+    let reparsed = parse(&html);
+    let tags: Vec<_> = reparsed.nodes().filter_map(|n| n.tag_name()).collect();
+    assert_eq!(tags, ["textarea", "p"]);
+}
+
+#[test]
 fn subtree_serialization() {
     let dom = parse("<div><b>hi</b><i>yo</i></div>");
     let b = dom.find_by_tag("b").next().unwrap();

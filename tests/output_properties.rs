@@ -1,6 +1,7 @@
 //! Property and robustness tests for the content serializers: `to_text`,
 //! `to_markdown` and `inner_html` must never panic, keep their whitespace
-//! promises, and must not overflow the stack on deeply nested input.
+//! promises, and must not overflow the stack on deeply nested input;
+//! `to_html` output must be stable through a re-parse.
 
 use domq::{Dom, parse};
 use proptest::prelude::*;
@@ -59,6 +60,8 @@ fn html_soup() -> impl Strategy<Value = String> {
         "</script>",
         "<style>x</style>",
         "<textarea>",
+        "<plaintext>",
+        "</plaintext>",
         "<!-- c -->",
         "&amp;",
         "&#150;",
@@ -90,6 +93,51 @@ fn html_soup() -> impl Strategy<Value = String> {
         "\r",
     ];
     proptest::collection::vec(proptest::sample::select(pieces), 0..80).prop_map(|v| v.concat())
+}
+
+/// Markup for the `to_html` round trip: elements whose content is text up
+/// to their end tag (or, for `<plaintext>`, to the end), the newline the
+/// parser drops after `<pre>`, and the escapes. No table structure: a
+/// forgiving parser can nest table parts in ways it would not build again.
+fn round_trip_soup() -> impl Strategy<Value = String> {
+    let pieces = vec![
+        "<p>",
+        "</p>",
+        "<div>",
+        "</div>",
+        "<b>",
+        "</b>",
+        "<ul>",
+        "<li>",
+        "</ul>",
+        "<pre>",
+        "</pre>",
+        "<script>",
+        "</script>",
+        "<style>",
+        "</style>",
+        "<textarea>",
+        "</textarea>",
+        "<title>",
+        "</title>",
+        "<plaintext>",
+        "</plaintext>",
+        "<PlainText>",
+        "<img src=i alt=''>",
+        "<a href='a&amp;b'>",
+        "</a>",
+        "<!-- c -->",
+        "&amp;",
+        "&lt;",
+        "text",
+        "<",
+        ">",
+        "&",
+        "/",
+        "\n",
+        " ",
+    ];
+    proptest::collection::vec(proptest::sample::select(pieces), 0..40).prop_map(|v| v.concat())
 }
 
 /// Raw characters, as in `tests/properties.rs`.
@@ -155,6 +203,15 @@ proptest! {
             prop_assert!(md.lines().all(|l| l == l.trim_end()), "{:?}", md);
             prop_assert!(!md.contains("\n\n\n"), "{:?}", md);
         }
+    }
+
+    #[test]
+    fn html_output_is_stable_through_a_reparse(s in round_trip_soup()) {
+        // `to_html` writes a tree the parser builds again, so a second
+        // round trip changes nothing (#103: `<plaintext>` grew each time).
+        let once = parse(&s).to_html();
+        let twice = parse(&once).to_html();
+        prop_assert_eq!(&once, &twice, "{:?}", s);
     }
 
     #[test]
