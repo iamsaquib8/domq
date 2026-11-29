@@ -1339,6 +1339,59 @@ fn lint_files() {
 }
 
 #[test]
+fn lint_sarif() {
+    let dir = std::env::temp_dir().join(format!("domq-lint-sarif-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("site")).expect("mkdir");
+    std::fs::write(dir.join("site/a.html"), "<p>ok\n  <img>").expect("write");
+    let out = Command::new(env!("CARGO_BIN_EXE_domq"))
+        .args([
+            "lint",
+            "--format",
+            "sarif",
+            "--deny=implicitly-closed",
+            "site",
+        ])
+        .current_dir(&dir)
+        .output()
+        .expect("run domq");
+    let (stdout, stderr) = (
+        String::from_utf8(out.stdout).expect("utf8"),
+        String::from_utf8(out.stderr).expect("utf8"),
+    );
+    assert_eq!((out.status.code(), stderr.as_str()), (Some(1), ""));
+    assert!(
+        stdout.starts_with(concat!(
+            r#"{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","#,
+            r#""runs":[{"tool":{"driver":{"name":"domq","version":""#,
+            env!("CARGO_PKG_VERSION"),
+            r#"","informationUri":"https://github.com/iamsaquib8/domq","rules":[{"id":"img-alt","#
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with(concat!(
+            r#""columnKind":"unicodeCodePoints","results":["#,
+            r#"{"ruleId":"img-alt","ruleIndex":0,"level":"error","#,
+            r#""message":{"text":"<img> has no alt attribute (use alt=\"\" for a decorative image)"},"#,
+            r#""locations":[{"physicalLocation":{"artifactLocation":{"uri":"site/a.html"},"#,
+            r#""region":{"startLine":2,"startColumn":3}}}]},"#,
+            r#"{"ruleId":"implicitly-closed","ruleIndex":17,"level":"error","#,
+            r#""message":{"text":"<p> implicitly closed by the end of input"},"#,
+            r#""locations":[{"physicalLocation":{"artifactLocation":{"uri":"site/a.html"},"#,
+            r#""region":{"startLine":2,"startColumn":8}}}]}]}]}"#,
+            "\n"
+        )),
+        "{stdout}"
+    );
+    // A clean run is a valid log with no results.
+    let (out, err, code) = domq(&["lint", "--format=sarif", "--summary"], "<p>ok</p>");
+    assert_eq!(code, 0);
+    assert!(out.ends_with("\"results\":[]}]}\n"), "{out}");
+    assert_eq!(err, "0 errors, 0 warnings, 0 notes in 1 file\n");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn lint_directories_and_globs() {
     let dir = std::env::temp_dir().join(format!("domq-lint-dirs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -58,7 +58,8 @@ $ printf '<a href=/ aria-labelledby=nothere></a>\n<a href=#content>Skip</a>' | d
 ```
 
 `-q` hides notes; `--format json` prints a JSON array of
-`{file, line, column, level, rule, message}`.
+`{file, line, column, level, rule, message}`, and `--format sarif` a SARIF
+2.1.0 log (see [GitHub code scanning](#github-code-scanning)).
 
 ## Adopt it on an existing site
 
@@ -90,5 +91,35 @@ Turn the JSON report into annotations on the pull request's lines:
       | jq -r '.[] | "::\(if .level == "error" then "error" else "warning" end) file=\(.file),line=\(.line),col=\(.column)::\(.message) [\(.rule)]"'
 ```
 
-A reusable action and SARIF output are on the
+## GitHub code scanning
+
+`--format sarif` writes a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
+log. Upload it, and the findings show up as code scanning alerts in the
+repository's Security tab and as annotations on pull requests. File paths stay
+relative, so run `domq` from the repository root:
+
+```yaml
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # to upload the SARIF log
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo install --locked domq-cli
+      - name: Lint the built site
+        run: domq lint --format sarif public/ > domq-lint.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()   # upload the alerts even when lint fails the job
+        with:
+          sarif_file: domq-lint.sarif
+          category: domq-lint
+```
+
+Each result carries its rule, level (`--deny` and `--allow` apply), message,
+file and start line and column (counted in characters: the log says
+`"columnKind": "unicodeCodePoints"`).
+
+A reusable action is on the
 [roadmap](https://github.com/iamsaquib8/domq/blob/main/ROADMAP.md).
