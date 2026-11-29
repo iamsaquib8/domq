@@ -126,14 +126,27 @@ pub fn run(opts: &LintOptions) -> Outcome {
     // `--allow` / `--deny`: the last one for a rule wins.
     let levels: HashMap<&str, Option<Level>> = opts.levels.iter().copied().collect();
     let stdin = ["-".to_string()];
-    let files = if opts.files.is_empty() {
+    let args = if opts.files.is_empty() {
         &stdin[..]
     } else {
         &opts.files[..]
     };
-    let mut checked = Vec::new();
     let mut unreadable = 0;
-    for file in files {
+    let mut files = Vec::new();
+    for arg in args {
+        if arg == "-" {
+            files.push(arg.clone());
+            continue;
+        }
+        let expanded = crate::files::expand(arg);
+        for e in &expanded.errors {
+            warn!("domq: {e}");
+        }
+        unreadable += expanded.errors.len();
+        files.extend(expanded.files);
+    }
+    let mut checked = Vec::new();
+    for file in &files {
         let name = if file == "-" {
             "<stdin>"
         } else {
@@ -185,8 +198,8 @@ pub fn run(opts: &LintOptions) -> Outcome {
         let mut line = format!("{} in {}", counts.join(", "), plural(checked.len(), "file"));
         if unreadable > 0 {
             line.push_str(&format!(
-                "; {} could not be read",
-                plural(unreadable, "file")
+                "; {} could not be checked",
+                plural(unreadable, "input")
             ));
         }
         line

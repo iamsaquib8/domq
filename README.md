@@ -334,7 +334,7 @@ domq --csv 'table#prices' < report.html
 domq --meta < page.html
 
 # Lint HTML in CI (file:line:col, exit 1 on errors or warnings)
-domq lint public/**/*.html
+domq lint public/
 ```
 
 `domq lint` reports images without `alt`, empty links and buttons, duplicate ids,

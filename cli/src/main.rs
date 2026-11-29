@@ -13,6 +13,7 @@ macro_rules! warn {
 
 mod args;
 mod extract;
+mod files;
 mod json;
 mod lint;
 mod mcp;

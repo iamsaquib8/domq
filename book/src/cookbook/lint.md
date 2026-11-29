@@ -5,13 +5,22 @@ prints one line per finding, in the `file:line:col` format editors and CI
 problem matchers understand:
 
 ```console
-$ domq lint public/**/*.html
+$ domq lint public/
 public/post.html:96:34: error: <a> link has no text or accessible name [empty-link]
 public/post.html:290:13: warning: heading level skipped: <h4> after <h2> [heading-order]
+2 errors, 1 warning, 0 notes in 12 files
 ```
 
+A directory stands for every `.html` and `.htm` file in it, at any depth. A
+quoted glob pattern is expanded by `domq` itself, so `**` works without bash's
+`globstar` and on Windows too: `domq lint 'public/**/*.html'`, or
+`'docs/*/index.htm?'` (`*` and `?` match within a name, `**` any number of
+directories). Both skip names that start with a dot, unless the pattern spells
+the dot out, and check files in sorted order.
+
 It exits with 1 when it finds errors or warnings (notes never fail a run),
-and 2 on bad usage or an unreadable file.
+and 2 on bad usage, an unreadable file, or a directory or pattern without
+files.
 
 | Rule | Level | Finds |
 |---|---|---|
