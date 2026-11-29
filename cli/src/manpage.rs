@@ -439,7 +439,7 @@ mod tests {
         let format = &args::LINT_OPTIONS[0];
         assert_eq!(
             super::summary(args::LINT_HELP, format).as_deref(),
-            Some("text (default) or json")
+            Some("Output format")
         );
     }
 
