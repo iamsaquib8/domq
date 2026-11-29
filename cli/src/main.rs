@@ -12,11 +12,13 @@ macro_rules! warn {
 }
 
 mod args;
+mod completions;
 mod extract;
 mod files;
 mod hints;
 mod json;
 mod lint;
+mod manpage;
 mod mcp;
 mod pretty;
 
@@ -73,6 +75,8 @@ fn main() -> ExitCode {
             };
         }
         Ok(Command::Mcp) => return mcp::serve(),
+        Ok(Command::Completions(shell)) => return emit(None, &completions::script(shell)),
+        Ok(Command::Man) => return emit(None, &manpage::render()),
         Ok(Command::Help) => return emit(None, args::HELP),
         Ok(Command::LintHelp) => return emit(None, args::LINT_HELP),
         Ok(Command::McpHelp) => return emit(None, args::MCP_HELP),

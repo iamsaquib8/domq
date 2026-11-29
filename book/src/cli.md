@@ -27,6 +27,8 @@ USAGE:
     domq [OPTIONS] [SELECTOR]...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
+    domq completions SHELL           Print completions for bash, zsh, fish or powershell
+    domq man                         Print the man page (roff)
 
     Reads HTML from stdin (or --filename) and prints every element matching
     SELECTOR. Several SELECTOR arguments are joined with spaces. With no

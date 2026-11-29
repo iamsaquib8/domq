@@ -39,6 +39,17 @@ Apple Silicon) and Windows, plus a WASI build (`wasmtime domq.wasm …`), are
 attached to every [GitHub release](https://github.com/iamsaquib8/domq/releases)
 with a `SHA256SUMS` file.
 
+Homebrew installs shell completions and the man page. Elsewhere, the binary
+prints them:
+
+```sh
+source <(domq completions bash)                # bash, e.g. in ~/.bashrc
+domq completions zsh > ~/.zfunc/_domq          # zsh: a directory on $fpath
+domq completions fish > ~/.config/fish/completions/domq.fish
+domq completions powershell | Out-String | Invoke-Expression   # in $PROFILE
+domq man > /usr/local/share/man/man1/domq.1    # then: man domq
+```
+
 ## JavaScript and WebAssembly
 
 ```sh
