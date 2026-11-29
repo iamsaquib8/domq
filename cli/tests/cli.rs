@@ -1754,3 +1754,175 @@ fn book_cli_page_matches_help() {
         );
     }
 }
+
+// --- completions and man page ------------------------------------------------
+
+/// The `--flag` words in a help text.
+fn long_flags(help: &str) -> Vec<String> {
+    let mut flags: Vec<String> = help
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|w| w.starts_with("--") && w.len() > 2)
+        .map(String::from)
+        .collect();
+    flags.sort();
+    flags.dedup();
+    flags
+}
+
+/// A fresh scratch directory for one test.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("domq-cli-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    dir
+}
+
+#[test]
+fn completions_cover_every_flag_in_the_help() {
+    let main = long_flags(&ok(&["--help"], ""));
+    let lint = long_flags(&ok(&["lint", "--help"], ""));
+    assert!(main.len() > 20 && lint.len() >= 4, "{main:?} {lint:?}");
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let script = ok(&["completions", shell], "");
+        for flag in main.iter().chain(&lint) {
+            let spelled = match shell {
+                "fish" => format!("-l {}", &flag[2..]),
+                _ => flag.clone(),
+            };
+            assert!(script.contains(&spelled), "{shell}: {spelled}");
+        }
+        for word in [
+            "lint",
+            "mcp",
+            "completions",
+            "man",
+            "windows-1252",
+            "reference",
+        ] {
+            assert!(script.contains(word), "{shell}: {word}");
+        }
+    }
+    // Homebrew's generate_completions_from_executable asks for `pwsh`.
+    assert_eq!(
+        ok(&["completions", "pwsh"], ""),
+        ok(&["completions", "powershell"], "")
+    );
+    for (args, message) in [
+        (&["completions"][..], "domq completions needs a SHELL"),
+        (
+            &["completions", "zhs"],
+            "unknown shell 'zhs' (domq completions supports bash, zsh, fish or powershell; did you mean 'zsh'?)",
+        ),
+        (&["completions", "bash", "zsh"], "unexpected argument 'zsh'"),
+        (&["man", "domq"], "unexpected argument 'domq'"),
+    ] {
+        let err = usage_error(args, "");
+        assert!(err.contains(message), "{args:?}: {err}");
+    }
+    assert!(ok(&["completions", "--help"], "").contains("domq completions SHELL"));
+}
+
+#[test]
+fn bash_completion_completes() {
+    let dir = scratch("bash");
+    let script = dir.join("domq.bash");
+    std::fs::write(&script, ok(&["completions", "bash"], "")).expect("write");
+    let probe = format!(
+        r#"source '{}'
+c() {{ COMP_WORDS=("$@"); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); COMPREPLY=(); _domq; echo "${{COMPREPLY[*]}}"; }}
+c domq --mar
+c domq --encoding u
+c domq --encoding = utf-16
+c domq l
+c domq -t --markdown-links r
+c domq lint --fo
+c domq lint --format j
+c domq completions z
+c domq mcp --h
+c domq -a h
+"#,
+        script.display()
+    );
+    let out = Command::new("bash").args(["-c", &probe]).output();
+    std::fs::remove_dir_all(&dir).ok();
+    let Ok(out) = out else {
+        return; // No bash here.
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "--markdown --markdown-links --markdown-images --markdown-drop-data-uris\n\
+         utf-8 utf-16le utf-16be\n\
+         utf-16le utf-16be\n\
+         lint\n\
+         reference\n\
+         --format\n\
+         json\n\
+         zsh\n\
+         --help\n\
+         \n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn completion_scripts_parse() {
+    let dir = scratch("shells");
+    // Each shell's own syntax check, where that shell is installed.
+    for (shell, file, check) in [
+        ("zsh", "_domq", &["zsh", "-n"][..]),
+        ("fish", "domq.fish", &["fish", "--no-execute"]),
+        ("bash", "domq.bash", &["bash", "-n"]),
+    ] {
+        let path = dir.join(file);
+        std::fs::write(&path, ok(&["completions", shell], "")).expect("write");
+        let Ok(out) = Command::new(check[0]).args(&check[1..]).arg(&path).output() else {
+            continue;
+        };
+        assert!(
+            out.status.success(),
+            "{shell}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let path = dir.join("domq.ps1");
+    std::fs::write(&path, ok(&["completions", "powershell"], "")).expect("write");
+    let parse = format!(
+        "$e = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); if ($e) {{ $e | ForEach-Object {{ $_.ToString() }}; exit 1 }}",
+        path.display()
+    );
+    let out = Command::new("pwsh")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &parse])
+        .output();
+    std::fs::remove_dir_all(&dir).ok();
+    if let Ok(out) = out {
+        assert!(
+            out.status.success(),
+            "powershell: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn man_page_is_the_help_in_roff() {
+    let page = ok(&["man"], "");
+    assert!(page.contains("\n.TH DOMQ 1 \"\" \"domq "), "{page}");
+    for flag in long_flags(&ok(&["--help"], ""))
+        .into_iter()
+        .chain(long_flags(&ok(&["lint", "--help"], "")))
+    {
+        let roff = flag.replace('-', "\\-");
+        assert!(page.contains(&roff), "{roff}");
+    }
+    for section in [
+        "SYNOPSIS",
+        "EXAMPLES",
+        "EXIT CODES",
+        "DOMQ LINT",
+        "DOMQ MCP",
+    ] {
+        assert!(page.contains(&format!(".SH \"{section}\"")), "{section}");
+    }
+    assert!(ok(&["man", "--help"], "").contains("domq man"));
+}

@@ -16,6 +16,8 @@ USAGE:
     domq [OPTIONS] [SELECTOR]...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
+    domq completions SHELL           Print completions for bash, zsh, fish or powershell
+    domq man                         Print the man page (roff)
 
     Reads HTML from stdin (or --filename) and prints every element matching
     SELECTOR. Several SELECTOR arguments are joined with spaces. With no
@@ -331,6 +333,8 @@ pub enum Command {
     Run(Box<Options>),
     Lint(LintOptions),
     Mcp,
+    Completions(Shell),
+    Man,
     Help,
     LintHelp,
     McpHelp,
@@ -420,6 +424,8 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
     match args.first().map(String::as_str) {
         Some("lint") => return parse_lint(args.into_iter().skip(1)),
         Some("mcp") => return parse_mcp(args.into_iter().skip(1)),
+        Some("completions") => return parse_completions(args.into_iter().skip(1)),
+        Some("man") => return parse_man(args.into_iter().skip(1)),
         _ => {}
     }
 
@@ -583,6 +589,70 @@ fn parse_mcp(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError
     }
 }
 
+/// A shell `domq completions` writes a script for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+    Powershell,
+}
+
+/// The shells, by the names `domq completions` takes (`pwsh` is what
+/// Homebrew's `generate_completions_from_executable` passes for PowerShell).
+const SHELLS: &[(&str, Shell)] = &[
+    ("bash", Shell::Bash),
+    ("zsh", Shell::Zsh),
+    ("fish", Shell::Fish),
+    ("powershell", Shell::Powershell),
+    ("pwsh", Shell::Powershell),
+];
+
+/// The shell names `domq completions` documents.
+pub(crate) const SHELL_NAMES: &[&str] = &["bash", "zsh", "fish", "powershell"];
+
+/// Parse the arguments after `completions`: one SHELL.
+fn parse_completions(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError> {
+    let shells = "bash, zsh, fish or powershell";
+    let shell = match args.next().as_deref() {
+        None => {
+            return Err(ArgError::new(format!(
+                "domq completions needs a SHELL: {shells}"
+            )));
+        }
+        Some("-h" | "--help") => return Ok(Command::Help),
+        Some(name) => match SHELLS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            Some(&(_, shell)) => shell,
+            None => {
+                let hint = match closest(name, SHELL_NAMES.iter().copied()) {
+                    Some(shell) => format!("; did you mean '{shell}'?"),
+                    None => String::new(),
+                };
+                return Err(ArgError::new(format!(
+                    "unknown shell '{name}' (domq completions supports {shells}{hint})"
+                )));
+            }
+        },
+    };
+    match args.next() {
+        None => Ok(Command::Completions(shell)),
+        Some(arg) => Err(ArgError::new(format!(
+            "unexpected argument '{arg}' (domq completions takes one SHELL)"
+        ))),
+    }
+}
+
+/// Parse the arguments after `man`: none.
+fn parse_man(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError> {
+    match args.next().as_deref() {
+        None => Ok(Command::Man),
+        Some("-h" | "--help") => Ok(Command::Help),
+        Some(arg) => Err(ArgError::new(format!(
+            "unexpected argument '{arg}' (domq man takes no options)"
+        ))),
+    }
+}
+
 /// Reject flag combinations that have no sensible meaning.
 fn validate(opts: &mut Options) -> Result<(), ArgError> {
     let err = |msg: String| Err(ArgError::new(msg));
@@ -653,6 +723,24 @@ pub(crate) struct Opt {
     /// The value's name in the help (`NAME` in `--attribute <NAME>`), for an
     /// option that takes one.
     pub value: Option<&'static str>,
+    /// The values it accepts, when that is a fixed set.
+    pub choices: &'static [&'static str],
+    /// Whether it may be given more than once.
+    pub repeatable: bool,
+}
+
+impl Opt {
+    /// Whether its value names a file.
+    pub fn takes_file(&self) -> bool {
+        self.value == Some("FILE")
+    }
+
+    const fn repeatable(self) -> Opt {
+        Opt {
+            repeatable: true,
+            ..self
+        }
+    }
 }
 
 const fn switch(long: &'static str, short: Option<char>) -> Opt {
@@ -660,6 +748,8 @@ const fn switch(long: &'static str, short: Option<char>) -> Opt {
         long,
         short,
         value: None,
+        choices: &[],
+        repeatable: false,
     }
 }
 
@@ -668,8 +758,23 @@ const fn valued(long: &'static str, short: Option<char>, value: &'static str) ->
         long,
         short,
         value: Some(value),
+        choices: &[],
+        repeatable: false,
     }
 }
+
+const fn choice(long: &'static str, value: &'static str, choices: &'static [&'static str]) -> Opt {
+    Opt {
+        long,
+        short: None,
+        value: Some(value),
+        choices,
+        repeatable: false,
+    }
+}
+
+/// The encodings `--encoding` documents (it also takes their aliases).
+const ENCODINGS: &[&str] = &["utf-8", "utf-16le", "utf-16be", "windows-1252"];
 
 /// Every option of the main command, in `--help` order.
 const FLAGS: &[(Flag, Opt)] = &[
@@ -687,26 +792,39 @@ const FLAGS: &[(Flag, Opt)] = &[
         switch("ignore-whitespace", Some('w')),
     ),
     (Flag::ExitStatus, switch("exit-status", None)),
-    (Flag::MarkdownLinks, valued("markdown-links", None, "STYLE")),
+    (
+        Flag::MarkdownLinks,
+        choice(
+            "markdown-links",
+            "STYLE",
+            &["inline", "reference", "footer"],
+        ),
+    ),
     (
         Flag::MarkdownImages,
-        valued("markdown-images", None, "STYLE"),
+        choice("markdown-images", "STYLE", &["keep", "alt", "drop"]),
     ),
     (
         Flag::MarkdownDropDataUris,
         switch("markdown-drop-data-uris", None),
     ),
-    (Flag::Extract, valued("extract", Some('e'), "NAME=SPEC")),
+    (
+        Flag::Extract,
+        valued("extract", Some('e'), "NAME=SPEC").repeatable(),
+    ),
     (Flag::Links, switch("links", None)),
     (Flag::Meta, switch("meta", None)),
     (Flag::Outline, switch("outline", None)),
-    (Flag::Remove, valued("remove-nodes", Some('r'), "SEL")),
+    (
+        Flag::Remove,
+        valued("remove-nodes", Some('r'), "SEL").repeatable(),
+    ),
     (Flag::Main, switch("main", None)),
     (Flag::Base, valued("base", Some('b'), "URL")),
     (Flag::DetectBase, switch("detect-base", Some('B'))),
     (Flag::Filename, valued("filename", Some('f'), "FILE")),
     (Flag::Output, valued("output", Some('o'), "FILE")),
-    (Flag::Encoding, valued("encoding", None, "LABEL")),
+    (Flag::Encoding, choice("encoding", "LABEL", ENCODINGS)),
     (Flag::Help, switch("help", Some('h'))),
     (Flag::Version, switch("version", Some('V'))),
 ];
@@ -716,14 +834,25 @@ const ALIASES: &[(&str, &str)] = &[("remove", "remove-nodes"), ("file", "filenam
 
 /// Every option of `domq lint`, in `domq lint --help` order.
 pub(crate) const LINT_OPTIONS: &[Opt] = &[
-    valued("format", None, "FORMAT"),
+    choice("format", "FORMAT", &["text", "json"]),
     switch("quiet", Some('q')),
-    valued("encoding", None, "LABEL"),
+    choice("encoding", "LABEL", ENCODINGS),
     switch("help", Some('h')),
 ];
 
-/// The subcommands, each only recognised as the first argument.
-pub(crate) const SUBCOMMANDS: &[&str] = &["lint", "mcp"];
+/// The subcommands, each only recognised as the first argument, with what
+/// they do.
+pub(crate) const SUBCOMMANDS: &[(&str, &str)] = &[
+    ("lint", "Check HTML for accessibility and markup problems"),
+    ("mcp", "Run an MCP server for AI agents, over stdio"),
+    ("completions", "Print a shell completion script"),
+    ("man", "Print the man page"),
+];
+
+/// The subcommands' names.
+fn subcommands() -> impl Iterator<Item = &'static str> {
+    SUBCOMMANDS.iter().map(|&(name, _)| name)
+}
 
 /// The main command's options.
 pub(crate) fn main_options() -> impl Iterator<Item = &'static Opt> {
@@ -791,7 +920,7 @@ fn did_you_mean(name: &str, options: &[&'static str]) -> String {
 
 /// The error for an unknown long option of the main command.
 fn unknown_long(name: &str) -> ArgError {
-    let hint = match SUBCOMMANDS.iter().find(|&&cmd| cmd == name) {
+    let hint = match subcommands().find(|&cmd| cmd == name) {
         Some(cmd) => format!(" (did you mean 'domq {cmd}'?)"),
         None => {
             let longs: Vec<&'static str> = main_options().map(|o| o.long).collect();
@@ -802,7 +931,8 @@ fn unknown_long(name: &str) -> ArgError {
 }
 
 /// Element names that are one typo away from a subcommand, so a selector,
-/// not a misspelt `domq lint` (`link`) or `domq mcp` (`map`).
+/// not a misspelt `domq lint` (`link`), `domq mcp` (`map`) or `domq man`
+/// (`main`).
 const NEAR_SUBCOMMANDS: &[&str] = &["link", "line", "map", "main"];
 
 /// The subcommand that a first argument (which is not one) looks like a
@@ -811,7 +941,7 @@ fn subcommand_typo(first: &str) -> Option<&'static str> {
     if NEAR_SUBCOMMANDS.contains(&first) {
         return None;
     }
-    closest(first, SUBCOMMANDS.iter().copied())
+    closest(first, subcommands())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

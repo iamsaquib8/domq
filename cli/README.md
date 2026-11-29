@@ -18,6 +18,12 @@ Prebuilt binaries for Linux (x86_64, arm64), macOS (Intel, Apple Silicon) and
 Windows, plus a WASI build (`wasmtime domq.wasm …`), are attached to every
 [GitHub release](https://github.com/iamsaquib8/domq/releases).
 
+Homebrew installs shell completions and the man page; elsewhere, `domq
+completions bash|zsh|fish|powershell` prints a completion script
+(`source <(domq completions bash)`) and `domq man` prints the `domq(1)` man
+page as roff (`domq man > ~/.local/share/man/man1/domq.1`). Both are made
+from the binary's own option table, so they always match its version.
+
 ## Examples
 
 ```sh
