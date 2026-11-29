@@ -88,6 +88,28 @@ fn entities_decoded_in_text_but_not_in_script() {
 }
 
 #[test]
+fn own_text_is_the_direct_text_children_only() {
+    let dom = parse(
+        "<ul><li>Price <span>$9 <b>off</b></span>\n  &amp; more<!-- c --><i>x</i>!</li>\
+         <li><span>only nested</span></li><li></li></ul>",
+    );
+    let items: Vec<_> = dom.find_by_tag("li").collect();
+    // Entity-decoded, whitespace as written, child elements and comments skipped.
+    assert_eq!(items[0].own_text(), "Price \n  & more!");
+    assert_eq!(items[0].text_content(), "Price $9 off\n  & morex!");
+    assert_eq!(items[1].own_text(), "");
+    assert_eq!(items[2].own_text(), "");
+    // A text node's own text is itself; a comment has none.
+    let price = items[0].first_child().unwrap();
+    assert_eq!(price.own_text(), "Price ");
+    let comment = items[0].children().find(|c| c.comment().is_some()).unwrap();
+    assert_eq!(comment.own_text(), "");
+    // Raw text elements keep their text verbatim.
+    let dom = parse("<script>if (a < b) x('&amp;')</script>");
+    assert_eq!(dom.root().unwrap().own_text(), "if (a < b) x('&amp;')");
+}
+
+#[test]
 fn implicit_close_p_and_li() {
     let dom = parse("<ul><li>a<li>b</ul><p>x<p>y");
     assert_eq!(dom.find_by_tag("li").count(), 2);

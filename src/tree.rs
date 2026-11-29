@@ -668,6 +668,26 @@ impl<'a> NodeRef<'a> {
         out
     }
 
+    /// The text of this node's direct text children only, concatenated in
+    /// order (entity-decoded, whitespace as written): what is left of
+    /// [`text_content`](Self::text_content) without the text inside child
+    /// elements. Comments are skipped. For a text node, its own text.
+    ///
+    /// ```
+    /// let dom = domq::parse("<li>Price <span>$9</span> each<!-- sale --></li>");
+    /// let li = dom.root().unwrap();
+    /// assert_eq!(li.own_text(), "Price  each");
+    /// assert_eq!(li.text_content(), "Price $9 each");
+    /// assert_eq!(li.first_child().unwrap().own_text(), "Price ");
+    /// ```
+    pub fn own_text(&self) -> String {
+        let mut out = String::from(self.text().unwrap_or(""));
+        for child in self.children() {
+            out.push_str(child.text().unwrap_or(""));
+        }
+        out
+    }
+
     // --- traversal -------------------------------------------------------
 
     /// This node's parent, if any.

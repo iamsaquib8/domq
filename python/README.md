@@ -299,7 +299,8 @@ byte 1`). Supported: type, `.class`, `#id`, `*`, attribute selectors
 (`[a]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`, `i` flag), all four combinators,
 `:nth-child()`/`:nth-of-type()` and friends, `:first-child`, `:only-child`,
 `:empty`, `:root`, `:scope`, `:not()`, `:is()`, `:where()`, `:has()`,
-`:contains()`, `:checked`, `:disabled`, … — see the
+`:contains()` (with an `i` flag after a quoted string: `:contains("sale" i)`),
+`:checked`, `:disabled`, … — see the
 [main README](https://github.com/iamsaquib8/domq#readme) for the full list.
 
 Elements keep their document alive, compare equal when they are the same node,
