@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::fmt;
 
 use crate::extract::Field;
+use crate::lint::Level;
 
 pub const HELP: &str = "\
 domq — query HTML with CSS selectors
@@ -151,6 +152,10 @@ USAGE:
 
         FILE:LINE:COLUMN: LEVEL: MESSAGE [RULE]
 
+    When anything was reported, a summary follows on stderr:
+
+        2 errors, 1 warning, 0 notes in 4 files
+
 RULES:
     img-alt             error    <img> without alt (alt=\"\" marks a decorative
                                  image; aria-label, title or role=presentation
@@ -166,7 +171,7 @@ RULES:
     mismatched-end-tag  warning  an end tag that also closed such elements
                                  (<b><i>x</b>)
     stray-end-tag, unterminated-tag, unterminated-comment, unterminated-cdata,
-    unexpected-eof, bogus-comment
+    unexpected-eof, bogus-comment, unexpected-equals-sign, parse-error
                         warning  other markup the parser had to recover from
     implicitly-closed   note     an omitted optional end tag (</li>, </p>,
                                  </td>, ...): valid HTML
@@ -184,12 +189,19 @@ OPTIONS:
         --format <FORMAT>       text (default) or json: one JSON array of
                                 {file, line, column, level, rule, message}
     -q, --quiet                 Do not print notes
+        --allow <RULE>          Do not report RULE (repeatable; or a comma-
+                                separated list of rules)
+        --deny <RULE>           Report RULE as an error, so that it fails the
+                                run (repeatable; or a comma-separated list);
+                                the last --allow or --deny of a rule wins
+        --summary               Print the summary in every format, also when
+                                nothing is found
         --encoding <LABEL>      Decode the input as LABEL (see 'domq --help')
     -h, --help                  Print this help
 
 EXIT CODES:
     0  no errors or warnings (notes do not count)
-    1  errors or warnings found
+    1  errors or warnings found (after --allow and --deny)
     2  bad usage, or a FILE could not be read
 ";
 
@@ -270,14 +282,27 @@ impl Options {
     }
 }
 
+/// `domq lint` report formats.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum LintFormat {
+    #[default]
+    Text,
+    Json,
+}
+
 /// `domq lint` options.
 #[derive(Debug, Default)]
 pub struct LintOptions {
     /// Files to check; empty = stdin.
     pub files: Vec<String>,
-    pub json: bool,
+    pub format: LintFormat,
     /// Leave out notes.
     pub quiet: bool,
+    /// Rule levels from `--allow` (`None`: not reported) and `--deny`
+    /// (`Some(Level::Error)`), in order: the last one for a rule wins.
+    pub levels: Vec<(&'static str, Option<Level>)>,
+    /// Print the summary line in every format, also when nothing is found.
+    pub summary: bool,
     pub encoding: Option<String>,
 }
 
@@ -419,9 +444,18 @@ fn parse_lint(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
         match name {
             "-h" | "--help" => return Ok(Command::LintHelp),
             "-q" | "--quiet" if inline.is_none() => opts.quiet = true,
+            "--summary" if inline.is_none() => opts.summary = true,
+            "--allow" | "--deny" => {
+                let level = (name == "--deny").then_some(Level::Error);
+                for rule in value(inline)?.split(',').map(str::trim) {
+                    let rule = crate::lint::rule(rule)
+                        .ok_or_else(|| ArgError::lint(format!("unknown lint rule '{rule}'")))?;
+                    opts.levels.push((rule, level));
+                }
+            }
             "--format" => match value(inline)?.as_str() {
-                "text" => opts.json = false,
-                "json" => opts.json = true,
+                "text" => opts.format = LintFormat::Text,
+                "json" => opts.format = LintFormat::Json,
                 other => {
                     return Err(ArgError::lint(format!(
                         "--format must be 'text' or 'json', not '{other}'"
@@ -890,15 +924,41 @@ mod tests {
         ]) else {
             panic!("not lint");
         };
-        assert!(o.quiet && o.json);
+        assert!(o.quiet && !o.summary);
+        assert_eq!(o.format, LintFormat::Json);
         assert_eq!(o.files, ["a.html", "-", "-b.html"]);
         assert_eq!(o.encoding.as_deref(), Some("latin1"));
+        assert!(o.levels.is_empty());
         assert!(matches!(try_run(&["lint", "-h"]), Ok(Command::LintHelp)));
+        let Ok(Command::Lint(o)) = try_run(&[
+            "lint",
+            "--allow",
+            "heading-order",
+            "--deny=implicitly-closed, img-alt",
+            "--allow=img-alt",
+            "--summary",
+        ]) else {
+            panic!("not lint");
+        };
+        assert_eq!(
+            o.levels,
+            [
+                ("heading-order", None),
+                ("implicitly-closed", Some(Level::Error)),
+                ("img-alt", Some(Level::Error)),
+                ("img-alt", None),
+            ]
+        );
+        assert!(o.summary && o.files.is_empty());
         for bad in [
             &["lint", "--format", "xml"][..],
             &["lint", "-x"],
             &["lint", "--encoding"],
             &["lint", "--encoding", "bogus"],
+            &["lint", "--allow", "no-such-rule"],
+            &["lint", "--deny", "img-alt,"],
+            &["lint", "--deny"],
+            &["lint", "--summary=yes"],
         ] {
             assert_eq!(
                 try_run(bad).map(|_| ()).map_err(|e| e.help),

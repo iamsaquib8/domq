@@ -131,6 +131,10 @@ USAGE:
 
         FILE:LINE:COLUMN: LEVEL: MESSAGE [RULE]
 
+    When anything was reported, a summary follows on stderr:
+
+        2 errors, 1 warning, 0 notes in 4 files
+
 RULES:
     img-alt             error    <img> without alt (alt="" marks a decorative
                                  image; aria-label, title or role=presentation
@@ -146,7 +150,7 @@ RULES:
     mismatched-end-tag  warning  an end tag that also closed such elements
                                  (<b><i>x</b>)
     stray-end-tag, unterminated-tag, unterminated-comment, unterminated-cdata,
-    unexpected-eof, bogus-comment
+    unexpected-eof, bogus-comment, unexpected-equals-sign, parse-error
                         warning  other markup the parser had to recover from
     implicitly-closed   note     an omitted optional end tag (</li>, </p>,
                                  </td>, ...): valid HTML
@@ -164,12 +168,19 @@ OPTIONS:
         --format <FORMAT>       text (default) or json: one JSON array of
                                 {file, line, column, level, rule, message}
     -q, --quiet                 Do not print notes
+        --allow <RULE>          Do not report RULE (repeatable; or a comma-
+                                separated list of rules)
+        --deny <RULE>           Report RULE as an error, so that it fails the
+                                run (repeatable; or a comma-separated list);
+                                the last --allow or --deny of a rule wins
+        --summary               Print the summary in every format, also when
+                                nothing is found
         --encoding <LABEL>      Decode the input as LABEL (see 'domq --help')
     -h, --help                  Print this help
 
 EXIT CODES:
     0  no errors or warnings (notes do not count)
-    1  errors or warnings found
+    1  errors or warnings found (after --allow and --deny)
     2  bad usage, or a FILE could not be read
 ```
 

@@ -17,7 +17,7 @@ use std::ops::Range;
 
 use domq::{Dom, ErrorKind, LineIndex, NodeRef, ParseError};
 
-use crate::args::LintOptions;
+use crate::args::{LintFormat, LintOptions};
 use crate::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,34 @@ impl Level {
             Level::Note => "note",
         }
     }
+}
+
+/// Every rule [`check`] can report, in the order `domq lint --help` lists
+/// them.
+pub const RULES: &[&str] = &[
+    "img-alt",
+    "empty-link",
+    "empty-button",
+    "duplicate-id",
+    "heading-order",
+    "unclosed-element",
+    "mismatched-end-tag",
+    "stray-end-tag",
+    "unterminated-tag",
+    "unterminated-comment",
+    "unterminated-cdata",
+    "unexpected-eof",
+    "bogus-comment",
+    "unexpected-equals-sign",
+    "parse-error",
+    "implicitly-closed",
+    "unknown-entity",
+    "missing-semicolon",
+];
+
+/// The rule called `name`, as a `'static` name.
+pub fn rule(name: &str) -> Option<&'static str> {
+    RULES.iter().copied().find(|&r| r == name)
 }
 
 /// A finding with its position resolved.
@@ -76,16 +104,33 @@ impl Raw {
     }
 }
 
-/// Lint every input; returns the report and the exit code.
-pub fn run(opts: &LintOptions) -> (String, u8) {
+/// What a lint run prints, and its exit code.
+pub struct Outcome {
+    /// The report, for stdout.
+    pub report: String,
+    /// The summary line, for stderr once the report is out.
+    pub summary: Option<String>,
+    pub code: u8,
+}
+
+/// The findings in one input, as reported.
+struct Checked {
+    name: String,
+    findings: Vec<Finding>,
+}
+
+/// Lint every input.
+pub fn run(opts: &LintOptions) -> Outcome {
+    // `--allow` / `--deny`: the last one for a rule wins.
+    let levels: HashMap<&str, Option<Level>> = opts.levels.iter().copied().collect();
     let stdin = ["-".to_string()];
     let files = if opts.files.is_empty() {
         &stdin[..]
     } else {
         &opts.files[..]
     };
-    let (mut text, mut objects) = (String::new(), Vec::new());
-    let (mut failed, mut unreadable) = (false, false);
+    let mut checked = Vec::new();
+    let mut unreadable = 0;
     for file in files {
         let name = if file == "-" {
             "<stdin>"
@@ -96,47 +141,110 @@ pub fn run(opts: &LintOptions) -> (String, u8) {
             Ok(html) => html,
             Err(e) => {
                 warn!("domq: {e}");
-                unreadable = true;
+                unreadable += 1;
                 continue;
             }
         };
-        for f in check(&html) {
-            if opts.quiet && f.level == Level::Note {
-                continue;
-            }
-            failed |= f.level != Level::Note;
-            if opts.json {
-                let mut obj = json::Object::default();
-                obj.field("file", &json::string(name))
-                    .field("line", &f.line.to_string())
-                    .field("column", &f.column.to_string())
-                    .field("level", &json::string(f.level.as_str()))
-                    .field("rule", &json::string(f.rule))
-                    .field("message", &json::string(&f.message));
-                objects.push(obj.finish());
-            } else {
-                text.push_str(&format!(
-                    "{name}:{}:{}: {}: {} [{}]\n",
-                    f.line,
-                    f.column,
-                    f.level.as_str(),
-                    f.message,
-                    f.rule
-                ));
-            }
+        let findings = check(&html)
+            .into_iter()
+            .filter_map(|mut f| {
+                f.level = levels.get(f.rule).copied().unwrap_or(Some(f.level))?;
+                (!opts.quiet || f.level != Level::Note).then_some(f)
+            })
+            .collect();
+        checked.push(Checked {
+            name: name.to_string(),
+            findings,
+        });
+    }
+
+    let count = |level| {
+        checked
+            .iter()
+            .flat_map(|c| &c.findings)
+            .filter(|f| f.level == level)
+            .count()
+    };
+    let (errors, warnings, notes) = (
+        count(Level::Error),
+        count(Level::Warning),
+        count(Level::Note),
+    );
+    let report = match opts.format {
+        LintFormat::Text => text_report(&checked),
+        LintFormat::Json => json_report(&checked),
+    };
+    let reported = errors + warnings + notes + unreadable > 0;
+    let summary = (opts.summary || (opts.format == LintFormat::Text && reported)).then(|| {
+        let mut counts = vec![plural(errors, "error"), plural(warnings, "warning")];
+        if !opts.quiet {
+            counts.push(plural(notes, "note"));
         }
-    }
-    if opts.json {
-        text = format!("{}\n", json::array(objects));
-    }
-    let code = if unreadable {
+        let mut line = format!("{} in {}", counts.join(", "), plural(checked.len(), "file"));
+        if unreadable > 0 {
+            line.push_str(&format!(
+                "; {} could not be read",
+                plural(unreadable, "file")
+            ));
+        }
+        line
+    });
+    let code = if unreadable > 0 {
         2
-    } else if failed {
+    } else if errors + warnings > 0 {
         1
     } else {
         0
     };
-    (text, code)
+    Outcome {
+        report,
+        summary,
+        code,
+    }
+}
+
+/// `n` and `word`, plural unless `n` is 1.
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{n} {word}s")
+    }
+}
+
+/// One `FILE:LINE:COLUMN: LEVEL: MESSAGE [RULE]` line per finding.
+fn text_report(checked: &[Checked]) -> String {
+    let mut text = String::new();
+    for Checked { name, findings } in checked {
+        for f in findings {
+            text.push_str(&format!(
+                "{name}:{}:{}: {}: {} [{}]\n",
+                f.line,
+                f.column,
+                f.level.as_str(),
+                f.message,
+                f.rule
+            ));
+        }
+    }
+    text
+}
+
+/// One JSON array of `{file, line, column, level, rule, message}`.
+fn json_report(checked: &[Checked]) -> String {
+    let objects = checked.iter().flat_map(|Checked { name, findings }| {
+        findings.iter().map(move |f| {
+            let mut obj = json::Object::default();
+            obj.field("file", &json::string(name))
+                .field("line", &f.line.to_string())
+                .field("column", &f.column.to_string())
+                .field("level", &json::string(f.level.as_str()))
+                .field("rule", &json::string(f.rule))
+                .field("message", &json::string(&f.message));
+            obj.finish()
+        })
+    });
+    format!("{}\n", json::array(objects))
 }
 
 /// Every finding in `src`, in document order.
@@ -1017,6 +1125,31 @@ mod tests {
             let _ = check(&html[..end]);
         }
         let _ = check(html);
+    }
+
+    #[test]
+    fn rules_are_registered_and_documented() {
+        let html = "<!doctype html>\r<html><body><h3 id=a>é<a href=x><img></a>\n<div id=a>\
+                    <b><i>&bogus;</b><table><tr><td>1<td></table><!-- c --><svg><path/>\
+                    </div></p><button><input type=button value=''><h1>x<h2>y</h2><!x>\
+                    <h4>z</h4><p =x>&copy 2026<input type=image><![CDATA[x<div><x";
+        let mut seen: Vec<&str> = (0..=html.len())
+            .filter_map(|end| html.get(..end))
+            .flat_map(check)
+            .map(|f| f.rule)
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        for name in &seen {
+            assert!(rule(name).is_some(), "{name} is not in RULES");
+        }
+        // All occur above but the catch-all `parse-error` and
+        // `unexpected-eof`, which the parser does not report today.
+        assert_eq!(seen.len(), RULES.len() - 2, "{seen:?}");
+        for (i, name) in RULES.iter().enumerate() {
+            assert!(crate::args::LINT_HELP.contains(name), "{name}");
+            assert!(!RULES[..i].contains(name), "{name} is listed twice");
+        }
     }
 
     #[test]

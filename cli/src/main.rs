@@ -49,9 +49,14 @@ fn main() -> ExitCode {
     let opts = match args::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(opts)) => opts,
         Ok(Command::Lint(opts)) => {
-            let (report, code) = lint::run(&opts);
-            return match write_output(None, &report) {
-                Ok(()) => ExitCode::from(code),
+            let outcome = lint::run(&opts);
+            return match write_output(None, &outcome.report) {
+                Ok(()) => {
+                    if let Some(summary) = &outcome.summary {
+                        warn!("{summary}");
+                    }
+                    ExitCode::from(outcome.code)
+                }
                 Err(e) => {
                     warn!("domq: {e}");
                     ExitCode::from(2)
