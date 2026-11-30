@@ -607,6 +607,15 @@ budget (a result from a page over it covers what fits, and says so with a
 note and `input_truncated: true`), and `--max-output-bytes` (`1M`) turns a
 larger result into an error that asks for less.
 
+Over HTTP: `domq mcp --http 8808` serves the same tools over MCP's
+Streamable HTTP transport at `http://127.0.0.1:8808/mcp` (stateless, JSON
+responses), and `domq serve [ADDR]` offers them as plain REST endpoints
+(`POST /markdown`, `/extract`, …; the arguments as a JSON body, or the HTML
+as the body and the arguments in the query). Both bind to 127.0.0.1 unless
+told otherwise, refuse web pages from other origins and other `Host` names
+(DNS rebinding), and limit request size and time. There is no
+authentication: see `domq serve --help`.
+
 The server speaks MCP 2026-07-28 (per-request `_meta`, `server/discover`) and
 the handshake-based revisions 2025-11-25, 2025-06-18, 2025-03-26 and
 2024-11-05, on the same connection. To query an element named `<mcp>`, write

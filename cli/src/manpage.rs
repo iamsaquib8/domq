@@ -376,7 +376,7 @@ pub fn render() -> String {
     let subcommands = args::FILE_SUBCOMMANDS
         .iter()
         .map(|&(name, help, _)| (name, help))
-        .chain([("mcp", args::MCP_HELP)]);
+        .chain([("mcp", args::MCP_HELP), ("serve", args::SERVE_HELP)]);
     for (name, help) in subcommands {
         roff.heading("SH", &format!("DOMQ {}", name.to_ascii_uppercase()));
         roff.paragraph(&format!("{}.", capitalised(tagline(help))));
@@ -419,6 +419,7 @@ mod tests {
         for (help, options) in [
             (args::HELP, args::main_options().collect::<Vec<_>>()),
             (args::MCP_HELP, args::MCP_OPTIONS.iter().collect()),
+            (args::SERVE_HELP, args::SERVE_OPTIONS.iter().collect()),
         ]
         .into_iter()
         .chain(subcommands)
@@ -490,6 +491,7 @@ mod tests {
         for opt in args::main_options()
             .chain(subcommand_options)
             .chain(args::MCP_OPTIONS)
+            .chain(args::SERVE_OPTIONS)
         {
             let long = format!("\\fB\\-\\-{}\\fR", esc(opt.long));
             assert!(page.contains(&long), "{long}");

@@ -2701,6 +2701,7 @@ fn book_cli_page_matches_help() {
         &["diff", "--help"],
         &["llms-txt", "--help"],
         &["mcp", "--help"],
+        &["serve", "--help"],
     ] {
         let help = ok(args, "");
         assert!(
@@ -3260,6 +3261,8 @@ c domq lint --format j
 c domq diff --b
 c domq completions z
 c domq mcp --h
+c domq mcp --max-input-bytes 1M --max-d
+c domq serve 8808 --allow
 c domq -a h
 "#,
         script.display()
@@ -3280,7 +3283,9 @@ c domq -a h
          json\n\
          --brief\n\
          zsh\n\
-         --help\n\
+         --http --help\n\
+         --max-depth\n\
+         --allow-read\n\
          \n",
         "{}",
         String::from_utf8_lossy(&out.stderr)

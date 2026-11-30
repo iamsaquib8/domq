@@ -47,6 +47,17 @@ crate. If you need to clean untrusted HTML, use
   in between: allow only directories that you, and the tool that saves
   pages there, write to. The model chooses the paths, so anything in those
   directories is readable by it.
+- **`domq mcp --http ADDR`** and **`domq serve ADDR`** listen for HTTP
+  without authentication or TLS. A bare port binds `127.0.0.1`; any other
+  address must be named (`0.0.0.0:8808`) and prints a warning, and then
+  anyone who can reach it can use the tools and the `--allow-read` files.
+  Requests whose `Origin` is not a localhost page are refused, and on a
+  loopback address so are requests for any other `Host`, so a web page
+  cannot reach the server through DNS rebinding; getting past either check
+  is a vulnerability. Request heads (64 KiB), bodies (six times
+  `--max-input-bytes` plus 1 MiB), time per request (30 s) and concurrent
+  connections (64) are limited. Put a proxy with authentication in front
+  before exposing it beyond the machine.
 
 ## Reporting
 

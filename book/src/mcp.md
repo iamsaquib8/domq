@@ -135,6 +135,52 @@ next one.
   `input_truncated: true` is added to the structured result. A million nodes
   is about 50 MB of tree, so one hostile page cannot exhaust the server.
 
+## Over HTTP
+
+For hosted agents and clients that cannot start a process, `domq mcp --http
+ADDR` serves the same tools over MCP's **Streamable HTTP** transport instead
+of stdio:
+
+```sh
+domq mcp --http 8808          # http://127.0.0.1:8808/mcp
+```
+
+It is one endpoint, `/mcp`: each POST carries a JSON-RPC message and gets
+the reply as `application/json` (a notification gets `202 Accepted`). The
+server is stateless: it hands out no session ids and offers no SSE stream,
+so a GET is `405`. It checks `Content-Type`, `Accept` and
+`MCP-Protocol-Version` as the spec asks.
+
+`domq serve [ADDR]` (default `127.0.0.1:8808`) offers the tools as plain
+REST endpoints, for n8n, Zapier, or a Go or Ruby service with no MCP client:
+`POST /markdown`, `/text`, `/extract`, `/chunks`, `/outline` and the rest,
+with the tool's arguments as a JSON object, or as query parameters with the
+HTML itself as the body. The answer is the tool's JSON result; a mistake is
+a `400` with `{"error": …}`, and `GET /` lists the endpoints.
+
+```sh
+domq serve 8808 &
+curl -s 'localhost:8808/markdown?main=true&preset=llm' --data-binary @post.html
+curl -s localhost:8808/extract -H 'Content-Type: application/json' \
+  -d '{"html": "<h1>Hi</h1>", "fields": {"title": "h1"}}'
+```
+
+Both take the options of `domq mcp` (`--allow-read`, `--max-*`) and follow
+the same rules:
+
+- **Localhost by default.** A bare port binds `127.0.0.1`; listening on any
+  other address needs `HOST:PORT` and prints a warning. There is no
+  authentication and no TLS: to expose it, put it behind a proxy that has
+  both.
+- **No DNS rebinding.** A request whose `Origin` is not a localhost page is
+  refused with `403`, as the MCP spec requires; on a loopback address so is
+  one for another `Host` name. Local web clients (such as the MCP Inspector
+  at `http://localhost:6274`) get CORS headers.
+- **Bounded.** A request body may be six times `--max-input-bytes` plus
+  1 MiB (`413` above), the request head 64 KiB (`431`), and a request must
+  arrive within 30 seconds (`408`); 64 connections are served at once
+  (`503` beyond).
+
 ## Protocol
 
 The server speaks MCP **2026-07-28** (per-request `_meta`, `server/discover`,

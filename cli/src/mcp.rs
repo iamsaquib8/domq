@@ -1,4 +1,5 @@
-//! `domq mcp`: a Model Context Protocol server over stdio.
+//! `domq mcp`: a Model Context Protocol server over stdio (and, through
+//! [`crate::http`], over Streamable HTTP).
 //!
 //! The tools work on HTML the agent passes in (the `html` argument) and never
 //! touch the network, so every call is a pure function of its arguments:
@@ -177,7 +178,7 @@ pub fn too_long(max: usize) -> String {
         INVALID_REQUEST,
         &format!(
             "the message is larger than this server's limit of {max} bytes \
-             (six times domq mcp --max-input-bytes, plus 1 MiB)"
+             (six times --max-input-bytes, plus 1 MiB)"
         ),
     )
 }
@@ -326,7 +327,8 @@ fn request(id: &str, method: &str, params: &Value, opts: &McpOptions) -> String 
     }
 }
 
-fn supported(version: &str) -> bool {
+/// Whether `version` is a protocol revision this server speaks.
+pub fn supported(version: &str) -> bool {
     version == MODERN || LEGACY.contains(&version)
 }
 
@@ -407,14 +409,53 @@ fn tools_call(id: &str, modern: bool, params: &Value, opts: &McpOptions) -> Stri
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return error(id, INVALID_PARAMS, "\"name\" must be a string");
     };
-    let Some(tool) = TOOLS.iter().find(|t| t.name == name) else {
-        return error(id, INVALID_PARAMS, &format!("unknown tool: {name}"));
-    };
     let members = match params.get("arguments") {
         None | Some(Value::Null) => &[][..],
         Some(Value::Object(members)) => &members[..],
         Some(_) => return error(id, INVALID_PARAMS, "\"arguments\" must be an object"),
     };
+    let Some(result) = call_tool(name, members, opts) else {
+        return error(id, INVALID_PARAMS, &format!("unknown tool: {name}"));
+    };
+    let mut fields = vec![(
+        "content",
+        json::array(result.texts.iter().map(|t| text_content(t))),
+    )];
+    if let Some(structured) = result.structured {
+        fields.push(("structuredContent", structured));
+    }
+    fields.push(("isError", result.is_error.to_string()));
+    let response = success(id, modern, &fields);
+    if response.len() > opts.max_output_bytes {
+        let result = too_large(response.len(), opts);
+        return success(
+            id,
+            modern,
+            &[
+                (
+                    "content",
+                    json::array(result.texts.iter().map(|t| text_content(t))),
+                ),
+                ("isError", "true".to_string()),
+            ],
+        );
+    }
+    response
+}
+
+/// What a tool call gives: the text blocks for the model, the JSON result,
+/// and whether it is an error.
+pub struct ToolResult {
+    pub texts: Vec<String>,
+    pub structured: Option<String>,
+    pub is_error: bool,
+}
+
+/// Call the tool `name` with `members` as its arguments, on a server
+/// started with `opts`; `None` when there is no such tool. Shared by MCP
+/// (`tools/call`) and `domq serve`.
+pub fn call_tool(name: &str, members: &[(String, Value)], opts: &McpOptions) -> Option<ToolResult> {
+    let tool = TOOLS.iter().find(|t| t.name == name)?;
     let args = Args {
         members,
         schema: json::parse(tool.input).unwrap_or(Value::Null),
@@ -429,48 +470,60 @@ fn tools_call(id: &str, modern: bool, params: &Value, opts: &McpOptions) -> Stri
     };
     let size = output.text.len() + output.structured.as_ref().map_or(0, String::len);
     if size > opts.max_output_bytes {
-        return too_large(id, modern, size, opts);
+        return Some(too_large(size, opts));
     }
-    let mut content = vec![text_content(&output.text)];
-    if let Some(note) = &output.note {
-        content.push(text_content(note));
-    }
+    let mut texts = vec![output.text];
+    texts.extend(output.note);
     if args.truncated.get() && !is_error {
         // Said twice: in words for the model, as a field for programs.
-        content.push(text_content(&truncated_note(opts)));
+        texts.push(truncated_note(opts));
         output.structured = output
             .structured
             .map(|s| with_field(s, "input_truncated", "true"));
     }
-    let mut fields = vec![("content", json::array(content))];
-    if let Some(structured) = output.structured {
-        fields.push(("structuredContent", structured));
-    }
-    fields.push(("isError", is_error.to_string()));
-    let response = success(id, modern, &fields);
-    if response.len() > opts.max_output_bytes {
-        return too_large(id, modern, response.len(), opts);
-    }
-    response
+    Some(ToolResult {
+        texts,
+        structured: output.structured,
+        is_error,
+    })
+}
+
+/// The names of the tools.
+pub fn tool_names() -> impl Iterator<Item = &'static str> {
+    TOOLS.iter().map(|t| t.name)
+}
+
+/// The input JSON Schema of the tool `name`.
+pub fn tool_schema(name: &str) -> Option<&'static str> {
+    TOOLS.iter().find(|t| t.name == name).map(|t| t.input)
+}
+
+/// A JSON-RPC error reply to a message that could not be read as a request
+/// (so it has no id): an Invalid Request.
+pub fn invalid_request(message: &str) -> String {
+    error("null", INVALID_REQUEST, message)
+}
+
+/// Whether `reply` is an error about the message as a whole (invalid JSON,
+/// not a request), rather than a reply to a request in it.
+pub fn is_message_error(reply: &str) -> bool {
+    reply.starts_with(r#"{"jsonrpc":"2.0","id":null,"error":"#)
 }
 
 /// The tool error that replaces a result of `size` bytes, over
 /// `--max-output-bytes`.
-fn too_large(id: &str, modern: bool, size: usize, opts: &McpOptions) -> String {
+fn too_large(size: usize, opts: &McpOptions) -> ToolResult {
     let message = format!(
-        "The result is {size} bytes, over this server's limit of {} bytes (domq mcp \
-         --max-output-bytes). Ask for less: a narrower selector, a smaller limit or \
+        "The result is {size} bytes, over this server's limit of {} bytes \
+         (--max-output-bytes). Ask for less: a narrower selector, a smaller limit or \
          max_chars, or one page at a time with cursor or offset.",
         opts.max_output_bytes
     );
-    success(
-        id,
-        modern,
-        &[
-            ("content", json::array([text_content(&message)])),
-            ("isError", "true".to_string()),
-        ],
-    )
+    ToolResult {
+        texts: vec![message],
+        structured: None,
+        is_error: true,
+    }
 }
 
 /// A `text` content block.
@@ -657,8 +710,7 @@ impl Args<'_> {
         };
         if html.len() > self.opts.max_input_bytes {
             return Err(format!(
-                "the page is {} bytes, over this server's limit of {} bytes (domq mcp \
-                 --max-input-bytes)",
+                "the page is {} bytes, over this server's limit of {} bytes (--max-input-bytes)",
                 html.len(),
                 self.opts.max_input_bytes
             ));
@@ -1120,7 +1172,7 @@ const TOOLS: &[Tool] = &[
             base_arg!(),
             ",",
             page_args!("forms", 20, 1000),
-            r#"},"required":["html"],"additionalProperties":false}"#
+            r#"},"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"#,
@@ -2692,8 +2744,7 @@ mod tests {
             assert_eq!(
                 text_of(&refused),
                 format!(
-                    "the page is {} bytes, over this server's limit of {} bytes (domq mcp \
-                     --max-input-bytes)",
+                    "the page is {} bytes, over this server's limit of {} bytes (--max-input-bytes)",
                     page.len(),
                     page.len() - 1
                 )

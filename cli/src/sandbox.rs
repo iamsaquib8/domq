@@ -33,7 +33,7 @@ pub fn read(allowed: &[PathBuf], path: &str, max_bytes: usize) -> Result<String,
     if allowed.is_empty() {
         return Err(
             "reading files is off on this server: pass the page as `html` (the \
-                    server takes `path` when started with domq mcp --allow-read DIR)"
+                    server takes `path` when started with --allow-read DIR)"
                 .to_string(),
         );
     }
@@ -43,8 +43,7 @@ pub fn read(allowed: &[PathBuf], path: &str, max_bytes: usize) -> Result<String,
         .len();
     let too_large = |size: u64| {
         format!(
-            "`{path}` is {size} bytes, over this server's limit of {max_bytes} bytes (domq mcp \
-             --max-input-bytes)"
+            "`{path}` is {size} bytes, over this server's limit of {max_bytes} bytes (--max-input-bytes)"
         )
     };
     if size > max_bytes as u64 {
@@ -95,7 +94,7 @@ fn resolve(allowed: &[PathBuf], path: &str) -> Result<PathBuf, String> {
     }
     if found_outside {
         return Err(format!(
-            "`{path}` is outside the directories this server may read (domq mcp --allow-read)"
+            "`{path}` is outside the directories this server may read (--allow-read)"
         ));
     }
     Err(format!(

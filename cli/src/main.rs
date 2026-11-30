@@ -17,6 +17,7 @@ mod diff;
 mod extract;
 mod files;
 mod hints;
+mod http;
 mod json;
 mod links;
 mod lint;
@@ -96,7 +97,16 @@ fn main() -> ExitCode {
             }
             return ExitCode::from(outcome.code);
         }
-        Ok(Command::Mcp(opts)) => return mcp::serve(&opts),
+        Ok(Command::Mcp(opts)) => {
+            return match &opts.http {
+                Some(addr) => http::serve(addr, &opts, http::App::Mcp),
+                None => mcp::serve(&opts),
+            };
+        }
+        Ok(Command::Serve(opts)) => {
+            let addr = opts.http.as_deref().unwrap_or(args::DEFAULT_SERVE_ADDR);
+            return http::serve(addr, &opts, http::App::Rest);
+        }
         Ok(Command::Completions(shell)) => return emit(None, &completions::script(shell)),
         Ok(Command::Man) => return emit(None, &manpage::render()),
         Ok(Command::Help) => return emit(None, args::HELP),
@@ -104,6 +114,7 @@ fn main() -> ExitCode {
         Ok(Command::DiffHelp) => return emit(None, args::DIFF_HELP),
         Ok(Command::LlmsHelp) => return emit(None, args::LLMS_HELP),
         Ok(Command::McpHelp) => return emit(None, args::MCP_HELP),
+        Ok(Command::ServeHelp) => return emit(None, args::SERVE_HELP),
         Ok(Command::Version) => {
             return emit(None, &format!("domq {}\n", env!("CARGO_PKG_VERSION")));
         }

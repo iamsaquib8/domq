@@ -19,6 +19,7 @@ USAGE:
     domq diff [OPTIONS] A B          Compare two documents (see 'domq diff --help')
     domq llms-txt [OPTIONS] DIR      llms.txt for a site (see 'domq llms-txt --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
+    domq serve [ADDR]                The same tools as a REST API over HTTP
     domq completions SHELL           Shell completions: bash, zsh, fish or powershell
     domq man                         Print the man page (roff)
 
@@ -157,12 +158,14 @@ Docs: https://github.com/iamsaquib8/domq
 ";
 
 pub const MCP_HELP: &str = "\
-domq mcp — an MCP server for AI agents, over stdio
+domq mcp — an MCP server for AI agents, over stdio or HTTP
 
 USAGE:
     domq mcp [OPTIONS]
+    domq mcp --http ADDR [OPTIONS]
 
-    Speaks the Model Context Protocol on stdin/stdout, so an agent can parse
+    Speaks the Model Context Protocol on stdin/stdout (or, with --http, over
+    Streamable HTTP at http://ADDR/mcp), so an agent can parse
     and query HTML it already has: the tools take the HTML as an argument (or,
     with --allow-read, the path of a file under DIR) and never fetch URLs.
     Supports protocol 2026-07-28 and the handshake-based revisions 2025-11-25
@@ -198,6 +201,10 @@ LIMITS:
     and next_cursor (pass it back as cursor for the next page).
 
 OPTIONS:
+        --http <ADDR>           Serve over Streamable HTTP at http://ADDR/mcp
+                                instead of stdio. ADDR is PORT (on 127.0.0.1)
+                                or HOST:PORT; see 'domq serve --help' for the
+                                safety rules
         --allow-read <DIR>      Let tools read a page from a file under DIR,
                                 given as path instead of html (repeatable; off
                                 by default). Paths with '..', and symlinks out
@@ -220,6 +227,8 @@ SETUP:
     Codex CLI:     codex mcp add domq -- domq mcp
     JSON config (Claude Desktop, Cursor, VS Code, Windsurf, ...):
         { \"mcpServers\": { \"domq\": { \"command\": \"domq\", \"args\": [\"mcp\"] } } }
+    Over HTTP:     domq mcp --http 8808, then connect the client to
+                   http://127.0.0.1:8808/mcp
 
     To query an element named <mcp>, write 'domq -- mcp'.
 ";
@@ -310,6 +319,53 @@ EXIT CODES:
     0  both files written
     1  written, but some pages could not be read
     2  bad usage, no pages to list, or the files could not be written
+";
+
+pub const SERVE_HELP: &str = "\
+domq serve — the MCP tools as a small REST API over HTTP
+
+USAGE:
+    domq serve [OPTIONS] [ADDR]
+
+    Listens on ADDR (default 127.0.0.1:8808; PORT alone means 127.0.0.1:PORT)
+    and answers POST /TOOL for each tool of 'domq mcp': markdown, text,
+    select, extract, chunks, links, forms, metadata, tables, outline and
+    lint. The arguments are the tool's (see 'domq mcp --help'), as a JSON
+    object body, or as query parameters with the HTML itself as the body.
+    The result is the tool's JSON; a mistake is a 400 with
+    {\"error\": MESSAGE}. GET / lists the endpoints. It never fetches
+    URLs: send the HTML.
+
+EXAMPLES:
+    domq serve 8808 &
+    curl -s localhost:8808/markdown?main=true --data-binary @post.html
+    curl -s localhost:8808/extract -H 'Content-Type: application/json' \\
+        -d '{\"html\": \"<h1>Hi</h1>\", \"fields\": {\"title\": \"h1\"}}'
+
+SAFETY:
+    There is no authentication and no TLS. It binds to 127.0.0.1 unless ADDR
+    names another host; anyone who can reach that address can use the tools
+    (and read the files --allow-read allows). Requests from web pages are
+    refused unless their Origin is localhost, and on a loopback address so
+    are requests for another Host name (DNS rebinding). Requests are limited
+    in size (six times --max-input-bytes) and time (30 seconds), and at most
+    64 connections are served at once. 'domq mcp --http' follows the same
+    rules.
+
+OPTIONS:
+        --allow-read <DIR>      Let tools read a page from a file under DIR,
+                                given as path instead of html (repeatable; off
+                                by default)
+        --max-input-bytes <SIZE>
+                                Refuse pages (and files) larger than SIZE
+                                (default 10M)
+        --max-nodes <N>         Parse at most N nodes of a page (default
+                                1000000)
+        --max-depth <N>         Nest a page's elements at most N deep (default
+                                512)
+        --max-output-bytes <SIZE>
+                                Refuse results larger than SIZE (default 1M)
+    -h, --help                  Print this help
 ";
 
 pub const LINT_HELP: &str = "\
@@ -639,6 +695,9 @@ pub struct LintOptions {
 /// exhausting the server or flooding the model's context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpOptions {
+    /// Where to listen for HTTP (`domq mcp --http`, `domq serve ADDR`);
+    /// `None`: stdio.
+    pub http: Option<String>,
     /// The directories tools may read pages from (`--allow-read`),
     /// canonicalized; none by default.
     pub allow_read: Vec<std::path::PathBuf>,
@@ -655,6 +714,7 @@ pub struct McpOptions {
 impl Default for McpOptions {
     fn default() -> Self {
         McpOptions {
+            http: None,
             allow_read: Vec::new(),
             max_input_bytes: 10 << 20,
             max_nodes: 1_000_000,
@@ -671,6 +731,8 @@ pub enum Command {
     Diff(DiffOptions),
     LlmsTxt(LlmsOptions),
     Mcp(McpOptions),
+    /// `domq serve`: the tools as a REST API; `http` is always set.
+    Serve(McpOptions),
     Completions(Shell),
     Man,
     Help,
@@ -678,6 +740,7 @@ pub enum Command {
     DiffHelp,
     LlmsHelp,
     McpHelp,
+    ServeHelp,
     Version,
 }
 
@@ -761,6 +824,13 @@ impl ArgError {
             help: "domq mcp --help",
         }
     }
+
+    fn serve(message: String) -> ArgError {
+        ArgError {
+            message,
+            help: "domq serve --help",
+        }
+    }
 }
 
 impl fmt::Display for ArgError {
@@ -779,7 +849,8 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
         Some("lint") => return parse_lint(args.into_iter().skip(1)),
         Some("diff") => return parse_diff(args.into_iter().skip(1)),
         Some("llms-txt") => return parse_llms(args.into_iter().skip(1)),
-        Some("mcp") => return parse_mcp(args.into_iter().skip(1)),
+        Some("mcp") => return parse_server(args.into_iter().skip(1), false),
+        Some("serve") => return parse_server(args.into_iter().skip(1), true),
         Some("completions") => return parse_completions(args.into_iter().skip(1)),
         Some("man") => return parse_man(args.into_iter().skip(1)),
         _ => {}
@@ -1064,8 +1135,15 @@ fn parse_llms(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
     Ok(Command::LlmsTxt(opts))
 }
 
-/// Parse the arguments after `mcp`.
-fn parse_mcp(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError> {
+/// Parse the arguments after `mcp`, or after `serve` (which takes an ADDR
+/// instead of `--http`).
+fn parse_server(mut args: impl Iterator<Item = String>, serve: bool) -> Result<Command, ArgError> {
+    let (command, err): (&str, fn(String) -> ArgError) = if serve {
+        ("serve", ArgError::serve)
+    } else {
+        ("mcp", ArgError::mcp)
+    };
+    let options = if serve { SERVE_OPTIONS } else { MCP_OPTIONS };
     let mut opts = McpOptions::default();
     while let Some(arg) = args.next() {
         let (name, inline) = match arg.split_once('=') {
@@ -1075,47 +1153,87 @@ fn parse_mcp(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError
         let mut value = |inline: Option<String>| {
             inline
                 .or_else(|| args.next())
-                .ok_or_else(|| ArgError::mcp(format!("option '{name}' needs a value")))
+                .ok_or_else(|| err(format!("option '{name}' needs a value")))
         };
         match name {
-            "-h" | "--help" if inline.is_none() => return Ok(Command::McpHelp),
+            "-h" | "--help" if inline.is_none() => {
+                return Ok(if serve {
+                    Command::ServeHelp
+                } else {
+                    Command::McpHelp
+                });
+            }
+            "--http" if !serve => opts.http = Some(listen_addr(&value(inline)?).map_err(err)?),
             "--allow-read" => {
-                let dir = crate::sandbox::allowed_dir(&value(inline)?).map_err(ArgError::mcp)?;
+                let dir = crate::sandbox::allowed_dir(&value(inline)?).map_err(err)?;
                 opts.allow_read.push(dir);
             }
-            "--max-input-bytes" => opts.max_input_bytes = size(name, &value(inline)?)?,
-            "--max-output-bytes" => opts.max_output_bytes = size(name, &value(inline)?)?,
-            "--max-nodes" => opts.max_nodes = count(name, &value(inline)?)?,
-            "--max-depth" => opts.max_depth = count(name, &value(inline)?)?,
+            "--max-input-bytes" => {
+                opts.max_input_bytes = size(name, &value(inline)?).map_err(err)?
+            }
+            "--max-output-bytes" => {
+                opts.max_output_bytes = size(name, &value(inline)?).map_err(err)?;
+            }
+            "--max-nodes" => opts.max_nodes = count(name, &value(inline)?).map_err(err)?,
+            "--max-depth" => opts.max_depth = count(name, &value(inline)?).map_err(err)?,
             _ if name.starts_with('-') => {
-                let longs: Vec<&'static str> = MCP_OPTIONS.iter().map(|o| o.long).collect();
+                let longs: Vec<&'static str> = options.iter().map(|o| o.long).collect();
                 let hint = match name.strip_prefix("--") {
                     Some(long) => did_you_mean(long, &longs),
                     None => String::new(),
                 };
-                return Err(ArgError::mcp(format!("unknown mcp option '{arg}'{hint}")));
+                return Err(err(format!("unknown {command} option '{arg}'{hint}")));
             }
+            _ if serve && opts.http.is_none() => opts.http = Some(listen_addr(&arg).map_err(err)?),
             _ => {
-                return Err(ArgError::mcp(format!(
-                    "unexpected argument '{arg}' (domq mcp takes options only)"
+                let takes = if serve { "one ADDR" } else { "options only" };
+                return Err(err(format!(
+                    "unexpected argument '{arg}' (domq {command} takes {takes})"
                 )));
             }
         }
     }
+    if serve {
+        opts.http
+            .get_or_insert_with(|| DEFAULT_SERVE_ADDR.to_string());
+        return Ok(Command::Serve(opts));
+    }
     Ok(Command::Mcp(opts))
 }
 
+/// Where `domq serve` listens without an ADDR.
+pub(crate) const DEFAULT_SERVE_ADDR: &str = "127.0.0.1:8808";
+
+/// The address to listen on for `ADDR`: `PORT` (or `:PORT`) is on
+/// 127.0.0.1, so that nothing is exposed by accident; `HOST:PORT` is as
+/// given.
+fn listen_addr(addr: &str) -> Result<String, String> {
+    let addr = addr.trim();
+    let port = addr.rsplit_once(':').map_or(addr, |(_, port)| port);
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err()
+    {
+        return Err(format!(
+            "'{addr}' is not an address to listen on: give PORT or HOST:PORT"
+        ));
+    }
+    let host = addr.strip_suffix(port).and_then(|a| a.strip_suffix(':'));
+    Ok(match host {
+        None | Some("") => format!("127.0.0.1:{port}"),
+        Some(_) => addr.to_string(),
+    })
+}
+
 /// A whole number of things, for `--max-nodes` and `--max-depth`.
-fn count(option: &str, value: &str) -> Result<usize, ArgError> {
+fn count(option: &str, value: &str) -> Result<usize, String> {
     value
         .trim()
         .parse()
-        .map_err(|_| ArgError::mcp(format!("{option} takes a whole number, not '{value}'")))
+        .map_err(|_| format!("{option} takes a whole number, not '{value}'"))
 }
 
 /// A size in bytes: a whole number, or one with a K, M or G suffix (1024
 /// based; `10M`, `512KiB`, `1gb`).
-fn size(option: &str, value: &str) -> Result<usize, ArgError> {
+fn size(option: &str, value: &str) -> Result<usize, String> {
     let lower = value.trim().to_ascii_lowercase();
     let number = lower.trim_end_matches("ib").trim_end_matches('b');
     let (digits, shift) = match number.char_indices().last() {
@@ -1129,9 +1247,7 @@ fn size(option: &str, value: &str) -> Result<usize, ArgError> {
         .and_then(|d| d.parse::<usize>().ok())
         .and_then(|n| n.checked_mul(1usize << shift))
         .ok_or_else(|| {
-            ArgError::mcp(format!(
-                "{option} takes a size in bytes, such as 1048576, 512K or 10M, not '{value}'"
-            ))
+            format!("{option} takes a size in bytes, such as 1048576, 512K or 10M, not '{value}'")
         })
 }
 
@@ -1449,6 +1565,17 @@ const ALIASES: &[(&str, &str)] = &[("remove", "remove-nodes"), ("file", "filenam
 
 /// Every option of `domq mcp`, in `domq mcp --help` order.
 pub(crate) const MCP_OPTIONS: &[Opt] = &[
+    valued("http", None, "ADDR"),
+    valued("allow-read", None, "DIR").repeatable(),
+    valued("max-input-bytes", None, "SIZE"),
+    valued("max-nodes", None, "N"),
+    valued("max-depth", None, "N"),
+    valued("max-output-bytes", None, "SIZE"),
+    switch("help", Some('h')),
+];
+
+/// Every option of `domq serve`, in `domq serve --help` order.
+pub(crate) const SERVE_OPTIONS: &[Opt] = &[
     valued("allow-read", None, "DIR").repeatable(),
     valued("max-input-bytes", None, "SIZE"),
     valued("max-nodes", None, "N"),
@@ -1500,7 +1627,8 @@ pub(crate) const SUBCOMMANDS: &[(&str, &str)] = &[
         "llms-txt",
         "Write llms.txt and llms-full.txt for a built static site",
     ),
-    ("mcp", "Run an MCP server for AI agents, over stdio"),
+    ("mcp", "Run an MCP server for AI agents, over stdio or HTTP"),
+    ("serve", "Serve the MCP tools as a REST API over HTTP"),
     ("completions", "Print a shell completion script"),
     ("man", "Print the man page"),
 ];
@@ -2135,12 +2263,25 @@ mod tests {
             .and_then(|rest| rest.split("\n\n").next())
             .unwrap_or_default();
         assert_eq!(long_flags_in(mcp_section), mcp, "MCP_OPTIONS and MCP_HELP");
+        let serve: std::collections::BTreeSet<&str> =
+            SERVE_OPTIONS.iter().map(|o| o.long).collect();
+        let serve_section = SERVE_HELP
+            .split("\nOPTIONS:\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\n").next())
+            .unwrap_or_default();
+        assert_eq!(
+            long_flags_in(serve_section),
+            serve,
+            "SERVE_OPTIONS and SERVE_HELP"
+        );
         for (help, opts) in [
             (HELP, main_options().collect::<Vec<_>>()),
             (LINT_HELP, LINT_OPTIONS.iter().collect()),
             (DIFF_HELP, DIFF_OPTIONS.iter().collect()),
             (LLMS_HELP, LLMS_OPTIONS.iter().collect()),
             (MCP_HELP, MCP_OPTIONS.iter().collect()),
+            (SERVE_HELP, SERVE_OPTIONS.iter().collect()),
         ] {
             for opt in opts {
                 let mut spelled = match opt.short {
@@ -2187,6 +2328,7 @@ mod tests {
         assert_eq!(
             opts,
             McpOptions {
+                http: None,
                 allow_read: Vec::new(),
                 max_input_bytes: 512 << 10,
                 max_nodes: 2000,
@@ -2231,6 +2373,54 @@ mod tests {
         assert!(err.starts_with("--allow-read 'no-such-dir': "), "{err}");
         let err = mcp(&["--allow-read", "Cargo.toml"]).unwrap_err();
         assert_eq!(err, "--allow-read 'Cargo.toml': not a directory");
+        // --http and serve's ADDR: a port alone is on 127.0.0.1.
+        for (addr, listen) in [
+            ("8808", "127.0.0.1:8808"),
+            (":0", "127.0.0.1:0"),
+            ("0.0.0.0:80", "0.0.0.0:80"),
+            ("[::1]:9000", "[::1]:9000"),
+            ("localhost:1", "localhost:1"),
+        ] {
+            assert_eq!(listen_addr(addr).as_deref(), Ok(listen), "{addr}");
+            let opts = mcp(&["--http", addr]).expect("parses");
+            assert_eq!(opts.http.as_deref(), Some(listen));
+        }
+        for bad in ["", "localhost", "host:", "1:2:x", "99999"] {
+            assert!(listen_addr(bad).is_err(), "{bad}");
+        }
+        let serve = |args: &[&str]| {
+            let mut all = vec!["serve"];
+            all.extend(args);
+            match try_run(&all) {
+                Ok(Command::Serve(opts)) => Ok(opts),
+                Ok(other) => panic!("{other:?}"),
+                Err(e) => Err((e.to_string(), e.help)),
+            }
+        };
+        assert_eq!(
+            serve(&[]).map(|o| o.http),
+            Ok(Some(DEFAULT_SERVE_ADDR.to_string()))
+        );
+        let opts = serve(&["9000", "--max-nodes", "5"]).expect("parses");
+        assert_eq!(
+            (opts.http.as_deref(), opts.max_nodes),
+            (Some("127.0.0.1:9000"), 5)
+        );
+        assert_eq!(
+            serve(&["1", "2"]),
+            Err((
+                "unexpected argument '2' (domq serve takes one ADDR)".to_string(),
+                "domq serve --help"
+            ))
+        );
+        assert_eq!(
+            serve(&["--http", "1"]),
+            Err((
+                "unknown serve option '--http'".to_string(),
+                "domq serve --help"
+            ))
+        );
+        assert!(matches!(try_run(&["serve", "-h"]), Ok(Command::ServeHelp)));
         // The help states the defaults.
         let d = McpOptions::default();
         assert_eq!((d.max_input_bytes, d.max_output_bytes), (10 << 20, 1 << 20));
