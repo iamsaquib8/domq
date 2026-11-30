@@ -86,6 +86,7 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `--meta` | page metadata (title, description, canonical, OpenGraph, JSON-LD, …) as JSON |
 | `--article` | reader mode's article as one JSON object: title, byline, date, excerpt, language, word count, reading time, a 0–1 `confidence` with its `reasons`, and the main content as Markdown (`null` when there is nothing to read) |
 | `--forms` | every form as JSON: action, method, enctype, fields (name, type, label, value, options) and submit buttons, one form per line (an array with `-j`) |
+| `--fingerprint` | a 64-bit simhash of the main content's text (16 hex digits) for near-duplicate detection; with a selector, one per match |
 | `--chunks` | the page's Markdown (or each match's) in chunks for RAG, one `{context, heading_path, markdown, estimated_tokens}` object per line (an array with `-j`) |
 | `--max-chars <N>` | the largest `--chunks` chunk, in characters (default 2000) |
 | `-r, --remove-nodes <SEL>` | remove matching nodes first (repeatable) |
@@ -108,9 +109,10 @@ works with the default output, `-t`, `-j`, `--jsonl` and `-c`. `-e` prints JSON 
 `--jsonl`); `--links` prints text lines (the default, or `-t`), `-c`, `-j` or
 `--jsonl`; `--outline` prints text lines (the default, or `-t`), `-c`, `-j` or
 `--jsonl`; `--meta` and `--article` print JSON; `--chunks` and `--forms` print
-JSON Lines (the default), `-j` or `-c`. `-e`, `--links`, `--outline`, `--meta`,
-`--article`, `--forms` and `--chunks` are one task each and don't combine with
-each other or with `-a`.
+JSON Lines (the default), `-j` or `-c`; `--fingerprint` prints text lines (the
+default, or `-t`), `-c`, `-j` or `--jsonl`. `-e`, `--links`, `--outline`,
+`--meta`, `--article`, `--forms`, `--fingerprint` and `--chunks` are one task
+each and don't combine with each other or with `-a`.
 
 The document is prepared in this order: decode, parse, `-r` removals, `-b`/`-B`
 URL resolution, `--strip-tracking`, `--main`; then the selector runs. `--meta` and
@@ -255,6 +257,25 @@ selector keeps the forms inside its matches.
 ```console
 $ domq --forms -b https://example.com/account/ < login.html
 {"action":"https://example.com/login","method":"post","enctype":"application/x-www-form-urlencoded","id":null,"name":null,"fields":[{"name":"email","type":"email","label":"Email","value":"","required":true,"disabled":false,"readonly":false},{"name":"csrf","type":"hidden","label":null,"value":"t0k3n","required":false,"disabled":false,"readonly":false}],"submit_buttons":[{"name":null,"value":null,"label":"Sign in","action":null,"method":null,"disabled":false}]}
+```
+
+`--fingerprint` prints a 64-bit [simhash](https://en.wikipedia.org/wiki/SimHash)
+of the page's main content (reader mode, so the menus and footer do not
+count) as 16 hex digits. Near duplicates — a print view, a copy with
+tracking parameters, the same article on another site — differ in a few bits;
+unrelated pages in about half of them. The algorithm (3-word shingles, FNV-1a
+and SplitMix64, ASCII case folding only) is fixed, so fingerprints can be
+stored and compared across releases ([`domq::simhash`](https://docs.rs/domq/latest/domq/fn.simhash.html)
+documents it).
+
+Here `b.html` is the print view of `a.html` (no menu or footer) with one word
+added, and `c.html` another article; `a` and `b` differ in one bit:
+
+```console
+$ domq --fingerprint -f a.html -f b.html -f c.html
+a.html:c862b5ff91af9eab
+b.html:c862b5ff91af9ea3
+c.html:1b0d81a99ba4cce9
 ```
 
 ## Chunks for RAG

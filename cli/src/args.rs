@@ -101,6 +101,9 @@ EXTRACT:
                                 type, label, value, options) and submit
                                 buttons; a SELECTOR keeps the forms inside its
                                 matches
+        --fingerprint           Print a 64-bit simhash of the main content's
+                                text as 16 hex digits, to find near duplicates
+                                (few bits apart); a SELECTOR: one per match
         --chunks                Print the Markdown in chunks for RAG: JSON Lines
                                 of {context, heading_path, markdown,
                                 estimated_tokens} (an array with --json); a
@@ -482,6 +485,7 @@ pub struct Options {
     pub article: bool,
     pub outline: bool,
     pub forms: bool,
+    pub fingerprint: bool,
     pub chunks: bool,
     /// `--max-chars`: the largest chunk.
     pub max_chars: Option<usize>,
@@ -1142,6 +1146,7 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         (opts.article, "--article"),
         (opts.outline, "--outline"),
         (opts.forms, "--forms"),
+        (opts.fingerprint, "--fingerprint"),
         (opts.chunks, "--chunks"),
     ]
     .into_iter()
@@ -1158,8 +1163,10 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
             Mode::Html | Mode::Json | Mode::Jsonl => true,
             // Links and outline are text lines (`-t` is the default); they,
             // forms and chunks are countable.
-            Mode::Text => opts.links || opts.outline,
-            Mode::Count => opts.links || opts.outline || opts.forms || opts.chunks,
+            Mode::Text => opts.links || opts.outline || opts.fingerprint,
+            Mode::Count => {
+                opts.links || opts.outline || opts.forms || opts.fingerprint || opts.chunks
+            }
             Mode::Markdown | Mode::Csv => false,
         };
         if !fits {
@@ -1305,6 +1312,7 @@ const FLAGS: &[(Flag, Opt)] = &[
     (Flag::Article, switch("article", None)),
     (Flag::Outline, switch("outline", None)),
     (Flag::Forms, switch("forms", None)),
+    (Flag::Fingerprint, switch("fingerprint", None)),
     (Flag::Chunks, switch("chunks", None)),
     (Flag::MaxChars, valued("max-chars", None, "N")),
     (
@@ -1508,6 +1516,7 @@ enum Flag {
     Article,
     Outline,
     Forms,
+    Fingerprint,
     Chunks,
     MaxChars,
     Remove,
@@ -1710,6 +1719,10 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
         }
         Flag::Forms => {
             opts.forms = true;
+            return Ok(None);
+        }
+        Flag::Fingerprint => {
+            opts.fingerprint = true;
             return Ok(None);
         }
         Flag::Chunks => {
@@ -2319,6 +2332,9 @@ mod tests {
             &["--region", "content"],
             &["--links", "--region", "main"],
             &["--forms", "--region", "content"],
+            &["--fingerprint", "--forms"],
+            &["--fingerprint", "--csv"],
+            &["--fingerprint", "-a", "href"],
             &["--forms", "--links"],
             &["--forms", "-t"],
             &["--forms", "-m"],
@@ -2420,6 +2436,9 @@ mod tests {
             &["--tokens", "--links", "-j"],
             &["--links", "--region", "content"],
             &["--links", "--region=PAGINATION", "-j"],
+            &["--fingerprint"],
+            &["--fingerprint", "-t", "--main"],
+            &["--fingerprint", "-j", "article"],
             &["--forms"],
             &["--forms", "-j", "-B"],
             &["--forms", "--jsonl", "main"],

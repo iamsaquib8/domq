@@ -465,6 +465,9 @@ fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String
     if opts.forms {
         return Ok(forms_output(dom, scope.as_ref(), base, opts));
     }
+    if opts.fingerprint {
+        return Ok(fingerprint_output(dom, scope.as_ref(), opts));
+    }
     if opts.chunks {
         return Ok(chunks_output(dom, scope.as_ref(), opts));
     }
@@ -756,6 +759,33 @@ fn forms_output(dom: &Dom, scope: Option<&Selector>, base: Option<&str>, opts: &
         Mode::Count => format!("{}\n", forms.len()),
         Mode::Json => format!("{}\n", json::array(forms.iter().map(form_json))),
         _ => lines(forms.iter().map(form_json), "\n"),
+    };
+    Output { text, matched }
+}
+
+/// `--fingerprint`: [`Dom::fingerprint`] of the page, or `domq::simhash` of
+/// each match's text, as 16 hex digits (JSON strings with `-j`/`--jsonl`:
+/// a 64-bit number does not survive JSON in JavaScript).
+fn fingerprint_output(dom: &Dom, scope: Option<&Selector>, opts: &Options) -> Output {
+    let mut prints: Vec<String> = match scope {
+        None => vec![format!("{:016x}", dom.fingerprint())],
+        Some(sel) => dom
+            .select(sel)
+            .map(|m| format!("{:016x}", domq::simhash(&m.to_text())))
+            .collect(),
+    };
+    if opts.first {
+        prints.truncate(1);
+    }
+    let matched = !prints.is_empty();
+    let text = match opts.mode {
+        Mode::Count => format!("{}\n", prints.len()),
+        Mode::Json => format!(
+            "{}\n",
+            json::string_array(prints.iter().map(String::as_str))
+        ),
+        Mode::Jsonl => lines(prints.iter().map(|p| json::string(p)), "\n"),
+        _ => lines(prints.into_iter(), "\n"),
     };
     Output { text, matched }
 }

@@ -112,6 +112,9 @@ EXTRACT:
                                 type, label, value, options) and submit
                                 buttons; a SELECTOR keeps the forms inside its
                                 matches
+        --fingerprint           Print a 64-bit simhash of the main content's
+                                text as 16 hex digits, to find near duplicates
+                                (few bits apart); a SELECTOR: one per match
         --chunks                Print the Markdown in chunks for RAG: JSON Lines
                                 of {context, heading_path, markdown,
                                 estimated_tokens} (an array with --json); a

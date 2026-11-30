@@ -310,7 +310,7 @@ pub use error::{ErrorKind, ParseError};
 pub use events::{Event, Events};
 pub use extract::{
     Article, Comment, Form, FormField, Link, LinkRegion, Metadata, OutlineNode, PageOutline,
-    Resource, SelectOption, SubmitButton, to_csv,
+    Resource, SelectOption, SubmitButton, hamming, simhash, to_csv,
 };
 pub use node::{NodeId, NodeKind};
 pub use source::{LineIndex, line_col};
