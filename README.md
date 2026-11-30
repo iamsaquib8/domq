@@ -613,7 +613,7 @@ benchmark's own method:
 
 | | AEB (181 articles) | WCXB dev / test (2,008 pages, 7 types) |
 |---|---:|---:|
-| **domq `main_content()`** | **0.900** | **0.792 / 0.830** |
+| **domq `main_content()`** | **0.900** | **0.793 / 0.832** |
 | trafilatura (Python) | 0.958 | 0.791 / 0.833 |
 | Readability.js | 0.947 | 0.675 / 0.726 |
 | dom_smoothie (Rust) | 0.865 | 0.762 / 0.808 |

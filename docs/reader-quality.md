@@ -106,16 +106,16 @@ the dev split. The pages by confidence band, with the mean F1 of their
 | Confidence | Dev pages | Dev F1 | Test pages | Test F1 |
 |---|---:|---:|---:|---:|
 | nothing to read (`None`) | 23 | 0.238 | 5 | 0.400 |
-| below 0.25 | 42 | 0.195 | 12 | 0.326 |
-| 0.25 to 0.5 | 96 | 0.503 | 38 | 0.528 |
-| 0.5 to 0.75 | 316 | 0.714 | 97 | 0.751 |
-| 0.75 and up | 1020 | 0.881 | 359 | 0.907 |
+| below 0.25 | 42 | 0.195 | 12 | 0.322 |
+| 0.25 to 0.5 | 96 | 0.509 | 38 | 0.530 |
+| 0.5 to 0.75 | 316 | 0.714 | 97 | 0.757 |
+| 0.75 and up | 1020 | 0.882 | 359 | 0.907 |
 
 `Article::is_probably_readable()` (a confidence of 0.5 or more) keeps 1336
-dev pages, extracted with a mean F1 of 0.841, and turns down 161, with
-0.385 (test: 456 pages at 0.874, 55 at 0.472). Ranking good
+dev pages, extracted with a mean F1 of 0.842, and turns down 161, with
+0.388 (test: 456 pages at 0.875, 55 at 0.473). Ranking good
 extractions (F1 of 0.8 or more) above bad ones (below 0.5), the confidence
-has an AUC of 0.862 on the dev split and 0.898 on the test split.
+has an AUC of 0.863 on the dev split and 0.896 on the test split.
 
 ### Comments
 
@@ -128,15 +128,15 @@ so appending them is a gain on the first and a loss on the second:
 
 | Page type | Split | Pages | With comments | `main_content()` F1 | with `comments()` F1 |
 |---|---|---:|---:|---:|---:|
-| forum | dev | 113 | 75 | 0.577 | 0.675 |
-| forum | test | 51 | 33 | 0.695 | 0.806 |
-| article | dev | 793 | 47 | 0.910 | 0.904 |
+| forum | dev | 113 | 75 | 0.578 | 0.676 |
+| forum | test | 51 | 33 | 0.696 | 0.806 |
+| article | dev | 793 | 47 | 0.911 | 0.905 |
 | article | test | 257 | 38 | 0.924 | 0.904 |
 
 ## Speed
 
 <!-- timing: not checked by CI -->
-Measured when this report was last written, on the machine that wrote it (extraction only, release build, single thread): AEB 3.1 ms/page, WCXB dev 5.3 ms/page, WCXB test 2.3 ms/page.
+Measured when this report was last written, on the machine that wrote it (extraction only, release build, single thread): AEB 0.3 ms/page, WCXB dev 0.6 ms/page, WCXB test 0.4 ms/page.
 <!-- /timing -->
 
 ## Reproduce
