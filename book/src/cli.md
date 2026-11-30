@@ -30,6 +30,7 @@ USAGE:
     domq diff [OPTIONS] A B          Compare two documents (see 'domq diff --help')
     domq llms-txt [OPTIONS] DIR      llms.txt for a site (see 'domq llms-txt --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
+    domq serve [ADDR]                The same tools as a REST API over HTTP
     domq completions SHELL           Shell completions: bash, zsh, fish or powershell
     domq man                         Print the man page (roff)
 
@@ -430,12 +431,14 @@ EXIT CODES:
 See also [AI agents (MCP)](mcp.md).
 
 ```text
-domq mcp — an MCP server for AI agents, over stdio
+domq mcp — an MCP server for AI agents, over stdio or HTTP
 
 USAGE:
     domq mcp [OPTIONS]
+    domq mcp --http ADDR [OPTIONS]
 
-    Speaks the Model Context Protocol on stdin/stdout, so an agent can parse
+    Speaks the Model Context Protocol on stdin/stdout (or, with --http, over
+    Streamable HTTP at http://ADDR/mcp), so an agent can parse
     and query HTML it already has: the tools take the HTML as an argument (or,
     with --allow-read, the path of a file under DIR) and never fetch URLs.
     Supports protocol 2026-07-28 and the handshake-based revisions 2025-11-25
@@ -471,6 +474,10 @@ LIMITS:
     and next_cursor (pass it back as cursor for the next page).
 
 OPTIONS:
+        --http <ADDR>           Serve over Streamable HTTP at http://ADDR/mcp
+                                instead of stdio. ADDR is PORT (on 127.0.0.1)
+                                or HOST:PORT; see 'domq serve --help' for the
+                                safety rules
         --allow-read <DIR>      Let tools read a page from a file under DIR,
                                 given as path instead of html (repeatable; off
                                 by default). Paths with '..', and symlinks out
@@ -493,6 +500,59 @@ SETUP:
     Codex CLI:     codex mcp add domq -- domq mcp
     JSON config (Claude Desktop, Cursor, VS Code, Windsurf, ...):
         { "mcpServers": { "domq": { "command": "domq", "args": ["mcp"] } } }
+    Over HTTP:     domq mcp --http 8808, then connect the client to
+                   http://127.0.0.1:8808/mcp
 
     To query an element named <mcp>, write 'domq -- mcp'.
+```
+
+## `domq serve`
+
+See also [AI agents (MCP)](mcp.md#over-http).
+
+```text
+domq serve — the MCP tools as a small REST API over HTTP
+
+USAGE:
+    domq serve [OPTIONS] [ADDR]
+
+    Listens on ADDR (default 127.0.0.1:8808; PORT alone means 127.0.0.1:PORT)
+    and answers POST /TOOL for each tool of 'domq mcp': markdown, text,
+    select, extract, chunks, links, forms, metadata, tables, outline and
+    lint. The arguments are the tool's (see 'domq mcp --help'), as a JSON
+    object body, or as query parameters with the HTML itself as the body.
+    The result is the tool's JSON; a mistake is a 400 with
+    {"error": MESSAGE}. GET / lists the endpoints. It never fetches
+    URLs: send the HTML.
+
+EXAMPLES:
+    domq serve 8808 &
+    curl -s localhost:8808/markdown?main=true --data-binary @post.html
+    curl -s localhost:8808/extract -H 'Content-Type: application/json' \
+        -d '{"html": "<h1>Hi</h1>", "fields": {"title": "h1"}}'
+
+SAFETY:
+    There is no authentication and no TLS. It binds to 127.0.0.1 unless ADDR
+    names another host; anyone who can reach that address can use the tools
+    (and read the files --allow-read allows). Requests from web pages are
+    refused unless their Origin is localhost, and on a loopback address so
+    are requests for another Host name (DNS rebinding). Requests are limited
+    in size (six times --max-input-bytes) and time (30 seconds), and at most
+    64 connections are served at once. 'domq mcp --http' follows the same
+    rules.
+
+OPTIONS:
+        --allow-read <DIR>      Let tools read a page from a file under DIR,
+                                given as path instead of html (repeatable; off
+                                by default)
+        --max-input-bytes <SIZE>
+                                Refuse pages (and files) larger than SIZE
+                                (default 10M)
+        --max-nodes <N>         Parse at most N nodes of a page (default
+                                1000000)
+        --max-depth <N>         Nest a page's elements at most N deep (default
+                                512)
+        --max-output-bytes <SIZE>
+                                Refuse results larger than SIZE (default 1M)
+    -h, --help                  Print this help
 ```

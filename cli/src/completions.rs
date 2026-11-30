@@ -44,11 +44,12 @@ pub fn script(shell: Shell) -> String {
         })
         .collect();
     let mcp = described(args::MCP_HELP, args::MCP_OPTIONS);
+    let serve = described(args::SERVE_HELP, args::SERVE_OPTIONS);
     match shell {
-        Shell::Bash => bash(&main, &subs, &mcp),
-        Shell::Zsh => zsh(&main, &subs, &mcp),
-        Shell::Fish => fish(&main, &subs, &mcp),
-        Shell::Powershell => powershell(&main, &subs, &mcp),
+        Shell::Bash => bash(&main, &subs, &mcp, &serve),
+        Shell::Zsh => zsh(&main, &subs, &mcp, &serve),
+        Shell::Fish => fish(&main, &subs, &mcp, &serve),
+        Shell::Powershell => powershell(&main, &subs, &mcp, &serve),
     }
 }
 
@@ -120,7 +121,12 @@ fn bash_subcommands(subs: &[Subcommand<'_>]) -> String {
     arms
 }
 
-fn bash(main: &[Described<'_>], subs: &[Subcommand<'_>], mcp: &[Described<'_>]) -> String {
+fn bash(
+    main: &[Described<'_>],
+    subs: &[Subcommand<'_>],
+    mcp: &[Described<'_>],
+    serve: &[Described<'_>],
+) -> String {
     let subcommands: Vec<&str> = args::SUBCOMMANDS.iter().map(|&(name, _)| name).collect();
     format!(
         r#"# bash completion for domq, printed by `domq completions bash`.
@@ -140,8 +146,17 @@ _domq() {{
     if [[ $COMP_CWORD -gt 1 ]]; then
         case "${{COMP_WORDS[1]}}" in
 {file_subcommands}            mcp)
-                if [[ $COMP_CWORD -eq 2 ]]; then
+                case "$prev" in
+{mcp_values}                esac
+                if [[ "$cur" == -* ]]; then
                     COMPREPLY=($(compgen -W "{mcp_words}" -- "$cur"))
+                fi
+                return ;;
+            serve)
+                case "$prev" in
+{serve_values}                esac
+                if [[ "$cur" == -* ]]; then
+                    COMPREPLY=($(compgen -W "{serve_words}" -- "$cur"))
                 fi
                 return ;;
             completions)
@@ -165,7 +180,10 @@ _domq() {{
 complete -o filenames -F _domq domq
 "#,
         file_subcommands = bash_subcommands(subs),
+        mcp_values = bash_values(mcp, "                    "),
         mcp_words = spellings(mcp).join(" "),
+        serve_values = bash_values(serve, "                    "),
+        serve_words = spellings(serve).join(" "),
         shells = args::SHELL_NAMES.join(" "),
         main_values = bash_values(main, "        "),
         main_words = spellings(main).join(" "),
@@ -230,7 +248,12 @@ fn zsh_subcommands(subs: &[Subcommand<'_>]) -> String {
     arms
 }
 
-fn zsh(main: &[Described<'_>], subs: &[Subcommand<'_>], mcp: &[Described<'_>]) -> String {
+fn zsh(
+    main: &[Described<'_>],
+    subs: &[Subcommand<'_>],
+    mcp: &[Described<'_>],
+    serve: &[Described<'_>],
+) -> String {
     let commands: String = args::SUBCOMMANDS
         .iter()
         .map(|(name, about)| format!("    '{name}:{}'\n", zsh_quote(about)))
@@ -252,6 +275,11 @@ _domq() {{
         shift words; (( CURRENT-- ))
         _arguments \
 {mcp_specs}          && return
+        return ;;
+      serve)
+        shift words; (( CURRENT-- ))
+        _arguments \
+{serve_specs}          '1:address (a PORT, or HOST and PORT): ' && return
         return ;;
       completions)
         shift words; (( CURRENT-- ))
@@ -277,6 +305,7 @@ fi
 "#,
         file_subcommands = zsh_subcommands(subs),
         mcp_specs = zsh_specs(mcp, "          "),
+        serve_specs = zsh_specs(serve, "          "),
         shells = args::SHELL_NAMES.join(" "),
         main_specs = zsh_specs(main, "    "),
     )
@@ -312,7 +341,12 @@ fn fish_options(options: &[Described<'_>], condition: &str) -> String {
     lines
 }
 
-fn fish(main: &[Described<'_>], subs: &[Subcommand<'_>], mcp: &[Described<'_>]) -> String {
+fn fish(
+    main: &[Described<'_>],
+    subs: &[Subcommand<'_>],
+    mcp: &[Described<'_>],
+    serve: &[Described<'_>],
+) -> String {
     let names: Vec<&str> = args::SUBCOMMANDS.iter().map(|&(name, _)| name).collect();
     let mut out = String::from(
         "# fish completion for domq, printed by `domq completions fish`.\n\
@@ -343,6 +377,7 @@ fn fish(main: &[Described<'_>], subs: &[Subcommand<'_>], mcp: &[Described<'_>]) 
         ));
     }
     out.push_str(&fish_options(mcp, &sub_is("mcp")));
+    out.push_str(&fish_options(serve, &sub_is("serve")));
     out.push_str(&format!(
         "complete -c domq -n {} -x -a {}\n",
         fish_quote(
@@ -382,7 +417,12 @@ fn ps_options(options: &[Described<'_>]) -> String {
     items
 }
 
-fn powershell(main: &[Described<'_>], subs: &[Subcommand<'_>], mcp: &[Described<'_>]) -> String {
+fn powershell(
+    main: &[Described<'_>],
+    subs: &[Subcommand<'_>],
+    mcp: &[Described<'_>],
+    serve: &[Described<'_>],
+) -> String {
     let file_subcommands: String = subs
         .iter()
         .map(|sub| {
@@ -420,6 +460,8 @@ Register-ArgumentCompleter -Native -CommandName 'domq' -ScriptBlock {{
 {file_subcommands}    }}
     $mcp = @(
 {mcp}    )
+    $serve = @(
+{serve}    )
     $subcommands = @(
 {subcommands}    )
     $shells = @({shells})
@@ -448,6 +490,7 @@ Register-ArgumentCompleter -Native -CommandName 'domq' -ScriptBlock {{
             return
         }}
         'mcp' {{ $options = $mcp }}
+        'serve' {{ $options = $serve }}
         default {{
             $options = if ($withFiles.ContainsKey($command)) {{ $withFiles[$command] }} else {{ $main }}
         }}
@@ -477,6 +520,7 @@ Register-ArgumentCompleter -Native -CommandName 'domq' -ScriptBlock {{
         main = ps_options(main),
         file_subcommands = file_subcommands,
         mcp = ps_options(mcp),
+        serve = ps_options(serve),
         subcommands = subcommands,
         shells = shells.join(", "),
     )
@@ -496,6 +540,7 @@ mod tests {
             for opt in args::main_options()
                 .chain(subcommand_options)
                 .chain(args::MCP_OPTIONS)
+                .chain(args::SERVE_OPTIONS)
             {
                 let long = match shell {
                     Shell::Fish => format!("-l {}", opt.long),

@@ -40,6 +40,14 @@ domq=./target/debug/domq
     echo '```text'
     "$domq" mcp --help
     echo '```'
+    echo
+    echo '## `domq serve`'
+    echo
+    echo 'See also [AI agents (MCP)](mcp.md#over-http).'
+    echo
+    echo '```text'
+    "$domq" serve --help
+    echo '```'
 } > book/src/cli.md.new
 mv book/src/cli.md.new book/src/cli.md
 echo "wrote book/src/cli.md"
