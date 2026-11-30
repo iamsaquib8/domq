@@ -223,7 +223,7 @@ fn glob(dir: PathBuf, segments: &[&str], out: &mut Vec<PathBuf>) {
 /// characters and `?` for any one character (case-sensitive). Only the last
 /// `*` is ever retried, so this takes at most pattern × name steps, never
 /// exponential time.
-fn wildcard_match(pattern: &str, name: &str) -> bool {
+pub(crate) fn wildcard_match(pattern: &str, name: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let name: Vec<char> = name.chars().collect();
     let (mut p, mut n) = (0, 0);

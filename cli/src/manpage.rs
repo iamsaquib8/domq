@@ -475,6 +475,7 @@ mod tests {
             ".SH \"DOMQ LINT\"\nCheck HTML for common accessibility and markup problems.\n",
             ".SS \"RULES\"\n",
             ".SH \"DOMQ DIFF\"\nCompare two HTML documents by their structure.\n",
+            ".SH \"DOMQ LLMS\\-TXT\"\nWrite llms.txt and llms\\-full.txt for a built static site.\n",
             ".SH \"DOMQ MCP\"\n",
             ".TP\n\\fB\\-a\\fR, \\fB\\-\\-attribute\\fR \\fI<NAME>\\fR\nPrint this attribute of each match (skips matches without it). With no\nselector, searches all elements.\n",
         ] {

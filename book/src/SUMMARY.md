@@ -23,6 +23,7 @@
 - [Clean HTML before storing it](cookbook/clean-html.md)
 - [Process a huge dump without building a tree](cookbook/streaming.md)
 - [Check HTML for accessibility problems in CI](cookbook/lint.md)
+- [llms.txt for a docs site](cookbook/llms-txt.md)
 - [Use domq in a Cloudflare Worker, Deno or the browser](cookbook/edge.md)
 
 # Reference

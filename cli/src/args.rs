@@ -17,6 +17,7 @@ USAGE:
     domq [OPTIONS] [SELECTOR]... -f FILE -f FILE...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
     domq diff [OPTIONS] A B          Compare two documents (see 'domq diff --help')
+    domq llms-txt [OPTIONS] DIR      llms.txt for a site (see 'domq llms-txt --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
     domq completions SHELL           Shell completions: bash, zsh, fish or powershell
     domq man                         Print the man page (roff)
@@ -216,6 +217,49 @@ EXIT CODES:
     0  the documents are the same
     1  they differ
     2  bad usage, or a file could not be read
+";
+
+pub const LLMS_HELP: &str = "\
+domq llms-txt — write llms.txt and llms-full.txt for a built static site
+
+USAGE:
+    domq llms-txt [OPTIONS] DIR [PAGE]...
+
+    Reads the HTML pages of a site that is already built (DIR, such as
+    public/, build/ or site/) and writes two files for AI agents, following
+    the llms.txt proposal (https://llmstxt.org): llms.txt, an index of the
+    pages with a one-line summary each, and llms-full.txt, the main content
+    of every page as Markdown. Nothing is fetched.
+
+    Each page is listed by its <title> (less the site name the titles
+    share), its meta description and its URL: its path in DIR without
+    index.html, after --base-url. A top-level directory with several pages
+    is a section of its own; the other pages go under Pages. Left out: 404
+    pages, redirects, pages marked noindex and pages with nothing to read.
+
+    PAGE arguments (files, directories or quoted patterns such as 'docs/**',
+    relative to DIR) choose the pages and their order. By default every
+    .html file under DIR is read, in the order of their URLs.
+
+OPTIONS:
+    -b, --base-url <URL>        The URL DIR is served at (default: links start
+                                with /)
+    -o, --output <DIR>          Write the files to DIR instead (default: the
+                                site's DIR, so they are served from its root)
+        --title <TEXT>          The site's name, for the heading (default: its
+                                og:site_name, or the name its titles share)
+        --description <TEXT>    The summary under it (default: the home
+                                page's meta description)
+        --exclude <PATTERN>     Leave out the pages under PATTERN, such as
+                                'blog/tags' (repeatable)
+        --optional <PATTERN>    List the pages under PATTERN in the Optional
+                                section, which agents may skip (repeatable)
+    -h, --help                  Print this help
+
+EXIT CODES:
+    0  both files written
+    1  written, but some pages could not be read
+    2  bad usage, no pages to list, or the files could not be written
 ";
 
 pub const LINT_HELP: &str = "\
@@ -495,6 +539,22 @@ pub struct DiffOptions {
     pub encoding: Option<String>,
 }
 
+/// `domq llms-txt` options.
+#[derive(Debug, Default)]
+pub struct LlmsOptions {
+    /// The built site.
+    pub dir: String,
+    /// The pages and their order, relative to `dir`; empty = all of them.
+    pub pages: Vec<String>,
+    pub base_url: Option<String>,
+    /// Where to write the files; `None` = `dir`.
+    pub output: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub exclude: Vec<String>,
+    pub optional: Vec<String>,
+}
+
 /// `domq lint` options.
 #[derive(Debug, Default)]
 pub struct LintOptions {
@@ -523,12 +583,14 @@ pub enum Command {
     Run(Box<Options>),
     Lint(LintOptions),
     Diff(DiffOptions),
+    LlmsTxt(LlmsOptions),
     Mcp,
     Completions(Shell),
     Man,
     Help,
     LintHelp,
     DiffHelp,
+    LlmsHelp,
     McpHelp,
     Version,
 }
@@ -600,6 +662,13 @@ impl ArgError {
         }
     }
 
+    fn llms(message: String) -> ArgError {
+        ArgError {
+            message,
+            help: "domq llms-txt --help",
+        }
+    }
+
     fn mcp(message: String) -> ArgError {
         ArgError {
             message,
@@ -623,6 +692,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
     match args.first().map(String::as_str) {
         Some("lint") => return parse_lint(args.into_iter().skip(1)),
         Some("diff") => return parse_diff(args.into_iter().skip(1)),
+        Some("llms-txt") => return parse_llms(args.into_iter().skip(1)),
         Some("mcp") => return parse_mcp(args.into_iter().skip(1)),
         Some("completions") => return parse_completions(args.into_iter().skip(1)),
         Some("man") => return parse_man(args.into_iter().skip(1)),
@@ -840,6 +910,72 @@ fn parse_diff(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
     opts.a = a;
     opts.b = b;
     Ok(Command::Diff(opts))
+}
+
+/// Parse the arguments after `llms-txt`: options, DIR and PAGEs.
+fn parse_llms(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError> {
+    let mut opts = LlmsOptions::default();
+    let mut operands: Vec<String> = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            operands.extend(args.by_ref());
+            break;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        let long = match name {
+            "-b" => "--base-url",
+            "-o" => "--output",
+            "-h" => "--help",
+            name => name,
+        };
+        let opt = long
+            .strip_prefix("--")
+            .and_then(|l| LLMS_OPTIONS.iter().find(|o| o.long == l));
+        let Some(opt) = opt else {
+            if name.starts_with('-') && name != "-" {
+                let longs: Vec<&'static str> = LLMS_OPTIONS.iter().map(|o| o.long).collect();
+                let hint = match name.strip_prefix("--") {
+                    Some(long) => did_you_mean(long, &longs),
+                    None => String::new(),
+                };
+                return Err(ArgError::llms(format!(
+                    "unknown llms-txt option '{arg}'{hint}"
+                )));
+            }
+            operands.push(arg);
+            continue;
+        };
+        if opt.long == "help" {
+            return Ok(Command::LlmsHelp);
+        }
+        let value = inline
+            .or_else(|| args.next())
+            .ok_or_else(|| ArgError::llms(format!("option '{long}' needs a value")))?;
+        match opt.long {
+            "base-url" => {
+                if !is_absolute_url(&value) {
+                    return Err(ArgError::llms(
+                        "--base-url must be an absolute URL (scheme://…)".into(),
+                    ));
+                }
+                opts.base_url = Some(value);
+            }
+            "output" => opts.output = Some(value),
+            "title" => opts.title = Some(value),
+            "description" => opts.description = Some(value),
+            "exclude" => opts.exclude.push(value),
+            _ => opts.optional.push(value),
+        }
+    }
+    let mut operands = operands.into_iter();
+    opts.dir = operands
+        .next()
+        .ok_or_else(|| ArgError::llms("domq llms-txt needs a DIR: the built site".into()))?;
+    opts.pages = operands.collect();
+    Ok(Command::LlmsTxt(opts))
 }
 
 /// Parse the arguments after `mcp`: only `--help`.
@@ -1161,11 +1297,26 @@ pub(crate) const DIFF_OPTIONS: &[Opt] = &[
     switch("help", Some('h')),
 ];
 
+/// Every option of `domq llms-txt`, in `domq llms-txt --help` order.
+pub(crate) const LLMS_OPTIONS: &[Opt] = &[
+    valued("base-url", Some('b'), "URL"),
+    valued("output", Some('o'), "DIR"),
+    valued("title", None, "TEXT"),
+    valued("description", None, "TEXT"),
+    valued("exclude", None, "PATTERN").repeatable(),
+    valued("optional", None, "PATTERN").repeatable(),
+    switch("help", Some('h')),
+];
+
 /// The subcommands, each only recognised as the first argument, with what
 /// they do.
 pub(crate) const SUBCOMMANDS: &[(&str, &str)] = &[
     ("lint", "Check HTML for accessibility and markup problems"),
     ("diff", "Compare two HTML documents by their structure"),
+    (
+        "llms-txt",
+        "Write llms.txt and llms-full.txt for a built static site",
+    ),
     ("mcp", "Run an MCP server for AI agents, over stdio"),
     ("completions", "Print a shell completion script"),
     ("man", "Print the man page"),
@@ -1176,6 +1327,7 @@ pub(crate) const SUBCOMMANDS: &[(&str, &str)] = &[
 pub(crate) const FILE_SUBCOMMANDS: &[(&str, &str, &[Opt])] = &[
     ("lint", LINT_HELP, LINT_OPTIONS),
     ("diff", DIFF_HELP, DIFF_OPTIONS),
+    ("llms-txt", LLMS_HELP, LLMS_OPTIONS),
 ];
 
 /// The subcommands' names.
@@ -1755,10 +1907,13 @@ mod tests {
         assert_eq!(long_flags_in(LINT_HELP), lint, "LINT_OPTIONS and LINT_HELP");
         let diff: std::collections::BTreeSet<&str> = DIFF_OPTIONS.iter().map(|o| o.long).collect();
         assert_eq!(long_flags_in(DIFF_HELP), diff, "DIFF_OPTIONS and DIFF_HELP");
+        let llms: std::collections::BTreeSet<&str> = LLMS_OPTIONS.iter().map(|o| o.long).collect();
+        assert_eq!(long_flags_in(LLMS_HELP), llms, "LLMS_OPTIONS and LLMS_HELP");
         for (help, opts) in [
             (HELP, main_options().collect::<Vec<_>>()),
             (LINT_HELP, LINT_OPTIONS.iter().collect()),
             (DIFF_HELP, DIFF_OPTIONS.iter().collect()),
+            (LLMS_HELP, LLMS_OPTIONS.iter().collect()),
         ] {
             for opt in opts {
                 let mut spelled = match opt.short {
@@ -1855,6 +2010,61 @@ mod tests {
         }
         // An element named <diff> is still reachable.
         assert_eq!(run(&["--", "diff"]).selector, "diff");
+    }
+
+    #[test]
+    fn llms_txt_options() {
+        let Ok(Command::LlmsTxt(o)) = try_run(&[
+            "llms-txt",
+            "public",
+            "-b",
+            "https://example.com/docs",
+            "--exclude=blog/tags",
+            "--exclude",
+            "404.html",
+            "--optional",
+            "blog",
+            "-o",
+            "out",
+            "--title=Docs",
+            "index.html",
+            "guide/**",
+        ]) else {
+            panic!("not llms-txt");
+        };
+        assert_eq!(o.dir, "public");
+        assert_eq!(o.pages, ["index.html", "guide/**"]);
+        assert_eq!(o.base_url.as_deref(), Some("https://example.com/docs"));
+        assert_eq!(o.exclude, ["blog/tags", "404.html"]);
+        assert_eq!(o.optional, ["blog"]);
+        assert_eq!(o.output.as_deref(), Some("out"));
+        assert_eq!((o.title.as_deref(), o.description), (Some("Docs"), None));
+        assert!(matches!(
+            try_run(&["llms-txt", "-h"]),
+            Ok(Command::LlmsHelp)
+        ));
+        for (args, message) in [
+            (
+                &["llms-txt"][..],
+                "domq llms-txt needs a DIR: the built site",
+            ),
+            (
+                &["llms-txt", "public", "-b", "/docs"],
+                "--base-url must be an absolute URL (scheme://…)",
+            ),
+            (
+                &["llms-txt", "public", "--title"],
+                "option '--title' needs a value",
+            ),
+            (
+                &["llms-txt", "public", "--exlude", "x"],
+                "unknown llms-txt option '--exlude' (did you mean '--exclude'?)",
+            ),
+        ] {
+            let err = try_run(args).unwrap_err();
+            assert_eq!(err.to_string(), message, "{args:?}");
+            assert_eq!(err.help, "domq llms-txt --help");
+        }
     }
 
     #[test]

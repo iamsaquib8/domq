@@ -28,6 +28,7 @@ USAGE:
     domq [OPTIONS] [SELECTOR]... -f FILE -f FILE...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
     domq diff [OPTIONS] A B          Compare two documents (see 'domq diff --help')
+    domq llms-txt [OPTIONS] DIR      llms.txt for a site (see 'domq llms-txt --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
     domq completions SHELL           Shell completions: bash, zsh, fish or powershell
     domq man                         Print the man page (roff)
@@ -354,6 +355,53 @@ EXIT CODES:
     0  the documents are the same
     1  they differ
     2  bad usage, or a file could not be read
+```
+
+## `domq llms-txt`
+
+See also [llms.txt for a docs site](cookbook/llms-txt.md).
+
+```text
+domq llms-txt — write llms.txt and llms-full.txt for a built static site
+
+USAGE:
+    domq llms-txt [OPTIONS] DIR [PAGE]...
+
+    Reads the HTML pages of a site that is already built (DIR, such as
+    public/, build/ or site/) and writes two files for AI agents, following
+    the llms.txt proposal (https://llmstxt.org): llms.txt, an index of the
+    pages with a one-line summary each, and llms-full.txt, the main content
+    of every page as Markdown. Nothing is fetched.
+
+    Each page is listed by its <title> (less the site name the titles
+    share), its meta description and its URL: its path in DIR without
+    index.html, after --base-url. A top-level directory with several pages
+    is a section of its own; the other pages go under Pages. Left out: 404
+    pages, redirects, pages marked noindex and pages with nothing to read.
+
+    PAGE arguments (files, directories or quoted patterns such as 'docs/**',
+    relative to DIR) choose the pages and their order. By default every
+    .html file under DIR is read, in the order of their URLs.
+
+OPTIONS:
+    -b, --base-url <URL>        The URL DIR is served at (default: links start
+                                with /)
+    -o, --output <DIR>          Write the files to DIR instead (default: the
+                                site's DIR, so they are served from its root)
+        --title <TEXT>          The site's name, for the heading (default: its
+                                og:site_name, or the name its titles share)
+        --description <TEXT>    The summary under it (default: the home
+                                page's meta description)
+        --exclude <PATTERN>     Leave out the pages under PATTERN, such as
+                                'blog/tags' (repeatable)
+        --optional <PATTERN>    List the pages under PATTERN in the Optional
+                                section, which agents may skip (repeatable)
+    -h, --help                  Print this help
+
+EXIT CODES:
+    0  both files written
+    1  written, but some pages could not be read
+    2  bad usage, no pages to list, or the files could not be written
 ```
 
 ## `domq mcp`

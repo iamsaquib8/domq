@@ -352,6 +352,9 @@ domq lint public/
 
 # What changed between two renders, ignoring formatting (exit 1 if anything)
 domq diff before.html after.html
+
+# llms.txt and llms-full.txt for a built docs site, for AI agents
+domq llms-txt build --base-url https://docs.example.com/
 ```
 
 `domq lint` reports images without `alt`, empty links and buttons, unlabeled form
