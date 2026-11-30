@@ -349,6 +349,9 @@ domq --meta < page.html
 
 # Lint HTML in CI (file:line:col, exit 1 on errors or warnings)
 domq lint public/
+
+# What changed between two renders, ignoring formatting (exit 1 if anything)
+domq diff before.html after.html
 ```
 
 `domq lint` reports images without `alt`, empty links and buttons, unlabeled form

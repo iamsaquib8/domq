@@ -13,6 +13,7 @@ macro_rules! warn {
 
 mod args;
 mod completions;
+mod diff;
 mod extract;
 mod files;
 mod hints;
@@ -71,11 +72,27 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Ok(Command::Diff(opts)) => {
+            return match diff::run(&opts) {
+                Ok(outcome) => match write_output(None, &outcome.output) {
+                    Ok(()) => ExitCode::from(outcome.code),
+                    Err(e) => {
+                        warn!("domq: {e}");
+                        ExitCode::from(2)
+                    }
+                },
+                Err(e) => {
+                    warn!("domq: {e}");
+                    ExitCode::from(2)
+                }
+            };
+        }
         Ok(Command::Mcp) => return mcp::serve(),
         Ok(Command::Completions(shell)) => return emit(None, &completions::script(shell)),
         Ok(Command::Man) => return emit(None, &manpage::render()),
         Ok(Command::Help) => return emit(None, args::HELP),
         Ok(Command::LintHelp) => return emit(None, args::LINT_HELP),
+        Ok(Command::DiffHelp) => return emit(None, args::DIFF_HELP),
         Ok(Command::McpHelp) => return emit(None, args::MCP_HELP),
         Ok(Command::Version) => {
             return emit(None, &format!("domq {}\n", env!("CARGO_PKG_VERSION")));

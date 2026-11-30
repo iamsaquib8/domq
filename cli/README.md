@@ -48,6 +48,9 @@ domq -c 'img:not([alt])' < page.html
 # Lint pages in CI: file:line:col findings, exit 1 on errors or warnings
 domq lint index.html docs/*.html
 
+# What changed between two renders of a page, ignoring formatting
+domq diff before.html after.html
+
 # Pretty-print a messy fragment
 echo '<ul><li>a<li>b</ul>' | domq -p
 
@@ -393,6 +396,43 @@ Exit codes: `0` no errors or warnings, `1` errors or warnings found (after
 `.domqlint`, `--allow` and `--deny`), `2` bad usage, a bad `.domqlint` or an
 unreadable file (the other files are still checked). To query an
 element named `<lint>`, write `domq -- lint`.
+
+## Diff
+
+`domq diff A B` compares two documents element by element and prints what
+changed, with a CSS path to each change, so a snapshot test of a rendered page
+fails on content rather than on formatting. Attribute order, the order of
+class names, whitespace in text (not in `<pre>` or `<textarea>`), comments
+(unless `--comments`) and the doctype are not changes:
+
+```console
+$ domq diff before.html after.html
+--- before.html
++++ after.html
+@@ -6 +5 @@ body > main > h1: text
+- Hello
++ Hello, world
+@@ -7 +6 @@ body > main > p:nth-of-type(2): attributes
+- class="intro"
++ class="lead"
+@@ +9 @@ body > main > ul > li:nth-of-type(3): added
++ <li>Cocoa</li>
+```
+
+Each hunk gives the line in A (`-`) and B (`+`), the path (in B, or in A for a
+removal) and what changed: `text`, `comment`, `attributes`, `added` or
+`removed`. A changed element is paired with its old self by tag name, in
+order; an element that moved is removed in one place and added in another.
+`--json` prints an array of `{change, path, line_a, line_b, ...}` objects
+(`old` and `new`, an attribute's `name`, or the `html` added or removed), and
+`-q` / `--brief` only says whether the files differ. Either file may be `-` for
+stdin.
+
+Like `diff`, it exits `0` when the documents are the same, `1` when they
+differ and `2` on bad usage or an unreadable file. Child lists are aligned
+with Myers' algorithm on hashes of whole subtrees, with a cap on the work, so
+a few changes in a large page cost about as much as parsing it. To query an
+element named `<diff>`, write `domq -- diff`.
 
 ## MCP server
 

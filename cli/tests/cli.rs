@@ -2363,7 +2363,12 @@ fn book_cli_page_matches_help() {
     let Ok(page) = std::fs::read_to_string(path) else {
         return;
     };
-    for args in [&["--help"][..], &["lint", "--help"], &["mcp", "--help"]] {
+    for args in [
+        &["--help"][..],
+        &["lint", "--help"],
+        &["diff", "--help"],
+        &["mcp", "--help"],
+    ] {
         let help = ok(args, "");
         assert!(
             page.contains(&help),
@@ -2371,6 +2376,135 @@ fn book_cli_page_matches_help() {
             args.join(" ")
         );
     }
+}
+
+// --- domq diff ---------------------------------------------------------------
+
+/// Write `files` (name, contents) into a fresh scratch directory.
+fn files_in(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = scratch(name);
+    for (file, contents) in files {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, contents).expect("write");
+    }
+    dir
+}
+
+const BEFORE: &str = "<!doctype html>
+<html>
+<head><title>Shop</title></head>
+<body>
+  <main>
+    <h1>Hello</h1>
+    <p class=\"intro big\" id=lead>Welcome  to the shop.</p>
+    <ul>
+      <li>Tea</li>
+      <li>Coffee</li>
+    </ul>
+  </main>
+  <footer><p>(c) 2025</p></footer>
+</body>
+</html>
+";
+
+/// The same page re-rendered: other indentation, attribute and class
+/// order, a comment, and three real changes.
+const AFTER: &str = "<!doctype html>
+<html><head><title>Shop</title></head><body>
+<!-- rendered at 12:00 -->
+<main>
+<h1>Hello, world</h1>
+<p id=\"lead\" class=\"big intro\">Welcome to the shop.</p>
+<ul><li>Tea</li><li>Coffee</li><li>Cocoa</li></ul>
+</main>
+<footer><p>(c) 2026</p></footer>
+</body></html>
+";
+
+#[test]
+fn diff_reports_structural_changes() {
+    let dir = files_in("diff", &[("a.html", BEFORE), ("b.html", AFTER)]);
+    let (a, b) = (dir.join("a.html"), dir.join("b.html"));
+    let (a, b) = (a.to_str().expect("utf-8"), b.to_str().expect("utf-8"));
+    let (out, err, code) = domq(&["diff", a, b], "");
+    assert_eq!((code, err.as_str()), (1, ""));
+    assert_eq!(
+        out,
+        format!(
+            "--- {a}\n+++ {b}\n\
+             @@ -6 +5 @@ body > main > h1: text\n- Hello\n+ Hello, world\n\
+             @@ +7 @@ body > main > ul > li:nth-of-type(3): added\n+ <li>Cocoa</li>\n\
+             @@ -13 +9 @@ body > footer > p: text\n- (c) 2025\n+ (c) 2026\n"
+        )
+    );
+    // The same document, however it is formatted, is no change.
+    let (out, _, code) = domq(&["diff", a, a], "");
+    assert_eq!((out.as_str(), code), ("", 0));
+    // stdin is '-'.
+    let (out, _, code) = domq(&["diff", "-q", a, "-"], AFTER);
+    assert_eq!((out, code), (format!("Files {a} and <stdin> differ\n"), 1));
+    assert_eq!(domq(&["diff", "--brief", "-", b], AFTER).2, 0);
+    // Comments count with --comments.
+    assert_eq!(
+        domq(
+            &["diff", "--comments", "-", b],
+            &AFTER.replace("12:00", "13:00")
+        )
+        .0,
+        format!(
+            "--- <stdin>\n+++ {b}\n@@ -3 +3 @@ body: comment\n- rendered at 13:00\n+ rendered at 12:00\n"
+        )
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn diff_json_and_attributes() {
+    let a = "<p class=a hidden>x</p><img src=a.png>";
+    let dir = files_in("diff-json", &[("a.html", a)]);
+    let path = dir.join("a.html");
+    let path = path.to_str().expect("utf-8");
+    let (out, _, code) = domq(&["diff", "--json", path, "-"], "<p class=b title=t>x</p>");
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "[{\"change\":\"attribute\",\"path\":\"p\",\"line_a\":1,\"line_b\":1,\"name\":\"class\",\"old\":\"a\",\"new\":\"b\"},\
+         {\"change\":\"attribute\",\"path\":\"p\",\"line_a\":1,\"line_b\":1,\"name\":\"hidden\",\"old\":\"\",\"new\":null},\
+         {\"change\":\"attribute\",\"path\":\"p\",\"line_a\":1,\"line_b\":1,\"name\":\"title\",\"old\":null,\"new\":\"t\"},\
+         {\"change\":\"removed\",\"path\":\"img\",\"line_a\":1,\"line_b\":null,\"html\":\"<img src=\\\"a.png\\\">\"}]\n"
+    );
+    let (out, _, code) = domq(&["diff", "-j", path, "-"], a);
+    assert_eq!((out.as_str(), code), ("[]\n", 0));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn diff_usage_and_read_errors() {
+    for (args, message) in [
+        (
+            &["diff", "a.html"][..],
+            "domq diff compares two documents, A and B (got 1)",
+        ),
+        (
+            &["diff", "-", "-"],
+            "only one of A and B can be '-' (stdin)",
+        ),
+        (
+            &["diff", "--colour", "a", "b"],
+            "unknown diff option '--colour'",
+        ),
+    ] {
+        let (_, err, code) = domq(args, "");
+        assert_eq!(code, 2, "{args:?}");
+        assert!(
+            err.contains(message) && err.contains("domq diff --help"),
+            "{err}"
+        );
+    }
+    let (out, err, code) = domq(&["diff", "/no/such/a.html", "-"], "<p>x</p>");
+    assert_eq!((out.as_str(), code), ("", 2));
+    assert!(err.starts_with("domq: reading /no/such/a.html:"), "{err}");
 }
 
 // --- completions and man page ------------------------------------------------
@@ -2398,10 +2532,15 @@ fn scratch(name: &str) -> std::path::PathBuf {
 fn completions_cover_every_flag_in_the_help() {
     let main = long_flags(&ok(&["--help"], ""));
     let lint = long_flags(&ok(&["lint", "--help"], ""));
+    let diff = long_flags(&ok(&["diff", "--help"], ""));
     assert!(main.len() > 20 && lint.len() >= 4, "{main:?} {lint:?}");
+    assert_eq!(
+        diff,
+        ["--brief", "--comments", "--encoding", "--help", "--json"]
+    );
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let script = ok(&["completions", shell], "");
-        for flag in main.iter().chain(&lint) {
+        for flag in main.iter().chain(&lint).chain(&diff) {
             let spelled = match shell {
                 "fish" => format!("-l {}", &flag[2..]),
                 _ => flag.clone(),
@@ -2410,6 +2549,7 @@ fn completions_cover_every_flag_in_the_help() {
         }
         for word in [
             "lint",
+            "diff",
             "mcp",
             "completions",
             "man",
@@ -2454,6 +2594,7 @@ c domq l
 c domq -t --markdown-links r
 c domq lint --fo
 c domq lint --format j
+c domq diff --b
 c domq completions z
 c domq mcp --h
 c domq -a h
@@ -2474,6 +2615,7 @@ c domq -a h
          reference\n\
          --format\n\
          json\n\
+         --brief\n\
          zsh\n\
          --help\n\
          \n",
@@ -2529,6 +2671,7 @@ fn man_page_is_the_help_in_roff() {
     for flag in long_flags(&ok(&["--help"], ""))
         .into_iter()
         .chain(long_flags(&ok(&["lint", "--help"], "")))
+        .chain(long_flags(&ok(&["diff", "--help"], "")))
     {
         let roff = flag.replace('-', "\\-");
         assert!(page.contains(&roff), "{roff}");
@@ -2538,6 +2681,7 @@ fn man_page_is_the_help_in_roff() {
         "EXAMPLES",
         "EXIT CODES",
         "DOMQ LINT",
+        "DOMQ DIFF",
         "DOMQ MCP",
     ] {
         assert!(page.contains(&format!(".SH \"{section}\"")), "{section}");

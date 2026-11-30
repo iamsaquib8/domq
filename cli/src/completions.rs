@@ -1,7 +1,8 @@
 //! `domq completions SHELL`: completion scripts for bash, zsh, fish and
 //! PowerShell, written from the option tables that parsing uses
-//! ([`args::main_options`], [`args::LINT_OPTIONS`], [`args::SUBCOMMANDS`]),
-//! with the descriptions from `--help`, so they cannot drift.
+//! ([`args::main_options`], [`args::FILE_SUBCOMMANDS`],
+//! [`args::SUBCOMMANDS`]), with the descriptions from `--help`, so they
+//! cannot drift.
 
 use crate::args::{self, Opt, Shell};
 use crate::manpage;
@@ -35,16 +36,28 @@ const MCP_OPTIONS: &[Opt] = &[Opt {
     repeatable: false,
 }];
 
+/// A subcommand that takes options and files, described.
+struct Subcommand<'o> {
+    name: &'static str,
+    options: Vec<Described<'o>>,
+}
+
 /// The completion script for `shell`.
 pub fn script(shell: Shell) -> String {
     let main = described(args::HELP, args::main_options());
-    let lint = described(args::LINT_HELP, args::LINT_OPTIONS);
+    let subs: Vec<Subcommand<'_>> = args::FILE_SUBCOMMANDS
+        .iter()
+        .map(|&(name, help, options)| Subcommand {
+            name,
+            options: described(help, options),
+        })
+        .collect();
     let mcp = described(args::MCP_HELP, MCP_OPTIONS);
     match shell {
-        Shell::Bash => bash(&main, &lint, &mcp),
-        Shell::Zsh => zsh(&main, &lint, &mcp),
-        Shell::Fish => fish(&main, &lint, &mcp),
-        Shell::Powershell => powershell(&main, &lint, &mcp),
+        Shell::Bash => bash(&main, &subs, &mcp),
+        Shell::Zsh => zsh(&main, &subs, &mcp),
+        Shell::Fish => fish(&main, &subs, &mcp),
+        Shell::Powershell => powershell(&main, &subs, &mcp),
     }
 }
 
@@ -92,7 +105,30 @@ fn bash_values(options: &[Described<'_>], indent: &str) -> String {
     arms
 }
 
-fn bash(main: &[Described<'_>], lint: &[Described<'_>], mcp: &[Described<'_>]) -> String {
+/// The bash `case` arms for the subcommands that take options and files.
+fn bash_subcommands(subs: &[Subcommand<'_>]) -> String {
+    let mut arms = String::new();
+    for sub in subs {
+        arms.push_str(&format!(
+            r#"            {name})
+                case "$prev" in
+{values}                esac
+                if [[ "$cur" == -* ]]; then
+                    COMPREPLY=($(compgen -W "{words}" -- "$cur"))
+                else
+                    COMPREPLY=($(compgen -f -- "$cur"))
+                fi
+                return ;;
+"#,
+            name = sub.name,
+            values = bash_values(&sub.options, "                    "),
+            words = spellings(&sub.options).join(" "),
+        ));
+    }
+    arms
+}
+
+fn bash(main: &[Described<'_>], subs: &[Subcommand<'_>], mcp: &[Described<'_>]) -> String {
     let subcommands: Vec<&str> = args::SUBCOMMANDS.iter().map(|&(name, _)| name).collect();
     format!(
         r#"# bash completion for domq, printed by `domq completions bash`.
@@ -111,16 +147,7 @@ _domq() {{
     fi
     if [[ $COMP_CWORD -gt 1 ]]; then
         case "${{COMP_WORDS[1]}}" in
-            lint)
-                case "$prev" in
-{lint_values}                esac
-                if [[ "$cur" == -* ]]; then
-                    COMPREPLY=($(compgen -W "{lint_words}" -- "$cur"))
-                else
-                    COMPREPLY=($(compgen -f -- "$cur"))
-                fi
-                return ;;
-            mcp)
+{file_subcommands}            mcp)
                 if [[ $COMP_CWORD -eq 2 ]]; then
                     COMPREPLY=($(compgen -W "{mcp_words}" -- "$cur"))
                 fi
@@ -145,8 +172,7 @@ _domq() {{
 
 complete -o filenames -F _domq domq
 "#,
-        lint_values = bash_values(lint, "                    "),
-        lint_words = spellings(lint).join(" "),
+        file_subcommands = bash_subcommands(subs),
         mcp_words = spellings(mcp).join(" "),
         shells = args::SHELL_NAMES.join(" "),
         main_values = bash_values(main, "        "),
@@ -199,7 +225,20 @@ fn zsh_specs(options: &[Described<'_>], indent: &str) -> String {
     specs
 }
 
-fn zsh(main: &[Described<'_>], lint: &[Described<'_>], mcp: &[Described<'_>]) -> String {
+/// The zsh `case` arms for the subcommands that take options and files.
+fn zsh_subcommands(subs: &[Subcommand<'_>]) -> String {
+    let mut arms = String::new();
+    for sub in subs {
+        arms.push_str(&format!(
+            "      {name})\n        shift words; (( CURRENT-- ))\n        _arguments -s \\\n{specs}          '*:file:_files'\n        return ;;\n",
+            name = sub.name,
+            specs = zsh_specs(&sub.options, "          "),
+        ));
+    }
+    arms
+}
+
+fn zsh(main: &[Described<'_>], subs: &[Subcommand<'_>], mcp: &[Described<'_>]) -> String {
     let commands: String = args::SUBCOMMANDS
         .iter()
         .map(|(name, about)| format!("    '{name}:{}'\n", zsh_quote(about)))
@@ -217,12 +256,7 @@ _domq() {{
 {commands}  )
   if (( CURRENT > 2 )); then
     case ${{words[2]}} in
-      lint)
-        shift words; (( CURRENT-- ))
-        _arguments -s \
-{lint_specs}          '*:file:_files'
-        return ;;
-      mcp)
+{file_subcommands}      mcp)
         shift words; (( CURRENT-- ))
         _arguments \
 {mcp_specs}          && return
@@ -249,7 +283,7 @@ else
   compdef _domq domq
 fi
 "#,
-        lint_specs = zsh_specs(lint, "          "),
+        file_subcommands = zsh_subcommands(subs),
         mcp_specs = zsh_specs(mcp, "          "),
         shells = args::SHELL_NAMES.join(" "),
         main_specs = zsh_specs(main, "    "),
@@ -286,7 +320,7 @@ fn fish_options(options: &[Described<'_>], condition: &str) -> String {
     lines
 }
 
-fn fish(main: &[Described<'_>], lint: &[Described<'_>], mcp: &[Described<'_>]) -> String {
+fn fish(main: &[Described<'_>], subs: &[Subcommand<'_>], mcp: &[Described<'_>]) -> String {
     let names: Vec<&str> = args::SUBCOMMANDS.iter().map(|&(name, _)| name).collect();
     let mut out = String::from(
         "# fish completion for domq, printed by `domq completions fish`.\n\
@@ -302,8 +336,14 @@ fn fish(main: &[Described<'_>], lint: &[Described<'_>], mcp: &[Described<'_>]) -
     }
     let main_condition = format!("not __fish_seen_subcommand_from {}", names.join(" "));
     out.push_str(&fish_options(main, &main_condition));
-    out.push_str(&fish_options(lint, "__fish_seen_subcommand_from lint"));
-    out.push_str("complete -c domq -n '__fish_seen_subcommand_from lint' -F\n");
+    for sub in subs {
+        let condition = format!("__fish_seen_subcommand_from {}", sub.name);
+        out.push_str(&fish_options(&sub.options, &condition));
+        out.push_str(&format!(
+            "complete -c domq -n {} -F\n",
+            fish_quote(&condition)
+        ));
+    }
     out.push_str(&fish_options(mcp, "__fish_seen_subcommand_from mcp"));
     out.push_str(&format!(
         "complete -c domq -n '__fish_seen_subcommand_from completions' -x -a {}\n",
@@ -341,7 +381,17 @@ fn ps_options(options: &[Described<'_>]) -> String {
     items
 }
 
-fn powershell(main: &[Described<'_>], lint: &[Described<'_>], mcp: &[Described<'_>]) -> String {
+fn powershell(main: &[Described<'_>], subs: &[Subcommand<'_>], mcp: &[Described<'_>]) -> String {
+    let file_subcommands: String = subs
+        .iter()
+        .map(|sub| {
+            format!(
+                "        {} = @(\n{}        )\n",
+                ps_quote(sub.name),
+                ps_options(&sub.options)
+            )
+        })
+        .collect();
     let subcommands: String = args::SUBCOMMANDS
         .iter()
         .map(|(name, about)| {
@@ -364,8 +414,9 @@ Register-ArgumentCompleter -Native -CommandName 'domq' -ScriptBlock {{
 
     $main = @(
 {main}    )
-    $lint = @(
-{lint}    )
+    # The subcommands that take options and files.
+    $withFiles = @{{
+{file_subcommands}    }}
     $mcp = @(
 {mcp}    )
     $subcommands = @(
@@ -398,9 +449,10 @@ Register-ArgumentCompleter -Native -CommandName 'domq' -ScriptBlock {{
             }}
             return
         }}
-        'lint' {{ $options = $lint }}
         'mcp' {{ $options = $mcp }}
-        default {{ $options = $main }}
+        default {{
+            $options = if ($withFiles.ContainsKey($command)) {{ $withFiles[$command] }} else {{ $main }}
+        }}
     }}
 
     $option = $options | Where-Object {{ $_.Names -ccontains $prev }} | Select-Object -First 1
@@ -425,7 +477,7 @@ Register-ArgumentCompleter -Native -CommandName 'domq' -ScriptBlock {{
 }}
 "#,
         main = ps_options(main),
-        lint = ps_options(lint),
+        file_subcommands = file_subcommands,
         mcp = ps_options(mcp),
         subcommands = subcommands,
         shells = shells.join(", "),
@@ -440,7 +492,10 @@ mod tests {
     fn every_option_and_subcommand_is_completed() {
         for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::Powershell] {
             let script = script(shell);
-            for opt in args::main_options().chain(args::LINT_OPTIONS) {
+            let subcommand_options = args::FILE_SUBCOMMANDS
+                .iter()
+                .flat_map(|(_, _, options)| options.iter());
+            for opt in args::main_options().chain(subcommand_options) {
                 let long = match shell {
                     Shell::Fish => format!("-l {}", opt.long),
                     _ => format!("--{}", opt.long),
