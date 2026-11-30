@@ -119,6 +119,31 @@ pub(crate) fn walk<'a>(root: NodeRef<'a>, mut f: impl FnMut(NodeRef<'a>, bool) -
     }
 }
 
+/// Walk the content of the option a closed `<select>` shows (its first
+/// `selected` option, else its first option) with `visit`, as [`walk`] does.
+/// The other options are only seen once it opens, so text and Markdown leave
+/// them out (a country picker would otherwise be hundreds of lines).
+pub(crate) fn shown_option<'a>(
+    select: NodeRef<'a>,
+    visit: &mut dyn FnMut(NodeRef<'a>, bool) -> bool,
+) {
+    let mut shown = None;
+    for node in select.descendants() {
+        if node.tag_name() == Some("option") {
+            if node.has_attr("selected") {
+                shown = Some(node);
+                break;
+            }
+            shown = shown.or(Some(node));
+        }
+    }
+    let mut child = shown.and_then(|option| option.first_child());
+    while let Some(node) = child {
+        walk(node, &mut *visit);
+        child = node.next_sibling();
+    }
+}
+
 /// Whitespace that collapses in readable output: HTML's ASCII whitespace plus
 /// the no-break space, which reads the same as a space.
 pub(crate) fn is_space(c: char) -> bool {

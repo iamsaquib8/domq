@@ -25,7 +25,7 @@ use alloc::string::{String, ToString as _};
 use alloc::vec::Vec;
 use core::mem;
 
-use super::{is_space, push_verbatim, skip_newline, walk};
+use super::{is_space, push_verbatim, shown_option, skip_newline, walk};
 use crate::extract::table::{MAX_SPAN, SPAN_CELLS, SPAN_FACTOR, span};
 use crate::node::{NodeId, NodeKind};
 use crate::tags::{self, Display};
@@ -305,9 +305,10 @@ impl Dom {
     /// blocks (language from `class="language-…"`), nested lists, block quotes
     /// and tables map to their Markdown forms, and text is escaped so it renders
     /// as itself. Hidden elements (`<head>`, `<script>`, `hidden`, inline
-    /// `display: none`, …) are skipped as in [`Dom::to_text`]. Blocks are separated by one blank line, `<br>` becomes
-    /// a backslash hard break, and the output has no leading or trailing
-    /// newline.
+    /// `display: none`, …) are skipped as in [`Dom::to_text`], and a
+    /// `<select>` is the option it shows, as there. Blocks are separated by
+    /// one blank line, `<br>` becomes a backslash hard break, and the output
+    /// has no leading or trailing newline.
     ///
     /// A table cell with `colspan` or `rowspan` keeps its columns: the cell
     /// is written once, and the slots it covers are empty (Markdown tables
@@ -793,6 +794,12 @@ impl<'a> Markdown<'a> {
             }
             // The node itself, though hidden: a block.
             display = Display::Block;
+        }
+        if tag == "select" {
+            // The option it shows, set off from a label that runs into it.
+            self.space = true;
+            shown_option(node, &mut |n, enter| self.visit(n, enter));
+            return false;
         }
         let mut f = Frame::default();
         if let Some(code) = &mut self.code {

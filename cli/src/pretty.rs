@@ -605,7 +605,10 @@ enum Display {
 }
 
 /// How `domq`'s `to_text` lays an element out: a copy of its table (which
-/// also tells blocks from paragraphs, a blank line apart).
+/// also tells blocks from paragraphs, a blank line apart). `<option>` and
+/// `<optgroup>` are inline here: in a `<select>`, `to_text` writes the
+/// content of the option it shows inline, so whitespace around it shows.
+/// (Outside one they are blocks; taking a block for inline only costs layout.)
 fn display(tag: &str) -> Display {
     match tag {
         "head" | "title" | "script" | "style" | "template" | "noscript" | "noembed" | "iframe"
@@ -614,8 +617,8 @@ fn display(tag: &str) -> Display {
         | "menu" | "dl" | "table" | "hr" | "address" | "article" | "aside" | "body" | "caption"
         | "center" | "dd" | "details" | "dialog" | "div" | "dt" | "fieldset" | "figcaption"
         | "figure" | "footer" | "form" | "header" | "hgroup" | "html" | "legend" | "li"
-        | "main" | "nav" | "optgroup" | "option" | "search" | "section" | "summary" | "tbody"
-        | "textarea" | "tfoot" | "thead" | "tr" => Display::Block,
+        | "main" | "nav" | "search" | "section" | "summary" | "tbody" | "textarea" | "tfoot"
+        | "thead" | "tr" => Display::Block,
         _ => Display::Inline,
     }
 }

@@ -246,6 +246,47 @@ fn node_to_text_on_a_hidden_element_shows_it() {
 }
 
 #[test]
+fn select_reads_as_the_option_it_shows() {
+    // #107: one option, not one line per option (a country picker would be
+    // hundreds of lines).
+    assert_eq!(
+        text(
+            "<select><option>Afghanistan</option><option>Albania</option><option>Algeria</option></select>"
+        ),
+        "Afghanistan"
+    );
+    // The `selected` one, inside an `<optgroup>` too; set off from a label
+    // that runs into it.
+    let sizes = "<label>Size</label><select name=size>\n  <option value=s>Small\n  \
+                 <optgroup label=Large><option value=l SELECTED>Large</option>\n  <option>XL</optgroup>\n\
+                 </select>, in stock<p>Next</p>";
+    assert_eq!(text(sizes), "Size Large, in stock\n\nNext");
+    // Its text collapses; an empty select, or one without options, is nothing.
+    assert_eq!(
+        text("<p>a<select><option> x\n y</option></select>b</p>"),
+        "a x yb"
+    );
+    assert_eq!(
+        text("<p>a <select></select>b<select><optgroup label=g></select></p>"),
+        "a b"
+    );
+    // Hidden ones stay hidden; a `<datalist>` is never shown.
+    assert_eq!(text("<p>a<select hidden><option>x</select>b</p>"), "ab");
+    assert_eq!(
+        text("<p>a<datalist><option>x<option>y</datalist>b</p>"),
+        "ab"
+    );
+    // In a table cell, and called on the `<select>` or an `<option>` itself.
+    assert_eq!(
+        text("<table><tr><td><select><option>1<option selected>2</select><td>x</table>"),
+        "2\tx"
+    );
+    let dom = parse("<select><option>One<option>Two</select>");
+    assert_eq!(dom.find_by_tag("select").next().unwrap().to_text(), "One");
+    assert_eq!(dom.find_by_tag("option").nth(1).unwrap().to_text(), "Two");
+}
+
+#[test]
 fn not_text_content() {
     let dom = parse("<div><style>.x{}</style><p>a</p><p>b</p></div>");
     let div = dom.root().unwrap();
