@@ -117,10 +117,26 @@ dev pages, extracted with a mean F1 of 0.841, and turns down 161, with
 extractions (F1 of 0.8 or more) above bad ones (below 0.5), the confidence
 has an AUC of 0.862 on the dev split and 0.898 on the test split.
 
+### Comments
+
+`Dom::comments()` returns a page's comments, replies and forum posts apart
+from its article, each with author, date, text and depth. `main_content()`
+leaves comment sections out (and on a forum thread often picks one post), so
+the text of the comments outside it is the rest of the discussion. WCXB's
+forum pages count the posts as main content and its article pages do not,
+so appending them is a gain on the first and a loss on the second:
+
+| Page type | Split | Pages | With comments | `main_content()` F1 | with `comments()` F1 |
+|---|---|---:|---:|---:|---:|
+| forum | dev | 113 | 75 | 0.577 | 0.675 |
+| forum | test | 51 | 33 | 0.695 | 0.806 |
+| article | dev | 793 | 47 | 0.910 | 0.904 |
+| article | test | 257 | 38 | 0.924 | 0.904 |
+
 ## Speed
 
 <!-- timing: not checked by CI -->
-Measured when this report was last written, on the machine that wrote it (extraction only, release build, single thread): AEB 1.6 ms/page, WCXB dev 3.4 ms/page, WCXB test 1.9 ms/page.
+Measured when this report was last written, on the machine that wrote it (extraction only, release build, single thread): AEB 3.1 ms/page, WCXB dev 5.3 ms/page, WCXB test 2.3 ms/page.
 <!-- /timing -->
 
 ## Reproduce

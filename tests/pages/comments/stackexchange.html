@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html itemscope itemtype="https://schema.org/QAPage" class="html__responsive" lang="en">
+<head><meta charset="utf-8"><title>rust - Why does my arena index go stale after removal? - Stack Overflow</title></head>
+<body class="question-page">
+<header class="s-topbar"><a class="s-topbar--logo" href="https://stackoverflow.example"><span class="-img">Stack Overflow</span></a></header>
+<div id="content">
+  <div id="question-header"><h1 itemprop="name" class="fs-headline1"><a href="/questions/7001/why-does-my-arena-index-go-stale" class="question-hyperlink">Why does my arena index go stale after removal?</a></h1></div>
+  <div id="mainbar" role="main" aria-label="question and answers">
+    <div class="question js-question" data-questionid="7001" id="question" itemprop="mainEntity" itemscope itemtype="https://schema.org/Question">
+      <div class="postcell post-layout--right">
+        <div class="s-prose js-post-body" itemprop="text">
+          <p>After I remove a node and insert another one, an old index now points at the new node. How do arena-based trees avoid this?</p>
+        </div>
+        <div class="post-signature owner">
+          <div class="user-info"><div class="user-action-time">asked <span title="2026-01-20 09:15:00Z" class="relativetime">Jan 20 at 9:15</span></div><div class="user-details" itemprop="author" itemscope itemtype="http://schema.org/Person"><a href="/users/41/nodekeeper">nodekeeper</a><span class="d-none" itemprop="name">nodekeeper</span></div></div>
+        </div>
+      </div>
+      <div class="post-layout--right js-post-comments-component">
+        <div id="comments-7001" class="comments js-comments-container">
+          <ul class="comments-list js-comments-list">
+            <li id="comment-9001" class="comment js-comment" data-comment-id="9001">
+              <div class="js-comment-actions comment-actions"><div class="comment-score js-comment-edit-hide"><span title="number of 'useful comment' votes received" class="cool">2</span></div></div>
+              <div class="comment-text js-comment-text-and-form">
+                <div class="comment-body js-comment-edit-hide">
+                  <span class="comment-copy">Are you reusing freed slots?</span>
+                  <div class="d-inline-flex ai-center">&ndash;&nbsp;<a href="/users/52/slotwatcher" class="comment-user">slotwatcher</a></div>
+                  <span class="comment-date" dir="ltr"><a class="comment-link" href="#comment9001_7001"><span title="2026-01-20 09:20:41Z, License: CC BY-SA 4.0" class="relativetime-clean">Jan 20 at 9:20</span></a></span>
+                </div>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div id="answers">
+      <div id="answer-7002" class="answer js-answer accepted-answer" data-answerid="7002" itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
+        <div class="answercell post-layout--right">
+          <div class="s-prose js-post-body" itemprop="text">
+            <p>Store a generation number with each slot and in each index. Removing a node bumps the slot's generation, so an old index no longer matches and lookups fail instead of returning the new node.</p>
+          </div>
+          <div class="post-signature"><div class="user-info"><div class="user-action-time">answered <span title="2026-01-20 10:02:00Z" class="relativetime">Jan 20 at 10:02</span></div><div class="user-details" itemprop="author" itemscope itemtype="http://schema.org/Person"><a href="/users/7/genidx">genidx</a><span class="d-none" itemprop="name">genidx</span></div></div></div>
+        </div>
+        <div class="post-layout--right js-post-comments-component">
+          <div id="comments-7002" class="comments js-comments-container">
+            <ul class="comments-list js-comments-list">
+              <li id="comment-9010" class="comment js-comment">
+                <div class="comment-text js-comment-text-and-form">
+                  <div class="comment-body js-comment-edit-hide">
+                    <span class="comment-copy">This is what slotmap does, for reference.</span>
+                    <div class="d-inline-flex ai-center">&ndash;&nbsp;<a href="/users/52/slotwatcher" class="comment-user">slotwatcher</a></div>
+                    <span class="comment-date" dir="ltr"><a class="comment-link" href="#comment9010_7002"><span title="2026-01-20 10:10:00Z, License: CC BY-SA 4.0" class="relativetime-clean">Jan 20 at 10:10</span></a></span>
+                  </div>
+                </div>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="sidebar" class="show-votes" role="complementary" aria-label="sidebar"><div class="module sidebar-related"><h4>Related</h4><a href="/q/1">Arena allocation in Rust</a></div></div>
+</div>
+</body>
+</html>

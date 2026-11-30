@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Arena allocation for HTML trees? - help - Rust Users Forum</title>
+  <meta property="og:site_name" content="Rust Users Forum">
+</head>
+<body class="crawler">
+<!-- Discourse's server-rendered topic page (what crawlers and non-JS clients get). -->
+<header>
+  <a href="/"><img src="/uploads/logo.png" alt="Rust Users Forum" id="site-logo"></a>
+</header>
+<div id="main-outlet" class="wrap" role="main">
+  <div id="topic-title">
+    <h1><a href="/t/arena-allocation-for-html-trees/1234">Arena allocation for HTML trees?</a></h1>
+    <div class="topic-category" itemscope itemtype="http://schema.org/BreadcrumbList">
+      <span itemprop="itemListElement" itemscope itemtype="http://schema.org/ListItem"><a href="/c/help/5" class="badge-wrapper bullet" itemprop="item"><span class="badge-category-bg"></span><span class="badge-category clear-badge"><span class="category-name" itemprop="name">help</span></span></a></span>
+    </div>
+  </div>
+
+  <div itemscope itemtype="http://schema.org/DiscussionForumPosting">
+    <meta itemprop="headline" content="Arena allocation for HTML trees?">
+    <div id="post_1" class="topic-body crawler-post">
+      <div class="crawler-post-meta">
+        <span class="creator" itemprop="author" itemscope itemtype="http://schema.org/Person">
+          <a itemprop="url" href="https://users.example/u/ferris"><span itemprop="name">ferris</span></a>
+        </span>
+        <span class="crawler-post-infos">
+          <time itemprop="datePublished" datetime="2026-01-12T10:00:00Z" class="post-time">January 12, 2026, 10:00am</time>
+          <meta itemprop="dateModified" content="2026-01-12T10:00:00Z">
+          <span itemprop="position">1</span>
+        </span>
+      </div>
+      <div class="post" itemprop="text">
+        <p>I am writing a forgiving HTML parser and wondering whether an arena of nodes linked by index beats reference-counted nodes for traversal speed and memory.</p>
+      </div>
+      <div itemprop="interactionStatistic" itemscope itemtype="http://schema.org/InteractionCounter">
+        <meta itemprop="interactionType" content="http://schema.org/LikeAction"><meta itemprop="userInteractionCount" content="4"><span class="post-likes">4 Likes</span>
+      </div>
+    </div>
+
+    <div id="post_2" itemprop="comment" itemscope itemtype="http://schema.org/Comment" class="topic-body crawler-post">
+      <div class="crawler-post-meta">
+        <span class="creator" itemprop="author" itemscope itemtype="http://schema.org/Person">
+          <a itemprop="url" href="https://users.example/u/alice"><span itemprop="name">alice</span></a>
+        </span>
+        <span class="crawler-post-infos">
+          <time itemprop="datePublished" datetime="2026-01-12T11:30:00Z" class="post-time">January 12, 2026, 11:30am</time>
+          <span itemprop="position">2</span>
+        </span>
+      </div>
+      <div class="post" itemprop="text">
+        <p>An arena wins on both: one allocation for the nodes, and indices are smaller than pointers. Removal becomes a flag.</p>
+      </div>
+      <div itemprop="interactionStatistic" itemscope itemtype="http://schema.org/InteractionCounter"><span class="post-likes">2 Likes</span></div>
+    </div>
+
+    <div id="post_3" itemprop="comment" itemscope itemtype="http://schema.org/Comment" class="topic-body crawler-post">
+      <div class="crawler-post-meta">
+        <span class="creator" itemprop="author" itemscope itemtype="http://schema.org/Person">
+          <a itemprop="url" href="https://users.example/u/bob"><span itemprop="name">bob</span></a>
+        </span>
+        <span class="crawler-post-infos">
+          <time itemprop="datePublished" datetime="2026-01-13T08:05:00Z" class="post-time">January 13, 2026, 8:05am</time>
+          <span itemprop="position">3</span>
+        </span>
+      </div>
+      <div class="post" itemprop="text">
+        <p>Watch out for stale indices after removal; a generation counter per slot catches them.</p>
+      </div>
+    </div>
+  </div>
+</div>
+<footer class="container wrap">
+  <nav class="crawler-nav"><ul><li><a href="/">Home</a></li><li><a href="/categories">Categories</a></li><li><a href="/guidelines">Guidelines</a></li></ul></nav>
+  <p class="powered-by-link">Powered by <a href="https://www.discourse.org">Discourse</a>, best viewed with JavaScript enabled</p>
+</footer>
+</body>
+</html>
