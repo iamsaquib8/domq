@@ -24,7 +24,7 @@ Means over the pages.
 | Extraction | Precision | Recall | F1 |
 |---|---:|---:|---:|
 | `main_content()` | 93.2% | 98.9% | 95.0% |
-| Whole page (no reader mode) | 74.7% | 99.9% | 81.9% |
+| Whole page (no reader mode) | 74.9% | 99.9% | 82.2% |
 
 | Pages where reader mode's F1 is… | Pages |
 |---|---:|
@@ -71,7 +71,7 @@ The 15 pages with the lowest reader-mode F1, for tuning the heuristic:
 
 | Page | Precision | Recall | F1 |
 |---|---:|---:|---:|
-| `bug-1255978` | 17.4% | 100.0% | 29.7% |
+| `bug-1255978` | 17.7% | 100.0% | 30.1% |
 | `yahoo-3` | 21.5% | 100.0% | 35.4% |
 | `nytimes-5` | 23.3% | 100.0% | 37.8% |
 | `yahoo-4` | 40.9% | 100.0% | 58.0% |

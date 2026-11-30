@@ -525,6 +525,31 @@ fn elements_hidden_by_attribute_or_inline_style_are_skipped() {
 }
 
 #[test]
+fn select_is_the_option_it_shows() {
+    // #107: not a paragraph per option.
+    assert_eq!(
+        md(
+            "<select><option>Afghanistan</option><option>Albania</option><option>Algeria</option></select>"
+        ),
+        "Afghanistan"
+    );
+    assert_eq!(
+        md("<p><b>Size</b><select><option>S<option selected>*M*</select></p><h2>Next</h2>"),
+        "**Size** \\*M\\*\n\n## Next"
+    );
+    assert_eq!(
+        md("<h3>Pick <select><option>one<option>two</select></h3>"),
+        "### Pick one"
+    );
+    assert_eq!(
+        md("<table><tr><th>Qty<tr><td><select><option>1<option>2</select></table>"),
+        "| Qty |\n| --- |\n| 1 |"
+    );
+    assert_eq!(md("<p>a<select hidden><option>x</select>b</p>"), "ab");
+    assert_eq!(md("<ul><li><select><option>x</select></ul>"), "- x");
+}
+
+#[test]
 fn hidden_elements_are_skipped() {
     assert_eq!(
         md("<head><title>T</title></head><p>a<script>x</script><style>s</style>b</p>"),

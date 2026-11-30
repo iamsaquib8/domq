@@ -3,12 +3,13 @@
 //! Not `textContent`: hidden elements (`<head>`, `<script>`, `<style>`, …) are
 //! dropped, whitespace collapses as in a browser, block elements start a new
 //! line and paragraphs are separated by one blank line, `<br>` breaks the line,
-//! table cells are tab-separated, and `<pre>`/`<textarea>` text is kept
-//! verbatim. One iterative pass over the tree (`walk`), so depth is no concern.
+//! table cells are tab-separated, a `<select>` reads as the option it shows,
+//! and `<pre>`/`<textarea>` text is kept verbatim. One iterative pass over the
+//! tree (`walk`), so depth is no concern.
 
 use alloc::string::String;
 
-use super::{is_space, push_verbatim, skip_newline, walk, without_soft_hyphens};
+use super::{is_space, push_verbatim, shown_option, skip_newline, walk, without_soft_hyphens};
 use crate::node::{NodeId, NodeKind};
 use crate::tags::{self, Display};
 use crate::tree::{Dom, NodeRef};
@@ -22,16 +23,18 @@ impl Dom {
     /// browser's `innerText`; text hidden from people never reaches an LLM
     /// either), whitespace collapsed, a new line
     /// for each block element, a blank line between paragraphs, `<br>` as a line
-    /// break, tab-separated table cells and `<pre>` kept verbatim. The result
-    /// has no trailing whitespace on lines, no runs of blank lines, and no
-    /// leading or trailing blank lines.
+    /// break, tab-separated table cells, a `<select>` as the option it shows
+    /// (the `selected` one, else the first) and `<pre>` kept verbatim. The
+    /// result has no trailing whitespace on lines, no runs of blank lines, and
+    /// no leading or trailing blank lines.
     ///
     /// ```
     /// let dom = domq::parse(
     ///     "<head><title>T</title></head><h1>Hello</h1>\
-    ///      <p>Some   <b>bold</b>\n text.<br>Next line.</p><script>x()</script>",
+    ///      <p>Some   <b>bold</b>\n text.<br>Next line.</p><script>x()</script>\
+    ///      <label>Size</label><select><option>S<option selected>M</select>",
     /// );
-    /// assert_eq!(dom.to_text(), "Hello\n\nSome bold text.\nNext line.");
+    /// assert_eq!(dom.to_text(), "Hello\n\nSome bold text.\nNext line.\n\nSize M");
     /// ```
     pub fn to_text(&self) -> String {
         let mut text = Text {
@@ -194,6 +197,12 @@ impl Text {
             "br" if enter => self.breaks = (self.breaks + 1).min(2),
             "code" if enter => self.code += 1,
             "code" => self.code = self.code.saturating_sub(1),
+            // The option it shows, set off from a label that runs into it.
+            "select" => {
+                self.space = true;
+                shown_option(node, &mut |n, enter| self.visit(n, enter));
+                return false;
+            }
             "pre" | "textarea" if enter => {
                 self.pre += 1;
                 self.fresh = true;
