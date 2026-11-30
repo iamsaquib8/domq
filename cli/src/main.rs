@@ -24,6 +24,7 @@ mod llms;
 mod manpage;
 mod mcp;
 mod pretty;
+mod sandbox;
 
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};

@@ -385,7 +385,8 @@ gets back what it needs, instead of reading raw markup:
 | `lint` | accessibility and markup problems, with line and column |
 
 Every tool is read-only and works only on the HTML in its arguments: domq never
-fetches URLs or reads files. Long results come in pages (`max_chars` and
+fetches URLs, and reads a file only under a directory you allow with
+`--allow-read` (pass its `path` instead of the markup). Long results come in pages (`max_chars` and
 `offset`, or `limit` and `cursor`), and limits on the input, the parse and the
 result keep one hostile page from exhausting the server. It speaks MCP
 2026-07-28 and the earlier handshake-based revisions (2025-11-25 back to

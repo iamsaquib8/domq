@@ -23,7 +23,7 @@ The WASI build works too: `"command": "wasmtime", "args": ["domq.wasm", "mcp"]`.
 
 ## Tools
 
-| Tool | Arguments (besides `html`) | Returns |
+| Tool | Arguments (besides `html` or `path`) | Returns |
 |---|---|---|
 | `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `frontmatter`, `max_chars` (40000), `offset` | the page, or each match, as Markdown; with `frontmatter: true`, behind the page's metadata as YAML frontmatter. Also `{markdown, estimated_tokens, truncated, next_offset, total_chars}` |
 | `text` | `selector`, `main`, `max_chars` (40000), `offset` | readable text. Also `{text, estimated_tokens, truncated, next_offset, total_chars}` |
@@ -46,6 +46,31 @@ tracking parameters, SVG images or `data:` URIs, and images as their alt text
 `estimated_tokens` is a heuristic (about four characters a token), not a
 tokenizer count: see [the method](cookbook/reader-mode.md#for-a-prompt-the-llm-preset-and-a-token-estimate). A worked example, from `outline` to
 `extract`, is in [Give an agent a page](cookbook/agent-page.md).
+
+## Read pages from files
+
+Passing a 300 KB page as `html` makes the agent copy all of it into its tool
+call. With `--allow-read DIR`, every tool takes a `path` instead: the file is
+read on the server, and the markup never passes through the model.
+
+```sh
+claude mcp add domq -- domq mcp --allow-read /tmp/agent-cache
+```
+
+Pair it with a fetch tool that saves pages to that directory (or have the
+agent `curl -o /tmp/agent-cache/page.html …`), then call
+`markdown {"path": "page.html", "main": true}`. A relative `path` is looked
+up in each allowed directory in turn; an absolute one must lie inside one.
+`--allow-read` can be given more than once.
+
+Reading is **off by default**, and limited to regular files under the
+allowed directories: a `path` with a `..` component is refused, and so is
+one that resolves (symlinks followed, both sides canonicalized) to anything
+outside them, as are directories, devices and files larger than
+`--max-input-bytes`. Files are decoded as the CLI decodes them (BOM,
+`<meta charset>`, UTF-8, else Windows-1252). Allow only directories that you
+and the tool that saves pages write to: see [the security
+notes](https://github.com/iamsaquib8/domq/blob/main/SECURITY.md#domq-mcp-files-and-sockets).
 
 ## Long results come in pages
 
@@ -75,7 +100,8 @@ the server or flooding the client:
 
 | Option | Default | What it does |
 |---|---|---|
-| `--max-input-bytes SIZE` | `10M` | a larger `html` argument is refused with a tool error |
+| `--allow-read DIR` | off | tools may read a page from a file under DIR, given as `path` ([above](#read-pages-from-files)) |
+| `--max-input-bytes SIZE` | `10M` | a larger `html` argument (or file) is refused with a tool error |
 | `--max-nodes N` | `1000000` | each page is parsed into at most N nodes |
 | `--max-depth N` | `512` | elements of a page nest at most N deep |
 | `--max-output-bytes SIZE` | `1M` | a larger result is replaced by a tool error that asks for less (a narrower selector, a smaller `limit` or `max_chars`, or the next page) |
@@ -92,7 +118,9 @@ next one.
 ## Safety
 
 - Every tool is **read-only** and **closed-world**: it works on the `html`
-  argument alone and never fetches URLs, reads files or runs scripts.
+  argument alone and never fetches URLs or runs scripts. It reads a file
+  only when the server runs with `--allow-read`, and only under the
+  directories it names.
 - Text and Markdown output leave out content a browser never shows:
   elements with `hidden`, inline `display: none` or `visibility: hidden`,
   `<template>`, comments, scripts and styles. Text hidden in other ways

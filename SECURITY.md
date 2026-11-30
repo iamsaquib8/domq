@@ -32,6 +32,22 @@ that is dangerous when inserted into a web page is not a vulnerability in this
 crate. If you need to clean untrusted HTML, use
 [`ammonia`](https://crates.io/crates/ammonia).
 
+## `domq mcp`: files and sockets
+
+`domq mcp` reads no files and opens no sockets unless told to.
+
+- **`--allow-read DIR`** lets the tools read a page from a file under DIR
+  (repeatable). A `path` with a `..` component is refused; any other is
+  canonicalized (symlinks resolved) and must lie inside a canonicalized
+  allowed directory, compared component by component, and be a regular file
+  no larger than `--max-input-bytes`. Reading a file outside the allowed
+  directories this way is a vulnerability: please report it. The check and
+  the read are separate steps, so someone who can write to an allowed
+  directory while the server runs could swap a checked file for a symlink
+  in between: allow only directories that you, and the tool that saves
+  pages there, write to. The model chooses the paths, so anything in those
+  directories is readable by it.
+
 ## Reporting
 
 Please report privately, not in a public issue:

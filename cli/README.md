@@ -571,7 +571,7 @@ codex mcp add domq -- domq mcp         # Codex CLI
 clients). The WASI build works too: `"command": "wasmtime", "args":
 ["domq.wasm", "mcp"]`.
 
-| Tool | Arguments (besides `html`) | Returns |
+| Tool | Arguments (besides `html` or `path`) | Returns |
 |---|---|---|
 | `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `frontmatter`, `max_chars` (40000), `offset` | Markdown of the page, or of each match; `{markdown, estimated_tokens, truncated, next_offset, total_chars}` |
 | `text` | `selector`, `main`, `max_chars` (40000), `offset` | readable text; `{text, estimated_tokens, truncated, next_offset, total_chars}` |
@@ -591,7 +591,11 @@ the list tools return `limit` items and a `next_cursor` to pass back as
 `cursor`.
 
 All tools are read-only (`readOnlyHint`) and closed-world: they work on the
-`html` argument alone and never fetch URLs or touch files. JSON results come as
+`html` argument alone and never fetch URLs. Started with `--allow-read DIR`
+(repeatable; off by default), they take the `path` of a file under DIR
+instead, so the agent need not copy the markup into its call; paths with
+`..`, symlinks out of DIR and anything but regular files are refused. JSON
+results come as
 `structuredContent` (with an `outputSchema`) and as text. An invalid selector
 or argument is a tool error whose message points at the problem, so the model
 can fix it and retry.
