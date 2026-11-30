@@ -12,6 +12,7 @@ use crate::serialize::is_space;
 use crate::tree::{Dom, NodeRef};
 
 mod article;
+mod comments;
 mod json_ld;
 mod links;
 mod meta;
@@ -20,6 +21,7 @@ mod readable;
 pub(crate) mod table;
 
 pub use article::Article;
+pub use comments::Comment;
 pub use links::{Link, Resource};
 pub use meta::Metadata;
 pub use outline::{OutlineNode, PageOutline};

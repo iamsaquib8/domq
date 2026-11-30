@@ -167,6 +167,14 @@ fn extract(dom: &Dom, tables: usize) {
         }
         None => assert!(!dom.has_main_content()),
     }
+    let comments = dom.comments();
+    for (i, comment) in comments.iter().enumerate() {
+        assert!(!comment.text.is_empty());
+        if let Some(p) = comment.parent {
+            assert!(p < i, "a reply comes after its parent");
+            assert!(comments[p].depth < comment.depth);
+        }
+    }
     for table in dom.find_by_tag("table").take(tables) {
         let rows = table.table_rows();
         let _ = to_csv(&rows);
