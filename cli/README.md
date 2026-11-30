@@ -582,11 +582,11 @@ clients). The WASI build works too: `"command": "wasmtime", "args":
 
 | Tool | Arguments (besides `html` or `path`) | Returns |
 |---|---|---|
-| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `frontmatter`, `max_chars` (40000), `offset` | Markdown of the page, or of each match; `{markdown, estimated_tokens, truncated, next_offset, total_chars}` |
+| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `skip_tags`, `keep_tags`, `preset`, `frontmatter`, `max_chars` (40000), `offset` | Markdown of the page, or of each match; `{markdown, estimated_tokens, truncated, next_offset, total_chars}` |
 | `text` | `selector`, `main`, `max_chars` (40000), `offset` | readable text; `{text, estimated_tokens, truncated, next_offset, total_chars}` |
 | `select` | `selector`, `limit` (50), `cursor`, `include_html`, `max_chars` (1000) | `{count, next_cursor, truncated, matches: [{tag, attrs, text, html?}]}` |
 | `extract` | `fields` (name → spec, as in `-e`), `selector`, `base_url`, `limit` (100), `cursor` | `{count, next_cursor, results: [{…}]}`, one object per match of `selector` |
-| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `limit` (20), `cursor` | `{count, next_cursor, chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
+| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `skip_tags`, `keep_tags`, `preset`, `limit` (20), `cursor` | `{count, next_cursor, chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
 | `links` | `selector`, `region`, `base_url`, `limit` (200), `cursor` | `{count, next_cursor, links: [{url, text}]}`; `region` keeps one part of the page, as `--region` |
 | `forms` | `selector`, `base_url`, `limit` (20), `cursor` | `{count, next_cursor, forms: [{action, method, enctype, id, name, fields, submit_buttons}]}`, as `--forms` prints them |
 | `metadata` | `base_url` | the `--meta` object |
