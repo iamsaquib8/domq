@@ -125,3 +125,110 @@ fn bad_options_are_usage_errors() {
         );
     }
 }
+
+/// A fresh directory for one test.
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("domq-mcp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    dir
+}
+
+#[test]
+fn allow_read_serves_files_under_the_directory_only() {
+    let root = scratch("allow-read");
+    let cache = root.join("cache");
+    std::fs::create_dir_all(cache.join("site")).expect("mkdir");
+    std::fs::write(
+        cache.join("site/post.html"),
+        "<nav><a href=/>Home</a></nav><article><h1>Post</h1><p>Body.</p></article>",
+    )
+    .expect("write");
+    std::fs::write(root.join("secret.html"), "<p>secret</p>").expect("write");
+    std::fs::write(cache.join("big.html"), "x".repeat(5000)).expect("write");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("secret.html"), cache.join("link.html"))
+            .expect("symlink");
+        std::os::unix::fs::symlink("/etc", cache.join("etc")).expect("symlink");
+    }
+    let cache_arg = cache.to_str().expect("utf8 path");
+    let absolute = cache.join("site/post.html");
+    let outside = root.join("secret.html");
+    let args = |path: &str| format!(r#"{{"path":{}}}"#, json(path));
+    let input = [
+        call(
+            1,
+            "markdown",
+            r#"{"path":"site/post.html","selector":"article"}"#,
+        ),
+        call(2, "select", r#"{"path":"site/post.html","selector":"h1"}"#),
+        call(3, "text", &args(absolute.to_str().expect("utf8"))),
+        call(4, "text", &args("../secret.html")),
+        call(5, "text", &args(outside.to_str().expect("utf8"))),
+        call(6, "text", &args("missing.html")),
+        call(7, "text", r#"{"path":"site/post.html","html":"<p>x</p>"}"#),
+        call(8, "text", &args("big.html")),
+        call(9, "text", &args("site")),
+        call(10, "text", &args("link.html")),
+        call(11, "text", &args("etc/hosts")),
+    ]
+    .concat();
+    let (lines, err, code) = mcp(
+        &["--allow-read", cache_arg, "--max-input-bytes", "4K"],
+        input.as_bytes(),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(lines.len(), 11, "{lines:?}");
+    let ok = |i: usize, expected: &str| {
+        assert!(
+            lines[i].contains(expected) && lines[i].contains(r#""isError":false"#),
+            "{i}: {}",
+            lines[i]
+        );
+    };
+    let refused = |i: usize, expected: &str| {
+        assert!(
+            lines[i].contains(expected) && lines[i].contains(r#""isError":true"#),
+            "{i}: {}",
+            lines[i]
+        );
+    };
+    ok(0, r##""text":"# Post\n\nBody.""##);
+    ok(1, r#""text":"Post""#);
+    ok(2, "Home");
+    refused(3, "'..' is not allowed");
+    refused(4, "outside the directories this server may read");
+    refused(5, "no such file: `missing.html`");
+    refused(6, "give `html` or `path`, not both");
+    refused(7, "over this server's limit of 4096 bytes");
+    refused(8, "is not a regular file");
+    if cfg!(unix) {
+        refused(9, "outside the directories this server may read");
+        refused(10, "outside the directories this server may read");
+    }
+    assert!(!lines.iter().any(|l| l.contains("<p>secret</p>")));
+
+    // Off by default: `path` is refused with a pointer to the option.
+    let (lines, _, _) = mcp(&[], call(1, "text", &args("site/post.html")).as_bytes());
+    assert!(
+        lines[0].contains("reading files is off") && lines[0].contains("--allow-read"),
+        "{}",
+        lines[0]
+    );
+    let (lines, _, _) = mcp(&[], call(1, "text", "{}").as_bytes());
+    assert!(
+        lines[0].contains("missing required argument `html`"),
+        "{}",
+        lines[0]
+    );
+    // The directory must exist.
+    let missing = root.join("nope");
+    let (_, err, code) = mcp(&["--allow-read", missing.to_str().expect("utf8")], b"");
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("--allow-read") && err.contains("no such file or directory"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}

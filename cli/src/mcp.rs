@@ -1,8 +1,10 @@
 //! `domq mcp`: a Model Context Protocol server over stdio.
 //!
 //! The tools work on HTML the agent passes in (the `html` argument) and never
-//! touch the network or the file system, so every call is a pure function of
-//! its arguments: read-only, idempotent and closed-world.
+//! touch the network, so every call is a pure function of its arguments:
+//! read-only, idempotent and closed-world. Started with `--allow-read DIR`,
+//! they also take the `path` of a file under DIR instead (see
+//! [`crate::sandbox`]).
 //!
 //! Both protocol eras are served on the same stdin/stdout:
 //!
@@ -23,7 +25,7 @@
 //! `limit` and `cursor`), and a result larger than `--max-output-bytes` is
 //! replaced by an error that asks for less.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
@@ -315,8 +317,8 @@ fn request(id: &str, method: &str, params: &Value, opts: &McpOptions) -> String 
         }
     };
     match method {
-        "initialize" if !modern => initialize(id, params),
-        "server/discover" => discover(id),
+        "initialize" if !modern => initialize(id, params, opts),
+        "server/discover" => discover(id, opts),
         "ping" => success(id, modern, &[]),
         "tools/list" => tools_list(id, modern),
         "tools/call" => tools_call(id, modern, params, opts),
@@ -345,9 +347,22 @@ fn capabilities() -> &'static str {
     r#"{"tools":{}}"#
 }
 
+/// What the server tells the model about itself: [`INSTRUCTIONS`], and
+/// whether it may pass a file's `path`.
+fn instructions(opts: &McpOptions) -> String {
+    if opts.allow_read.is_empty() {
+        return INSTRUCTIONS.to_string();
+    }
+    format!(
+        "{INSTRUCTIONS} This server can also read the page from a file: pass its `path` \
+         (absolute, or relative to a directory the server allows) instead of `html`, \
+         which saves sending the markup."
+    )
+}
+
 /// Legacy `initialize`: answer with the client's revision if it is one we
 /// know, else the newest legacy one.
-fn initialize(id: &str, params: &Value) -> String {
+fn initialize(id: &str, params: &Value, opts: &McpOptions) -> String {
     let requested = params.get("protocolVersion").and_then(Value::as_str);
     let version = requested
         .filter(|v| LEGACY.contains(v))
@@ -359,19 +374,19 @@ fn initialize(id: &str, params: &Value) -> String {
             ("protocolVersion", json::string(version)),
             ("capabilities", capabilities().to_string()),
             ("serverInfo", server_info()),
-            ("instructions", json::string(INSTRUCTIONS)),
+            ("instructions", json::string(&instructions(opts))),
         ],
     )
 }
 
-fn discover(id: &str) -> String {
+fn discover(id: &str, opts: &McpOptions) -> String {
     success(
         id,
         true,
         &[
             ("supportedVersions", supported_versions()),
             ("capabilities", capabilities().to_string()),
-            ("instructions", json::string(INSTRUCTIONS)),
+            ("instructions", json::string(&instructions(opts))),
             ("ttlMs", TTL_MS.to_string()),
             ("cacheScope", "\"public\"".to_string()),
         ],
@@ -404,6 +419,7 @@ fn tools_call(id: &str, modern: bool, params: &Value, opts: &McpOptions) -> Stri
         members,
         schema: json::parse(tool.input).unwrap_or(Value::Null),
         opts,
+        file: OnceCell::new(),
         truncated: Cell::new(false),
     };
     let outcome = args.check_known(tool).and_then(|()| (tool.run)(&args));
@@ -604,6 +620,8 @@ struct Args<'a> {
     /// and ranges of the numbers.
     schema: Value,
     opts: &'a McpOptions,
+    /// The page read from the `path` argument, once read.
+    file: OnceCell<String>,
     /// A page parsed for this call was over the parse budget.
     truncated: Cell<bool>,
 }
@@ -618,9 +636,25 @@ impl Args<'_> {
         dom
     }
 
-    /// The `html` argument, refused when it is over `--max-input-bytes`.
+    /// The page: the `html` argument, or the file the `path` argument names
+    /// (read once). Refused when it is over `--max-input-bytes`.
     fn html(&self) -> Result<&str, String> {
-        let html = self.required_str("html")?;
+        let html = match (self.str("html")?, self.str("path")?) {
+            (Some(_), Some(_)) => return Err("give `html` or `path`, not both".to_string()),
+            (None, None) if self.opts.allow_read.is_empty() => {
+                return Err("missing required argument `html`".to_string());
+            }
+            (None, None) => return Err("missing required argument `html` (or `path`)".to_string()),
+            (None, Some(path)) => {
+                if let Some(page) = self.file.get() {
+                    return Ok(page);
+                }
+                let page =
+                    crate::sandbox::read(&self.opts.allow_read, path, self.opts.max_input_bytes)?;
+                return Ok(self.file.get_or_init(|| page));
+            }
+            (Some(html), None) => html,
+        };
         if html.len() > self.opts.max_input_bytes {
             return Err(format!(
                 "the page is {} bytes, over this server's limit of {} bytes (domq mcp \
@@ -803,7 +837,10 @@ impl Tool {
 // Argument schemas shared by several tools.
 macro_rules! html_arg {
     () => {
-        r#""html":{"type":"string","description":"The HTML document or fragment. Any quality: broken markup is repaired, never rejected."}"#
+        concat!(
+            r#""html":{"type":"string","description":"The HTML document or fragment. Any quality: broken markup is repaired, never rejected. Required, unless `path` is given."},"#,
+            r#""path":{"type":"string","description":"Instead of `html`: the file to read the page from, absolute or relative to a directory the server allows. Only when the server runs with --allow-read; '..' and symlinks out of those directories are refused."}"#
+        )
     };
 }
 macro_rules! selector_arg {
@@ -896,7 +933,7 @@ const TOOLS: &[Tool] = &[
             markdown_options_args!(),
             r#","frontmatter":{"type":"boolean","default":false,"description":"Start the Markdown with the page's metadata as YAML frontmatter: title, canonical, author, published, description, lang, site_name, image, keywords and word_count. Read from the whole page, whatever selector and main pick."},"#,
             text_page_args!(),
-            r#"},"required":["html"],"additionalProperties":false}"#
+            r#"},"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"markdown":{"type":"string"},"#,
@@ -923,7 +960,7 @@ const TOOLS: &[Tool] = &[
             main_arg!(),
             ",",
             text_page_args!(),
-            r#"},"required":["html"],"additionalProperties":false}"#
+            r#"},"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"text":{"type":"string"},"#,
@@ -948,7 +985,7 @@ const TOOLS: &[Tool] = &[
             selector_arg!(),
             ",",
             page_args!("outline items", 200, 5000),
-            r#"},"required":["html"],"additionalProperties":false}"#
+            r#"},"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"#,
@@ -972,7 +1009,7 @@ const TOOLS: &[Tool] = &[
             page_args!("matches", 50, 1000),
             r#","include_html":{"type":"boolean","default":false,"description":"Also return each match's outer HTML."}"#,
             r#","max_chars":{"type":"integer","minimum":0,"default":1000,"description":"Cut each match's text and HTML to this many characters (0 = no limit)."}"#,
-            r#"},"required":["html","selector"],"additionalProperties":false}"#
+            r#"},"required":["selector"],"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"#,
@@ -999,7 +1036,7 @@ const TOOLS: &[Tool] = &[
             base_arg!(),
             ",",
             page_args!("objects", 100, 5000),
-            r#"},"required":["html","fields"],"additionalProperties":false}"#
+            r#"},"required":["fields"],"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"#,
@@ -1030,7 +1067,7 @@ const TOOLS: &[Tool] = &[
             markdown_options_args!(),
             ",",
             page_args!("chunks", 20, 1000),
-            r#"},"required":["html"],"additionalProperties":false}"#
+            r#"},"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"#,
@@ -1057,7 +1094,7 @@ const TOOLS: &[Tool] = &[
             base_arg!(),
             ",",
             page_args!("links", 200, 5000),
-            r#"},"required":["html"],"additionalProperties":false}"#
+            r#"},"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"#,
@@ -1107,7 +1144,7 @@ const TOOLS: &[Tool] = &[
             html_arg!(),
             ",",
             base_arg!(),
-            r#"},"required":["html"],"additionalProperties":false}"#
+            r#"},"additionalProperties":false}"#
         ),
         output: Some(
             r#"{"type":"object","properties":{"title":{"type":["string","null"]},"description":{"type":["string","null"]},"canonical":{"type":["string","null"]},"lang":{"type":["string","null"]},"site_name":{"type":["string","null"]},"image":{"type":["string","null"]},"author":{"type":["string","null"]},"published":{"type":["string","null"]},"keywords":{"type":"array","items":{"type":"string"}},"og":{"type":"array","items":{"type":"array","items":{"type":"string"}}},"twitter":{"type":"array","items":{"type":"array","items":{"type":"string"}}},"json_ld":{"type":"array","items":{"type":"string"}},"feeds":{"type":"array","items":{"type":"string"}}}}"#,
@@ -1125,7 +1162,7 @@ const TOOLS: &[Tool] = &[
             html_arg!(),
             r#","selector":{"type":"string","description":"CSS selector for the tables to read (default: table)."},"#,
             page_args!("tables", 20, 1000),
-            r#"},"required":["html"],"additionalProperties":false}"#
+            r#"},"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"#,
@@ -1150,7 +1187,7 @@ const TOOLS: &[Tool] = &[
             html_arg!(),
             r#","include_notes":{"type":"boolean","default":false,"description":"Also report notes: valid HTML that may still be a mistake, such as omitted optional end tags, unknown entities, images without width and height, and buttons without a type in forms."},"#,
             page_args!("findings", 200, 5000),
-            r#"},"required":["html"],"additionalProperties":false}"#
+            r#"},"additionalProperties":false}"#
         ),
         output: Some(concat!(
             r#"{"type":"object","properties":{"errors":{"type":"integer"},"warnings":{"type":"integer"},"notes":{"type":"integer"},"#,
@@ -2443,6 +2480,37 @@ mod tests {
         assert_eq!(cut("héllo".to_string(), 2), "hé…");
         assert_eq!(cut("hé".to_string(), 2), "hé");
         assert_eq!(cut("abc".to_string(), 0), "abc");
+    }
+
+    /// Every tool takes `html` or `path`, so neither is required by the
+    /// schema; the instructions mention `path` only when it can be used.
+    #[test]
+    fn every_tool_takes_html_or_a_path() {
+        for tool in TOOLS {
+            let schema = json::parse(tool.input).expect("schema");
+            let props = schema.get("properties").expect("properties");
+            assert!(props.get("html").is_some() && props.get("path").is_some());
+            let required = schema.get("required").map(Value::to_json);
+            assert!(
+                !required.unwrap_or_default().contains("html"),
+                "{}",
+                tool.name
+            );
+        }
+        let reading = McpOptions {
+            allow_read: vec![std::env::temp_dir()],
+            ..McpOptions::default()
+        };
+        assert!(instructions(&reading).contains("pass its `path`"));
+        assert_eq!(instructions(&McpOptions::default()), INSTRUCTIONS);
+        let missing = call("text", "{}");
+        assert_eq!(text_of(&missing), "missing required argument `html`");
+        let reply = super::handle_line(
+            modern(9, "tools/call", r#""name":"text","arguments":{}"#).as_bytes(),
+            &reading,
+        )
+        .expect("reply");
+        assert!(reply.contains("missing required argument `html` (or `path`)"));
     }
 
     #[test]

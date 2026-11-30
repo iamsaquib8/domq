@@ -164,9 +164,10 @@ USAGE:
     domq mcp [OPTIONS]
 
     Speaks the Model Context Protocol on stdin/stdout, so an agent can parse
-    and query HTML it already has: the tools take the HTML as an argument and
-    never fetch URLs or touch files. Supports protocol 2026-07-28 and the
-    handshake-based revisions 2025-11-25 back to 2024-11-05.
+    and query HTML it already has: the tools take the HTML as an argument (or,
+    with --allow-read, the path of a file under DIR) and never fetch URLs.
+    Supports protocol 2026-07-28 and the handshake-based revisions 2025-11-25
+    back to 2024-11-05.
 
 TOOLS (all read-only):
     markdown    the page (or each match of a selector) as Markdown
@@ -198,9 +199,13 @@ LIMITS:
     and next_cursor (pass it back as cursor for the next page).
 
 OPTIONS:
+        --allow-read <DIR>      Let tools read a page from a file under DIR,
+                                given as path instead of html (repeatable; off
+                                by default). Paths with '..', and symlinks out
+                                of DIR, are refused
         --max-input-bytes <SIZE>
-                                Refuse pages larger than SIZE (default 10M; K,
-                                M and G count in 1024s)
+                                Refuse pages (and files) larger than SIZE
+                                (default 10M; K, M and G count in 1024s)
         --max-nodes <N>         Parse at most N nodes of a page (default
                                 1000000)
         --max-depth <N>         Nest a page's elements at most N deep (default
@@ -635,6 +640,9 @@ pub struct LintOptions {
 /// exhausting the server or flooding the model's context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpOptions {
+    /// The directories tools may read pages from (`--allow-read`),
+    /// canonicalized; none by default.
+    pub allow_read: Vec<std::path::PathBuf>,
     /// The largest page a tool takes, in bytes.
     pub max_input_bytes: usize,
     /// The node budget each page is parsed within.
@@ -648,6 +656,7 @@ pub struct McpOptions {
 impl Default for McpOptions {
     fn default() -> Self {
         McpOptions {
+            allow_read: Vec::new(),
             max_input_bytes: 10 << 20,
             max_nodes: 1_000_000,
             max_depth: 512,
@@ -1072,6 +1081,10 @@ fn parse_mcp(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError
         };
         match name {
             "-h" | "--help" if inline.is_none() => return Ok(Command::McpHelp),
+            "--allow-read" => {
+                let dir = crate::sandbox::allowed_dir(&value(inline)?).map_err(ArgError::mcp)?;
+                opts.allow_read.push(dir);
+            }
             "--max-input-bytes" => opts.max_input_bytes = size(name, &value(inline)?)?,
             "--max-output-bytes" => opts.max_output_bytes = size(name, &value(inline)?)?,
             "--max-nodes" => opts.max_nodes = count(name, &value(inline)?)?,
@@ -1311,9 +1324,9 @@ pub(crate) struct Opt {
 }
 
 impl Opt {
-    /// Whether its value names a file.
+    /// Whether its value names a file (or a directory).
     pub fn takes_file(&self) -> bool {
-        self.value == Some("FILE")
+        matches!(self.value, Some("FILE" | "DIR"))
     }
 
     const fn repeatable(self) -> Opt {
@@ -1441,6 +1454,7 @@ const ALIASES: &[(&str, &str)] = &[("remove", "remove-nodes"), ("file", "filenam
 
 /// Every option of `domq mcp`, in `domq mcp --help` order.
 pub(crate) const MCP_OPTIONS: &[Opt] = &[
+    valued("allow-read", None, "DIR").repeatable(),
     valued("max-input-bytes", None, "SIZE"),
     valued("max-nodes", None, "N"),
     valued("max-depth", None, "N"),
@@ -2185,6 +2199,7 @@ mod tests {
         assert_eq!(
             opts,
             McpOptions {
+                allow_read: Vec::new(),
                 max_input_bytes: 512 << 10,
                 max_nodes: 2000,
                 max_depth: 64,
@@ -2214,6 +2229,20 @@ mod tests {
             mcp(&["--max-input-bytes"]),
             Err("option '--max-input-bytes' needs a value".into())
         );
+        // --allow-read takes existing directories, canonicalized, in order.
+        let here = std::env::current_dir().expect("cwd");
+        let opts = mcp(&["--allow-read", ".", "--allow-read=src"]).expect("parses");
+        assert_eq!(
+            opts.allow_read,
+            [
+                here.canonicalize().expect("canonical"),
+                here.join("src").canonicalize().expect("canonical")
+            ]
+        );
+        let err = mcp(&["--allow-read", "no-such-dir"]).unwrap_err();
+        assert!(err.starts_with("--allow-read 'no-such-dir': "), "{err}");
+        let err = mcp(&["--allow-read", "Cargo.toml"]).unwrap_err();
+        assert_eq!(err, "--allow-read 'Cargo.toml': not a directory");
         // The help states the defaults.
         let d = McpOptions::default();
         assert_eq!((d.max_input_bytes, d.max_output_bytes), (10 << 20, 1 << 20));
