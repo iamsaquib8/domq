@@ -68,8 +68,9 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 (with --links, links without text)
         --exit-status           Exit 1 when nothing matches (with -e, when no
                                 field has a value: every one is null or [])
-        --wrap <N>              Wrap -t/--text lines at N columns (0: no
-                                wrapping); <pre> text and tables are kept
+        --wrap <N>              Wrap -t/--text and -m/--markdown lines at N
+                                columns (0: no wrapping); <pre> text, code,
+                                headings and tables are kept
         --align-tables          Lay tables out as aligned columns in
                                 -t/--text output, not tab-separated cells
         --markdown-links <STYLE>
@@ -80,6 +81,22 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 alt or drop
         --markdown-drop-data-uris
                                 Strip data: URIs in Markdown links and images
+        --markdown-headings <STYLE>
+                                Heading style for -m/--markdown: atx (# Title,
+                                default) or setext (Title over ===, levels 1-2)
+        --markdown-bullet <STYLE>
+                                List bullet for -m/--markdown: dash (-, default),
+                                star (*) or plus (+)
+        --markdown-emphasis <STYLE>
+                                Emphasis for -m/--markdown: star (*em*,
+                                **strong**, default) or underscore (_em_)
+        --markdown-fence <STYLE>
+                                Code block fence for -m/--markdown: backtick
+                                (default) or tilde (~~~)
+        --markdown-keep <TAGS>  Write these elements as raw HTML in Markdown
+                                (comma-separated tag names; repeatable)
+        --markdown-skip <TAGS>  Leave these elements out of Markdown, with their
+                                content (comma-separated tag names; repeatable)
         --frontmatter           Start the Markdown with the page's metadata as
                                 YAML frontmatter (title, canonical, author,
                                 published, description, ..., word_count)
@@ -462,8 +479,9 @@ TOOLS (all read-only):
     lint        accessibility and markup problems, with positions
 
     markdown and chunks also take links (inline, reference, footer), images
-    (keep, alt, drop) and drop_data_uris, like the --markdown-* flags. Chunks
-    always write links inline: each chunk must stand alone. Both take preset
+    (keep, alt, drop), drop_data_uris, skip_tags and keep_tags (lists of tag
+    names), like the --markdown-* flags. Chunks always write links inline:
+    each chunk must stand alone. Both take preset
     "llm", like --llm, and report estimated_tokens (like --tokens) in their
     structured result. markdown takes frontmatter too, like --frontmatter.
 

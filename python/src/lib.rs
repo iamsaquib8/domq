@@ -735,6 +735,68 @@ fn parse_py_markdown_options(
     Ok(opts)
 }
 
+/// Apply the Markdown style keywords (`heading_style`, `bullet`, `emphasis`,
+/// `fence`, `keep_tags`, `skip_tags`, `wrap`) to `opts`.
+#[allow(clippy::too_many_arguments)]
+fn apply_py_markdown_style(
+    opts: &mut domq::MarkdownOptions,
+    heading_style: Option<&str>,
+    bullet: Option<&str>,
+    emphasis: Option<&str>,
+    fence: Option<&str>,
+    keep_tags: Option<Vec<String>>,
+    skip_tags: Option<Vec<String>>,
+    wrap: Option<usize>,
+) -> PyResult<()> {
+    if let Some(style) = heading_style {
+        opts.heading_style = match style.to_ascii_lowercase().as_str() {
+            "atx" => domq::HeadingStyle::Atx,
+            "setext" => domq::HeadingStyle::Setext,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown heading_style {other:?}; expected 'atx' or 'setext'"
+                )));
+            }
+        };
+    }
+    // One of the characters `allowed`.
+    let one_of = |name: &str, value: Option<&str>, allowed: &str| -> PyResult<Option<char>> {
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let mut chars = value.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if allowed.contains(c) => Ok(Some(c)),
+            _ => {
+                let names: Vec<String> = allowed.chars().map(|c| format!("'{c}'")).collect();
+                Err(PyValueError::new_err(format!(
+                    "unknown {name} {value:?}; expected {}",
+                    names.join(", ")
+                )))
+            }
+        }
+    };
+    if let Some(c) = one_of("bullet", bullet, "-*+")? {
+        opts.bullet = c;
+    }
+    if let Some(c) = one_of("emphasis", emphasis, "*_")? {
+        opts.emphasis = c;
+    }
+    if let Some(c) = one_of("fence", fence, "`~")? {
+        opts.fence = c;
+    }
+    if let Some(tags) = keep_tags {
+        opts.keep_tags = tags;
+    }
+    if let Some(tags) = skip_tags {
+        opts.skip_tags = tags;
+    }
+    if let Some(width) = wrap {
+        opts.wrap = (width > 0).then_some(width);
+    }
+    Ok(())
+}
+
 /// `s` as Python's `repr()` writes a `str`: single-quoted (double-quoted when
 /// it holds a `'` and no `"`), with backslashes, the quote and control
 /// characters escaped.
@@ -900,7 +962,7 @@ impl Document {
     /// With `frontmatter=True`, the page's metadata comes first as YAML
     /// frontmatter; `preset="llm"` tunes it for a prompt.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = None, base_url = None, frontmatter = false, preset = None))]
+    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = None, base_url = None, frontmatter = false, preset = None, heading_style = None, bullet = None, emphasis = None, fence = None, keep_tags = None, skip_tags = None, wrap = None))]
     fn to_markdown(
         &self,
         py: Python<'_>,
@@ -910,8 +972,25 @@ impl Document {
         base_url: Option<String>,
         frontmatter: bool,
         preset: Option<&str>,
+        heading_style: Option<&str>,
+        bullet: Option<&str>,
+        emphasis: Option<&str>,
+        fence: Option<&str>,
+        keep_tags: Option<Vec<String>>,
+        skip_tags: Option<Vec<String>>,
+        wrap: Option<usize>,
     ) -> PyResult<String> {
-        let opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
+        let mut opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
+        apply_py_markdown_style(
+            &mut opts,
+            heading_style,
+            bullet,
+            emphasis,
+            fence,
+            keep_tags,
+            skip_tags,
+            wrap,
+        )?;
         Ok(maybe_detach(py, self.large(), || {
             if frontmatter {
                 self.dom.to_markdown_document_with(&opts)
@@ -926,7 +1005,7 @@ impl Document {
     /// Links are always written inline, whatever `links` says, so that each chunk
     /// stands alone.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = None, base_url = None, preset = None))]
+    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = None, base_url = None, preset = None, heading_style = None, bullet = None, emphasis = None, fence = None, keep_tags = None, skip_tags = None, wrap = None))]
     fn to_markdown_chunks(
         &self,
         py: Python<'_>,
@@ -936,9 +1015,26 @@ impl Document {
         drop_data_uris: Option<bool>,
         base_url: Option<String>,
         preset: Option<&str>,
+        heading_style: Option<&str>,
+        bullet: Option<&str>,
+        emphasis: Option<&str>,
+        fence: Option<&str>,
+        keep_tags: Option<Vec<String>>,
+        skip_tags: Option<Vec<String>>,
+        wrap: Option<usize>,
     ) -> PyResult<Vec<Chunk>> {
         let budget = max_chars.unwrap_or(1500);
-        let opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
+        let mut opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
+        apply_py_markdown_style(
+            &mut opts,
+            heading_style,
+            bullet,
+            emphasis,
+            fence,
+            keep_tags,
+            skip_tags,
+            wrap,
+        )?;
         let chunks = maybe_detach(py, self.large(), || {
             self.dom.to_markdown_chunks_with(budget, &opts)
         });
@@ -1325,7 +1421,7 @@ impl Element {
     /// the whole page comes first as YAML frontmatter; `preset="llm"` tunes
     /// it for a prompt.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = None, base_url = None, frontmatter = false, preset = None))]
+    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = None, base_url = None, frontmatter = false, preset = None, heading_style = None, bullet = None, emphasis = None, fence = None, keep_tags = None, skip_tags = None, wrap = None))]
     fn to_markdown(
         &self,
         py: Python<'_>,
@@ -1335,8 +1431,25 @@ impl Element {
         base_url: Option<String>,
         frontmatter: bool,
         preset: Option<&str>,
+        heading_style: Option<&str>,
+        bullet: Option<&str>,
+        emphasis: Option<&str>,
+        fence: Option<&str>,
+        keep_tags: Option<Vec<String>>,
+        skip_tags: Option<Vec<String>>,
+        wrap: Option<usize>,
     ) -> PyResult<String> {
-        let opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
+        let mut opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
+        apply_py_markdown_style(
+            &mut opts,
+            heading_style,
+            bullet,
+            emphasis,
+            fence,
+            keep_tags,
+            skip_tags,
+            wrap,
+        )?;
         self.detached(py, |node| {
             if frontmatter {
                 node.to_markdown_document_with(&opts)
@@ -1350,7 +1463,7 @@ impl Element {
     ///
     /// Links are always written inline, whatever `links` says.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = None, base_url = None, preset = None))]
+    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = None, base_url = None, preset = None, heading_style = None, bullet = None, emphasis = None, fence = None, keep_tags = None, skip_tags = None, wrap = None))]
     fn to_markdown_chunks(
         &self,
         py: Python<'_>,
@@ -1360,9 +1473,26 @@ impl Element {
         drop_data_uris: Option<bool>,
         base_url: Option<String>,
         preset: Option<&str>,
+        heading_style: Option<&str>,
+        bullet: Option<&str>,
+        emphasis: Option<&str>,
+        fence: Option<&str>,
+        keep_tags: Option<Vec<String>>,
+        skip_tags: Option<Vec<String>>,
+        wrap: Option<usize>,
     ) -> PyResult<Vec<Chunk>> {
         let budget = max_chars.unwrap_or(1500);
-        let opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
+        let mut opts = parse_py_markdown_options(preset, links, images, drop_data_uris, base_url)?;
+        apply_py_markdown_style(
+            &mut opts,
+            heading_style,
+            bullet,
+            emphasis,
+            fence,
+            keep_tags,
+            skip_tags,
+            wrap,
+        )?;
         let chunks = self.detached(py, |node| node.to_markdown_chunks_with(budget, &opts))?;
         Ok(chunks
             .into_iter()

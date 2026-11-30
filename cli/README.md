@@ -67,12 +67,18 @@ domq -j 'table tr:nth-child(3)' -f report.html
 |---|---|
 | `-a, --attribute <NAME>` | print this attribute of each match (no selector = all elements) |
 | `-t, --text` | readable text of each match (block elements → line breaks, scripts dropped) |
-| `--wrap <N>` | wrap `-t` lines at `N` columns, breaking at spaces (`<pre>` text and tables are kept; `0` does not wrap) |
+| `--wrap <N>` | wrap `-t` and `-m` lines at `N` columns, breaking at spaces (`<pre>` text, code, headings and tables are kept; `0` does not wrap) |
 | `--align-tables` | lay tables out as aligned columns in `-t` output, instead of tab-separated cells |
 | `-m, --markdown` | each match as Markdown (CommonMark + GFM tables) |
 | `--markdown-links <STYLE>` | Markdown link style: `inline` (default), `reference` (`[text][1]` plus definitions at the end) or `footer` (a `### Links` list) |
 | `--markdown-images <STYLE>` | Markdown image style: `keep` (default), `alt` (the alt text only) or `drop` |
 | `--markdown-drop-data-uris` | leave `data:` URIs out of Markdown links and images (their text stays) |
+| `--markdown-headings <STYLE>` | Markdown headings: `atx` (`# Title`, default) or `setext` (`Title` over `===` / `---`, levels 1 and 2) |
+| `--markdown-bullet <STYLE>` | Markdown list bullet: `dash` (`-`, default), `star` (`*`) or `plus` (`+`) |
+| `--markdown-emphasis <STYLE>` | Markdown emphasis: `star` (`*em*`, `**strong**`, default) or `underscore` (`_em_`, `__strong__`) |
+| `--markdown-fence <STYLE>` | Markdown code fence: `backtick` (default) or `tilde` (`~~~`) |
+| `--markdown-keep <TAGS>` | write these elements as raw HTML in Markdown (comma-separated tag names, repeatable) |
+| `--markdown-skip <TAGS>` | leave these elements out of Markdown, with their content (comma-separated tag names, repeatable) |
 | `-j, --json` | matches as a JSON array (whole document as JSON with no selector) |
 | `--jsonl` | one JSON value per line ([JSON Lines](https://jsonlines.org)): elements, `-a` values, `-e` objects or `--links` |
 | `--csv` | matched `<table>`s as RFC 4180 CSV (default selector `table`), separated by a blank line |
@@ -297,8 +303,9 @@ $ curl -sL https://example.com/guide | domq --main --chunks --max-chars 1500
 
 A SELECTOR chunks each of its matches; `-j` prints one array, `-c` the number
 of chunks. Links are always inline (a chunk must stand alone, so
-`--markdown-links` is refused), while `--markdown-images`,
-`--markdown-drop-data-uris` and `-b` apply. The objects are those of the MCP
+`--markdown-links` is refused, and so are `--markdown-headings` and
+`--markdown-fence`: chunks are cut at `#` headings and keep ``` fences), while
+the other `--markdown-*` flags, `--wrap` and `-b` apply. The objects are those of the MCP
 `chunks` tool.
 
 ## Encodings

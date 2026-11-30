@@ -791,6 +791,21 @@ impl Args<'_> {
         }
     }
 
+    /// A list of strings; absent is empty.
+    fn strings(&self, key: &str) -> Result<Vec<String>, String> {
+        match self.get(key) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    Value::String(s) => Ok(s.clone()),
+                    _ => Err(format!("`{key}` must be a list of strings")),
+                })
+                .collect(),
+            Some(_) => Err(format!("`{key}` must be a list of strings")),
+        }
+    }
+
     fn required_str(&self, key: &str) -> Result<&str, String> {
         self.str(key)?
             .ok_or_else(|| format!("missing required argument `{key}`"))
@@ -916,6 +931,8 @@ macro_rules! markdown_options_args {
             r#""links":{"type":"string","enum":["inline","reference","footer"],"default":"inline","description":"Link formatting style: 'inline' ([text](url)), 'reference' ([text][1]), or 'footer' (summary list at end of document). Ignored by `chunks`, which always writes links inline so each chunk stands alone."},"#,
             r#""images":{"type":"string","enum":["keep","alt","drop"],"description":"Image formatting style: 'keep' (![alt](url)), 'alt' (only alt text), or 'drop' (omit images). Defaults to 'keep' under preset='default' and 'alt' under preset='llm'."},"#,
             r#""drop_data_uris":{"type":"boolean","description":"Strip data: URIs in links and images to reduce token usage. Defaults to false under preset='default' and true under preset='llm'."},"#,
+            r#""skip_tags":{"type":"array","items":{"type":"string"},"description":"Tag names of elements to leave out, with their content (say nav, aside, footer, figure)."},"#,
+            r#""keep_tags":{"type":"array","items":{"type":"string"},"description":"Tag names of elements to keep as raw HTML (say sup, sub, kbd), which Markdown passes through."},"#,
             r#""preset":{"type":"string","enum":["default","llm"],"default":"default","description":"'llm': Markdown for a prompt. Drops empty, in-page and redundant links (text = URL), heading permalinks, tracking parameters (utm_*, gclid, fbclid, ...), SVG images and data: URIs, and writes images as their alt text. links, images and drop_data_uris, when given, apply on top."}"#
         )
     };
@@ -1336,6 +1353,8 @@ fn parse_markdown_options(args: &Args<'_>) -> Result<domq::MarkdownOptions, Stri
     if args.get("drop_data_uris").is_some() {
         opts.drop_data_uris = args.flag("drop_data_uris")?;
     }
+    opts.skip_tags = args.strings("skip_tags")?;
+    opts.keep_tags = args.strings("keep_tags")?;
     if let Some(base) = args.base_url()? {
         opts.base_url = Some(base.to_string());
     }
@@ -2142,6 +2161,32 @@ mod tests {
             text_of(&bad),
             "unknown preset `tiny`; expected default or llm"
         );
+    }
+
+    #[test]
+    fn skip_and_keep_tags() {
+        let html = "<nav>Menu</nav><h1>T</h1><p>x<sup>2</sup><aside>ad</aside></p>";
+        let args = |extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(html));
+        let md = |extra: &str| text_of(&call("markdown", &args(extra)));
+        assert_eq!(md(""), "Menu\n\n# T\n\nx2\n\nad");
+        assert_eq!(
+            md(r#","skip_tags":["nav","ASIDE"],"keep_tags":["sup"]"#),
+            "# T\n\nx<sup>2</sup>"
+        );
+        let chunks = call("chunks", &args(r#","skip_tags":["nav","aside"]"#));
+        assert!(
+            text_of(&chunks).contains(r###""markdown":"# T\n\nx2""###),
+            "{}",
+            text_of(&chunks)
+        );
+        for bad in [r#","skip_tags":"nav""#, r#","keep_tags":[1]"#] {
+            let result = call("markdown", &args(bad));
+            assert!(is_error(&result), "{bad}");
+            assert!(
+                text_of(&result).contains("must be a list of strings"),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

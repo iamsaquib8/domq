@@ -304,6 +304,13 @@ class Document:
         base_url: Optional[str] = None,
         frontmatter: bool = False,
         preset: Optional[Literal["default", "llm"]] = None,
+        heading_style: Optional[Literal["atx", "setext"]] = None,
+        bullet: Optional[Literal["-", "*", "+"]] = None,
+        emphasis: Optional[Literal["*", "_"]] = None,
+        fence: Optional[Literal["`", "~"]] = None,
+        keep_tags: Optional[list[str]] = None,
+        skip_tags: Optional[list[str]] = None,
+        wrap: Optional[int] = None,
     ) -> str:
         """CommonMark + GFM Markdown (headings, lists, links, images, code
         blocks, tables, quotes) — handy for LLM prompts and RAG indexes.
@@ -319,6 +326,17 @@ class Document:
             in-page or redundant links, no tracking parameters, SVG images or
             data: URIs, images as their alt text. The other options apply on
             top of it.
+        :param heading_style: ``"atx"`` (``# Title``, default) or ``"setext"``
+            (the text underlined with ``===`` or ``---``; levels 1 and 2).
+        :param bullet: List bullet: ``"-"`` (default), ``"*"`` or ``"+"``.
+        :param emphasis: Emphasis marker: ``"*"`` (default) or ``"_"``.
+        :param fence: Code block fence: ``"`"`` (default) or ``"~"``.
+        :param keep_tags: Tag names of elements to write as raw HTML
+            (``["sup", "sub"]``).
+        :param skip_tags: Tag names of elements to leave out with their
+            content (``["nav", "aside"]``).
+        :param wrap: Wrap paragraphs at this many characters (soft breaks;
+            0 or None: no wrapping).
         """
     def to_markdown_chunks(
         self,
@@ -329,11 +347,19 @@ class Document:
         drop_data_uris: Optional[bool] = None,
         base_url: Optional[str] = None,
         preset: Optional[Literal["default", "llm"]] = None,
+        heading_style: Optional[Literal["atx", "setext"]] = None,
+        bullet: Optional[Literal["-", "*", "+"]] = None,
+        emphasis: Optional[Literal["*", "_"]] = None,
+        fence: Optional[Literal["`", "~"]] = None,
+        keep_tags: Optional[list[str]] = None,
+        skip_tags: Optional[list[str]] = None,
+        wrap: Optional[int] = None,
     ) -> list[Chunk]:
         """CommonMark + GFM Markdown split at headings into chunks under ``max_chars``.
 
         Links are always written inline, whatever ``links`` says, so that each chunk
-        stands alone. ``preset`` is as in :meth:`to_markdown`.
+        stands alone, and headings as ``# Title`` and code fenced with backticks,
+        which chunks are cut at. The other options are as in :meth:`to_markdown`.
         """
     def tables(self, selector: str = "table") -> list[list[list[str]]]:
         """Extract rows of cell text for tables matching ``selector`` (default ``"table"``)."""
@@ -435,6 +461,13 @@ class Element:
         base_url: Optional[str] = None,
         frontmatter: bool = False,
         preset: Optional[Literal["default", "llm"]] = None,
+        heading_style: Optional[Literal["atx", "setext"]] = None,
+        bullet: Optional[Literal["-", "*", "+"]] = None,
+        emphasis: Optional[Literal["*", "_"]] = None,
+        fence: Optional[Literal["`", "~"]] = None,
+        keep_tags: Optional[list[str]] = None,
+        skip_tags: Optional[list[str]] = None,
+        wrap: Optional[int] = None,
     ) -> str:
         """This element as Markdown.
 
@@ -448,6 +481,17 @@ class Element:
             in-page or redundant links, no tracking parameters, SVG images or
             data: URIs, images as their alt text. The other options apply on
             top of it.
+        :param heading_style: ``"atx"`` (``# Title``, default) or ``"setext"``
+            (the text underlined with ``===`` or ``---``; levels 1 and 2).
+        :param bullet: List bullet: ``"-"`` (default), ``"*"`` or ``"+"``.
+        :param emphasis: Emphasis marker: ``"*"`` (default) or ``"_"``.
+        :param fence: Code block fence: ``"`"`` (default) or ``"~"``.
+        :param keep_tags: Tag names of elements to write as raw HTML
+            (``["sup", "sub"]``).
+        :param skip_tags: Tag names of elements to leave out with their
+            content (``["nav", "aside"]``).
+        :param wrap: Wrap paragraphs at this many characters (soft breaks;
+            0 or None: no wrapping).
         """
     def to_markdown_chunks(
         self,
@@ -458,11 +502,19 @@ class Element:
         drop_data_uris: Optional[bool] = None,
         base_url: Optional[str] = None,
         preset: Optional[Literal["default", "llm"]] = None,
+        heading_style: Optional[Literal["atx", "setext"]] = None,
+        bullet: Optional[Literal["-", "*", "+"]] = None,
+        emphasis: Optional[Literal["*", "_"]] = None,
+        fence: Optional[Literal["`", "~"]] = None,
+        keep_tags: Optional[list[str]] = None,
+        skip_tags: Optional[list[str]] = None,
+        wrap: Optional[int] = None,
     ) -> list[Chunk]:
         """CommonMark + GFM Markdown chunks for this element's subtree.
 
-        Links are always written inline, whatever ``links`` says. ``preset`` is
-        as in :meth:`to_markdown`.
+        Links are always written inline, whatever ``links`` says, headings as
+        ``# Title`` and code fenced with backticks. The other options are as in
+        :meth:`to_markdown`.
         """
     def outline(self) -> PageOutline:
         """Extract a semantic page outline for this element's subtree."""

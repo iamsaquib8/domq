@@ -364,6 +364,12 @@ fn markdown_options_reject_other_modes_in_either_order() {
         &["--markdown-links", "reference"],
         &["--markdown-images", "drop"],
         &["--markdown-drop-data-uris"],
+        &["--markdown-headings", "setext"],
+        &["--markdown-bullet", "star"],
+        &["--markdown-emphasis", "_"],
+        &["--markdown-fence", "tilde"],
+        &["--markdown-keep", "sup"],
+        &["--markdown-skip", "nav"],
         &["--frontmatter"],
         &["--llm"],
     ];
@@ -398,6 +404,12 @@ fn markdown_options_still_imply_markdown() {
         &["--markdown-links", "reference"],
         &["--markdown-images", "drop"],
         &["--markdown-drop-data-uris"],
+        &["--markdown-headings", "setext"],
+        &["--markdown-bullet", "star"],
+        &["--markdown-emphasis", "_"],
+        &["--markdown-fence", "tilde"],
+        &["--markdown-keep", "sup"],
+        &["--markdown-skip", "nav"],
         &["--frontmatter"],
         &["--llm"],
     ];
@@ -434,8 +446,8 @@ fn text_layout_flags() {
             "--wrap must be a whole number of columns, not '-1'",
         ),
         (
-            &["-m", "--wrap", "9"],
-            "--wrap needs -t/--text (got --markdown)",
+            &["-j", "--wrap", "9"],
+            "--wrap needs -t/--text or -m/--markdown (got --json)",
         ),
         (
             &["--align-tables", "-j"],
@@ -448,6 +460,72 @@ fn text_layout_flags() {
         (
             &["-a", "href", "--wrap", "9"],
             "--wrap cannot be combined with --attribute",
+        ),
+    ] {
+        let err = usage_error(args, html);
+        assert!(err.contains(expected), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn markdown_style_flags() {
+    let html = "<nav>Menu</nav><h1>Title</h1><p><em>One</em> two three four five, x<sup>2</sup></p>\
+                <ul><li>a<li>b</ul><pre><code>code</code></pre>";
+    assert_eq!(
+        ok(
+            &[
+                "--markdown-headings",
+                "setext",
+                "--markdown-bullet",
+                "+",
+                "--markdown-emphasis",
+                "underscore",
+                "--markdown-fence",
+                "~",
+                "--markdown-skip",
+                "nav",
+                "--markdown-keep",
+                "SUP,kbd",
+                "--wrap",
+                "16",
+            ],
+            html,
+        ),
+        "Title\n=====\n\n_One_ two three\nfour five, x<sup>2</sup>\n\n+ a\n+ b\n\n~~~\ncode\n~~~\n"
+    );
+    // Repeated lists add up; --wrap shapes the chunks' Markdown too.
+    let chunks = ok(
+        &[
+            "--chunks",
+            "--markdown-skip",
+            "nav",
+            "--markdown-skip",
+            "pre,ul",
+            "--wrap",
+            "16",
+        ],
+        html,
+    );
+    assert!(
+        chunks.contains(r##""markdown":"# Title\n\n*One* two three\nfour five, x2""##),
+        "{chunks}"
+    );
+    for (args, expected) in [
+        (
+            &["--markdown-bullet", "x"][..],
+            "invalid --markdown-bullet: \"x\" (expected dash, star, plus)",
+        ),
+        (
+            &["--markdown-headings", "h1"],
+            "invalid --markdown-headings: \"h1\" (expected atx or setext)",
+        ),
+        (
+            &["--chunks", "--markdown-headings", "setext"],
+            "--markdown-headings cannot be combined with --chunks",
+        ),
+        (
+            &["--chunks", "--markdown-fence", "tilde"],
+            "--markdown-fence cannot be combined with --chunks",
         ),
     ] {
         let err = usage_error(args, html);
@@ -3336,7 +3414,9 @@ c domq -a h
     };
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "--markdown --markdown-links --markdown-images --markdown-drop-data-uris\n\
+        "--markdown --markdown-links --markdown-images --markdown-drop-data-uris \
+         --markdown-headings --markdown-bullet --markdown-emphasis --markdown-fence \
+         --markdown-keep --markdown-skip\n\
          utf-8 utf-16le utf-16be\n\
          utf-16le utf-16be\n\
          lint llms-txt\n\

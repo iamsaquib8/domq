@@ -42,7 +42,7 @@ pub use text::TextOptions;
 #[cfg(feature = "markdown")]
 pub use chunk::Chunk;
 #[cfg(feature = "markdown")]
-pub use markdown::{ImageStyle, LinkStyle, MarkdownOptions};
+pub use markdown::{HeadingStyle, ImageStyle, LinkStyle, MarkdownOptions};
 
 #[cfg(feature = "json")]
 mod json;
