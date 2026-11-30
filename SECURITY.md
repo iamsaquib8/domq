@@ -32,6 +32,33 @@ that is dangerous when inserted into a web page is not a vulnerability in this
 crate. If you need to clean untrusted HTML, use
 [`ammonia`](https://crates.io/crates/ammonia).
 
+## `domq mcp`: files and sockets
+
+`domq mcp` reads no files and opens no sockets unless told to.
+
+- **`--allow-read DIR`** lets the tools read a page from a file under DIR
+  (repeatable). A `path` with a `..` component is refused; any other is
+  canonicalized (symlinks resolved) and must lie inside a canonicalized
+  allowed directory, compared component by component, and be a regular file
+  no larger than `--max-input-bytes`. Reading a file outside the allowed
+  directories this way is a vulnerability: please report it. The check and
+  the read are separate steps, so someone who can write to an allowed
+  directory while the server runs could swap a checked file for a symlink
+  in between: allow only directories that you, and the tool that saves
+  pages there, write to. The model chooses the paths, so anything in those
+  directories is readable by it.
+- **`domq mcp --http ADDR`** and **`domq serve ADDR`** listen for HTTP
+  without authentication or TLS. A bare port binds `127.0.0.1`; any other
+  address must be named (`0.0.0.0:8808`) and prints a warning, and then
+  anyone who can reach it can use the tools and the `--allow-read` files.
+  Requests whose `Origin` is not a localhost page are refused, and on a
+  loopback address so are requests for any other `Host`, so a web page
+  cannot reach the server through DNS rebinding; getting past either check
+  is a vulnerability. Request heads (64 KiB), bodies (six times
+  `--max-input-bytes` plus 1 MiB), time per request (30 s) and concurrent
+  connections (64) are limited. Put a proxy with authentication in front
+  before exposing it beyond the machine.
+
 ## Reporting
 
 Please report privately, not in a public issue:

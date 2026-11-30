@@ -68,6 +68,19 @@ pub fn expand(arg: &str) -> Expanded {
     expanded
 }
 
+/// The file called `name` in the current directory (as `name`) or else in
+/// the nearest parent directory that has one (as an absolute path).
+pub fn find_upward(name: &str) -> Option<PathBuf> {
+    if Path::new(name).is_file() {
+        return Some(PathBuf::from(name));
+    }
+    let cwd = std::env::current_dir().ok()?;
+    cwd.ancestors()
+        .skip(1)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+}
+
 /// `dir`, or the current directory for the empty path (so that the paths
 /// found in it have no `./` in front).
 fn readable(dir: &Path) -> &Path {
@@ -82,7 +95,7 @@ fn is_dir(path: &Path) -> bool {
     readable(path).is_dir()
 }
 
-fn is_html(path: &Path) -> bool {
+pub(crate) fn is_html(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
@@ -210,7 +223,7 @@ fn glob(dir: PathBuf, segments: &[&str], out: &mut Vec<PathBuf>) {
 /// characters and `?` for any one character (case-sensitive). Only the last
 /// `*` is ever retried, so this takes at most pattern × name steps, never
 /// exponential time.
-fn wildcard_match(pattern: &str, name: &str) -> bool {
+pub(crate) fn wildcard_match(pattern: &str, name: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let name: Vec<char> = name.chars().collect();
     let (mut p, mut n) = (0, 0);

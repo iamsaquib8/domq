@@ -47,6 +47,11 @@
 //! Real documents almost never nest that deep, and the bound keeps every end
 //! tag O(1) on hostile input.
 //!
+//! No ceiling on what one document costs, unless you ask for one:
+//! [`parse_with`] takes [`ParseOptions`] limits on the input's size, the
+//! number of nodes and the nesting depth, leaves out what is past them and
+//! says so with [`Dom::truncated`].
+//!
 //! ## Getting content out
 //!
 //! - [`Dom::to_text`] — readable plain text: no `<script>`/`<style>`/`<head>`,
@@ -98,6 +103,8 @@
 //! - [`Dom::links`] / [`Dom::resources`] — every link (with its text) and
 //!   every embedded URL, resolved against the page URL and `<base href>`
 //!   ([`resolve_url`], [`resolve_srcset`]: RFC 3986, zero-dependency).
+//!   [`Dom::absolutize_urls`], [`Dom::strip_tracking_params`] and
+//!   [`Dom::rewrite_urls`] edit every URL in the document in one pass.
 //! - [`Dom::metadata`] — title, description, canonical URL, language,
 //!   OpenGraph / Twitter-card fields, JSON-LD blocks and feeds.
 //! - [`NodeRef::table_rows`] — a `<table>` as rows of cell text with
@@ -275,6 +282,7 @@ extern crate alloc;
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+mod budget;
 mod builder;
 mod edit;
 mod encoding;
@@ -293,6 +301,7 @@ mod tokenizer;
 mod tokens;
 mod tree;
 mod url;
+mod url_attrs;
 
 mod serialize;
 
@@ -302,11 +311,16 @@ mod query;
 #[cfg(feature = "query")]
 mod from_html;
 
+pub use budget::ParseOptions;
 pub use encoding::{Decoded, Encoding, decode, decode_with, lookup_encoding};
 pub use error::{ErrorKind, ParseError};
 pub use events::{Event, Events};
-pub use extract::{Link, Metadata, OutlineNode, PageOutline, Resource, to_csv};
+pub use extract::{
+    Article, Comment, Form, FormField, Link, LinkRegion, Metadata, OutlineNode, PageOutline,
+    Resource, SelectOption, SubmitButton, hamming, simhash, to_csv,
+};
 pub use node::{NodeId, NodeKind};
+pub use serialize::TextOptions;
 pub use source::{LineIndex, line_col};
 pub use token::{AttrValue, Token};
 pub use tokenizer::Tokenizer;
@@ -315,7 +329,7 @@ pub use tree::{Descendants, Dom, NodeIterExt, NodeRef};
 pub use url::{resolve_srcset, resolve_url};
 
 #[cfg(feature = "markdown")]
-pub use serialize::{Chunk, ImageStyle, LinkStyle, MarkdownOptions};
+pub use serialize::{Chunk, HeadingStyle, ImageStyle, LinkStyle, MarkdownOptions};
 
 #[cfg(feature = "query")]
 pub use query::{AsSelector, Selector, SelectorError};
@@ -380,6 +394,34 @@ macro_rules! __domq_require_markdown {
 /// ```
 pub fn parse(html: &str) -> Dom {
     builder::parse_document(html)
+}
+
+/// Parse a full HTML document like [`parse`], within the limits `options`
+/// sets on the input's size, the number of nodes and how deep elements nest
+/// (see [`ParseOptions`]).
+///
+/// What does not fit is left out, never cut in half: the tree is always
+/// well-formed, with what came before the limit, and [`Dom::truncated`]
+/// says whether anything is missing. Elements still open where parsing
+/// stopped end there, and an element nested too deep is left out together
+/// with everything inside it, so a hidden element's text or a script's code
+/// never ends up as text of its parent. Source ranges are byte offsets into
+/// `html`, as with [`parse`]. With no limits set it builds the same tree as
+/// [`parse`], which has none (and pays nothing for them).
+///
+/// ```
+/// use domq::ParseOptions;
+///
+/// // A server parsing pages it did not write:
+/// let limits = ParseOptions::new().max_input_bytes(1 << 20).max_nodes(50_000).max_depth(256);
+/// let hostile = "<div>".repeat(1000) + "deep" + &"</div>".repeat(1000) + "<p>after</p>";
+/// let dom = domq::parse_with(&hostile, &limits);
+/// assert!(dom.truncated());
+/// assert_eq!(dom.find_by_tag("div").count(), 256);
+/// assert_eq!(dom.to_text(), "after");
+/// ```
+pub fn parse_with(html: &str, options: &ParseOptions) -> Dom {
+    budget::parse_document(html, options)
 }
 
 /// Parse an HTML fragment.

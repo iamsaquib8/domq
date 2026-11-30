@@ -224,6 +224,49 @@ Without an explicit size the default is 1500 characters in Python and
 JavaScript and 2000 in the MCP `chunks` tool. Pass the size yourself so a
 library upgrade cannot change your index.
 
+## Drop near duplicates first
+
+A crawl indexes the same article several times: the print view, a copy with
+`?utm_source=…`, a syndicated version under another site's template. Embed
+it once. `Dom::fingerprint` is a 64-bit simhash of the main content's text,
+so the template around it does not count, and `domq::hamming` tells how many
+bits two fingerprints differ in:
+
+```rust
+# extern crate domq;
+let article = "<article><h1>Arena trees</h1><p>An arena stores every node in one vector \
+    and links them by index, so traversal is cheap and removal is a flag. Nothing is \
+    reference-counted, and a whole tree is freed at once. Editing is a matter of \
+    relinking two indices, and a parser can build the whole tree with one allocation \
+    per few hundred nodes.</p></article>";
+let pages = [
+    format!("<nav><a href=/>Home</a></nav>{article}<footer>(c) 2026</footer>"),
+    article.replace("is cheap", "is very cheap"), // the print view, edited since
+    "<article><h1>Release notes</h1><p>This release adds link extraction, page \
+     metadata, tables as data and a reader mode for articles.</p></article>".to_string(),
+];
+
+let mut kept: Vec<u64> = Vec::new();
+for html in &pages {
+    let fingerprint = domq::parse(html).fingerprint();
+    if kept.iter().any(|&k| domq::hamming(k, fingerprint) <= 3) {
+        continue; // a near duplicate of a page already indexed
+    }
+    kept.push(fingerprint);
+    // ... chunk and embed this page as above
+}
+assert_eq!(kept.len(), 2);
+```
+
+Near duplicates of real articles land within a few bits (the tests measure 3
+to 5 bits for a corrected number, a reworded phrase, a dropped sentence or an
+added note on a news story), and different pages 23 to 41 bits apart. Short
+texts move more bits per edited word, so keep the threshold low (3 to 6) and
+compare long pages only. The hash is fixed and documented on
+[`domq::simhash`](https://docs.rs/domq/latest/domq/fn.simhash.html), so
+fingerprints can be stored with the index and compared after an upgrade; the
+CLI prints them with `domq --fingerprint`.
+
 ## What can go wrong
 
 - **No article found.** `main_content()` is `None` on a page that is a list

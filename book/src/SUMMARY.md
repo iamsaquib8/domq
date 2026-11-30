@@ -16,13 +16,14 @@
 - [Give an agent a page](cookbook/agent-page.md)
 - [Scrape elements and attributes](cookbook/scraping.md)
 - [Pull fields from a list of items](cookbook/extracting.md)
-- [Scrape links, metadata and tables](cookbook/links-metadata-tables.md)
+- [Scrape links, forms, metadata and tables](cookbook/links-metadata-tables.md)
 - [Crawl results to a table](cookbook/crawl-to-table.md)
 - [Replace htmlq and pup in shell scripts](cookbook/shell-scripts.md)
 - [Edit HTML and write it back](cookbook/editing.md)
 - [Clean HTML before storing it](cookbook/clean-html.md)
 - [Process a huge dump without building a tree](cookbook/streaming.md)
 - [Check HTML for accessibility problems in CI](cookbook/lint.md)
+- [llms.txt for a docs site](cookbook/llms-txt.md)
 - [Use domq in a Cloudflare Worker, Deno or the browser](cookbook/edge.md)
 
 # Reference

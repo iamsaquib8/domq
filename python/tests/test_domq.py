@@ -136,6 +136,33 @@ def test_to_markdown_llm_preset():
         doc.to_markdown(preset="tiny")
 
 
+def test_to_markdown_style_options():
+    doc = domq.parse(
+        "<nav>Menu</nav><main><h1>Title</h1><p><em>One</em> two three four, x<sup>2</sup></p>"
+        "<ul><li>a<li>b</ul><pre><code>code</code></pre></main>"
+    )
+    assert doc.to_markdown(
+        heading_style="setext",
+        bullet="+",
+        emphasis="_",
+        fence="~",
+        skip_tags=["nav"],
+        keep_tags=["sup"],
+        wrap=14,
+    ) == ("Title\n=====\n\n_One_ two\nthree four, x<sup>2</sup>\n\n+ a\n+ b\n\n~~~\ncode\n~~~")
+    main = doc.select_first("main")
+    assert main.to_markdown(bullet="*", wrap=0) == main.to_markdown().replace("- ", "* ")
+    (chunk,) = doc.to_markdown_chunks(skip_tags=["nav", "ul", "pre"], heading_style="setext")
+    assert chunk.markdown == "# Title\n\n*One* two three four, x2"
+    (chunk,) = main.to_markdown_chunks(skip_tags=["p", "ul"], fence="~")
+    assert chunk.markdown == "# Title\n\n```\ncode\n```"
+
+    with pytest.raises(ValueError, match="unknown heading_style"):
+        doc.to_markdown(heading_style="h1")
+    with pytest.raises(ValueError, match="unknown bullet"):
+        doc.to_markdown(bullet="--")
+
+
 def test_estimated_tokens():
     assert domq.estimated_tokens("") == 0
     assert domq.estimated_tokens("Hello, world!") == 4

@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use core::mem;
 
 use super::is_space;
-use super::markdown::{LinkStyle, MarkdownOptions};
+use super::markdown::{HeadingStyle, LinkStyle, MarkdownOptions};
 use crate::tree::{Dom, NodeRef};
 
 /// The longest heading title kept in a [`Chunk::heading_path`], in characters;
@@ -128,7 +128,11 @@ impl Dom {
     /// whatever [`MarkdownOptions::link_style`] says: a reference
     /// (`[text][1]`) points at a definition (`[1]: url`) or a footer list at
     /// the end of the document, which would leave every other chunk with
-    /// links that go nowhere. The other options apply.
+    /// links that go nowhere. Headings are written as `# Title` and code
+    /// blocks fenced with backticks, whatever
+    /// [`heading_style`](MarkdownOptions::heading_style) and
+    /// [`fence`](MarkdownOptions::fence) say: chunks are cut at those. The
+    /// other options apply.
     ///
     /// ```
     /// use domq::{LinkStyle, MarkdownOptions};
@@ -143,14 +147,23 @@ impl Dom {
         max_chars: usize,
         options: &MarkdownOptions,
     ) -> Vec<Chunk> {
-        let options = options.clone().link_style(LinkStyle::Inline);
-        chunk_markdown(&self.to_markdown_with(&options), max_chars)
+        chunk_markdown(&self.to_markdown_with(&chunk_options(options)), max_chars)
     }
+}
+
+/// `options` as chunks are written: links inline, ATX headings and backtick
+/// fences, which the chunker reads.
+fn chunk_options(options: &MarkdownOptions) -> MarkdownOptions {
+    let mut options = options.clone().link_style(LinkStyle::Inline);
+    options.heading_style = HeadingStyle::Atx;
+    options.fence = '`';
+    options
 }
 
 impl NodeRef<'_> {
     /// This node's subtree as Markdown chunks with custom options; see
-    /// [`Dom::to_markdown_chunks_with`] (links are always written inline).
+    /// [`Dom::to_markdown_chunks_with`] (links are always written inline,
+    /// headings as `# Title` and code fenced with backticks).
     ///
     /// ```
     /// use domq::{LinkStyle, MarkdownOptions};
@@ -166,8 +179,7 @@ impl NodeRef<'_> {
         max_chars: usize,
         options: &MarkdownOptions,
     ) -> Vec<Chunk> {
-        let options = options.clone().link_style(LinkStyle::Inline);
-        chunk_markdown(&self.to_markdown_with(&options), max_chars)
+        chunk_markdown(&self.to_markdown_with(&chunk_options(options)), max_chars)
     }
 
     /// This node's subtree as Markdown chunks; see [`Dom::to_markdown_chunks`].

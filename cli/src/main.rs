@@ -13,14 +13,19 @@ macro_rules! warn {
 
 mod args;
 mod completions;
+mod diff;
 mod extract;
 mod files;
 mod hints;
+mod http;
 mod json;
+mod links;
 mod lint;
+mod llms;
 mod manpage;
 mod mcp;
 mod pretty;
+mod sandbox;
 
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
@@ -40,10 +45,6 @@ pub(crate) fn emit_warn(args: std::fmt::Arguments<'_>) {
         .and_then(|()| stderr.write_all(b"\n"))
         .and_then(|()| stderr.flush());
 }
-
-/// Attributes holding a single URL, rewritten by `--base`, plus `data` on
-/// `<object>` (see [`absolutize`]).
-const URL_ATTRS: &[&str] = &["href", "src", "action", "cite", "poster", "formaction"];
 
 struct Output {
     text: String,
@@ -74,12 +75,46 @@ fn main() -> ExitCode {
                 }
             };
         }
-        Ok(Command::Mcp) => return mcp::serve(),
+        Ok(Command::Diff(opts)) => {
+            return match diff::run(&opts) {
+                Ok(outcome) => match write_output(None, &outcome.output) {
+                    Ok(()) => ExitCode::from(outcome.code),
+                    Err(e) => {
+                        warn!("domq: {e}");
+                        ExitCode::from(2)
+                    }
+                },
+                Err(e) => {
+                    warn!("domq: {e}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        Ok(Command::LlmsTxt(opts)) => {
+            let outcome = llms::run(&opts);
+            for message in &outcome.messages {
+                warn!("domq: {message}");
+            }
+            return ExitCode::from(outcome.code);
+        }
+        Ok(Command::Mcp(opts)) => {
+            return match &opts.http {
+                Some(addr) => http::serve(addr, &opts, http::App::Mcp),
+                None => mcp::serve(&opts),
+            };
+        }
+        Ok(Command::Serve(opts)) => {
+            let addr = opts.http.as_deref().unwrap_or(args::DEFAULT_SERVE_ADDR);
+            return http::serve(addr, &opts, http::App::Rest);
+        }
         Ok(Command::Completions(shell)) => return emit(None, &completions::script(shell)),
         Ok(Command::Man) => return emit(None, &manpage::render()),
         Ok(Command::Help) => return emit(None, args::HELP),
         Ok(Command::LintHelp) => return emit(None, args::LINT_HELP),
+        Ok(Command::DiffHelp) => return emit(None, args::DIFF_HELP),
+        Ok(Command::LlmsHelp) => return emit(None, args::LLMS_HELP),
         Ok(Command::McpHelp) => return emit(None, args::MCP_HELP),
+        Ok(Command::ServeHelp) => return emit(None, args::SERVE_HELP),
         Ok(Command::Version) => {
             return emit(None, &format!("domq {}\n", env!("CARGO_PKG_VERSION")));
         }
@@ -101,13 +136,23 @@ fn main() -> ExitCode {
     let several = paths.len() > 1;
     let mut outputs: Vec<(&str, Output)> = Vec::new();
     let mut failed = false;
+    let mut doubtful = false;
     for path in paths {
         // An unreadable file is reported, and the others still run.
         match read_input(path, opts.encoding.as_deref())
             .and_then(|html| run(&html, &opts))
-            .map(|out| tokens_output(out, &opts))
+            .map(|(out, low)| (tokens_output(out, &opts), low))
         {
-            Ok(out) => outputs.push((input_name(path), out)),
+            Ok((out, low)) => {
+                if let (Some(confidence), Some(min)) = (low, opts.min_confidence) {
+                    warn!(
+                        "domq: {}: reader mode's confidence {confidence:.2} is below --min-confidence {min}",
+                        input_name(path)
+                    );
+                    doubtful = true;
+                }
+                outputs.push((input_name(path), out));
+            }
             Err(e) => {
                 warn!("domq: {e}");
                 failed = true;
@@ -123,7 +168,7 @@ fn main() -> ExitCode {
         _ => combine(&outputs, &opts),
     };
     match write_output(opts.output.as_deref(), &text) {
-        Ok(()) if failed || (opts.exit_status && !matched) => ExitCode::FAILURE,
+        Ok(()) if failed || doubtful || (opts.exit_status && !matched) => ExitCode::FAILURE,
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             warn!("domq: {e}");
@@ -175,9 +220,10 @@ impl Layout {
             Mode::Json => Layout::Json,
             Mode::Jsonl => Layout::JsonLines,
             Mode::Count => Layout::Lines,
-            // `--meta` prints one object, `--chunks` JSON Lines, and `-e`
-            // one object or (with a SELECTOR) an array of them.
-            _ if opts.meta || opts.chunks => Layout::JsonLines,
+            // `--meta` prints one object, `--chunks` and `--forms` JSON
+            // Lines, and `-e` one object or (with a SELECTOR) an array of
+            // them.
+            _ if opts.meta || opts.article || opts.chunks || opts.forms => Layout::JsonLines,
             _ if !opts.extract.is_empty() && opts.selector.is_empty() => Layout::JsonLines,
             _ if !opts.extract.is_empty() => Layout::Json,
             Mode::Html | Mode::Text | Mode::Markdown => Layout::Lines,
@@ -279,8 +325,9 @@ fn csv_with_file(csv: &str, file: &str) -> String {
     out
 }
 
-/// The output for one input's HTML.
-fn run(html: &str, opts: &Options) -> Result<Output, String> {
+/// The output for one input's HTML, and reader mode's confidence when
+/// `--min-confidence` is set and it is below that.
+fn run(html: &str, opts: &Options) -> Result<(Output, Option<f64>), String> {
     let mut dom = domq::parse(html);
 
     for remove in &opts.remove {
@@ -293,15 +340,36 @@ fn run(html: &str, opts: &Options) -> Result<Output, String> {
 
     let base = base_url(&dom, opts);
     if let Some(base) = &base {
-        absolutize(&mut dom, base, opts.base.as_deref());
+        absolutize(&mut dom, base, opts);
+    }
+    if opts.strip_tracking {
+        dom.strip_tracking_params();
     }
 
     if opts.meta {
         // Page-level, so read before `--main` narrows the document.
-        return Ok(Output {
-            text: meta_output(&dom, base.as_deref()),
-            matched: true,
-        });
+        let text = meta_output(&dom, base.as_deref());
+        return Ok((
+            Output {
+                text,
+                matched: true,
+            },
+            None,
+        ));
+    }
+    // `--article` and `--min-confidence`: reader mode, before `--main`
+    // narrows the document.
+    let mut low = None;
+    if opts.article || opts.min_confidence.is_some() {
+        let article = dom.article();
+        let confidence = article.as_ref().map_or(0.0, |a| a.confidence);
+        low = opts
+            .min_confidence
+            .filter(|min| confidence < *min)
+            .map(|_| confidence);
+        if opts.article {
+            return Ok((article_output(&dom, article.as_ref(), opts), low));
+        }
     }
     let frontmatter = opts.frontmatter.then(|| metadata(&dom, base.as_deref()));
     let has_main = !opts.main || narrow_to_main(&mut dom);
@@ -312,7 +380,48 @@ fn run(html: &str, opts: &Options) -> Result<Output, String> {
     // Without main content, nothing matches: the output is that of an empty
     // document.
     out.matched &= has_main;
-    Ok(out)
+    Ok((out, low))
+}
+
+/// `--article`: [`Dom::article`] as one JSON object (`null` when the page
+/// has nothing to read), its content as Markdown.
+fn article_output(dom: &Dom, article: Option<&domq::Article<'_>>, opts: &Options) -> Output {
+    let Some(a) = article else {
+        return Output {
+            text: "null\n".into(),
+            matched: false,
+        };
+    };
+    let md = opts.markdown_options();
+    let markdown = match a.node {
+        Some(node) => node.to_markdown_with(&md),
+        None => dom.to_markdown_with(&md),
+    };
+    let opt = |v: &Option<String>| json::opt_string(v.as_deref());
+    let mut obj = json::Object::default();
+    obj.field("title", &opt(&a.title))
+        .field("byline", &opt(&a.byline))
+        .field("published", &opt(&a.published))
+        .field("excerpt", &opt(&a.excerpt))
+        .field("lang", &opt(&a.lang))
+        .field("site_name", &opt(&a.metadata.site_name))
+        .field("word_count", &a.word_count.to_string())
+        .field("reading_minutes", &a.reading_minutes.to_string())
+        .field("confidence", &format!("{:.3}", a.confidence))
+        .field(
+            "readable",
+            if a.is_probably_readable() {
+                "true"
+            } else {
+                "false"
+            },
+        )
+        .field("reasons", &json::string_array(a.reasons.iter().copied()))
+        .field("markdown", &json::string(&markdown));
+    Output {
+        text: format!("{}\n", obj.finish()),
+        matched: true,
+    }
 }
 
 /// `--tokens`: [`domq::estimated_tokens`] of the output, instead of it.
@@ -365,6 +474,12 @@ fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String
     if opts.outline {
         return Ok(outline_output(dom, scope.as_ref(), opts));
     }
+    if opts.forms {
+        return Ok(forms_output(dom, scope.as_ref(), base, opts));
+    }
+    if opts.fingerprint {
+        return Ok(fingerprint_output(dom, scope.as_ref(), opts));
+    }
     if opts.chunks {
         return Ok(chunks_output(dom, scope.as_ref(), opts));
     }
@@ -398,7 +513,7 @@ fn document_output(dom: &Dom, opts: &Options) -> String {
             return out;
         }
         Mode::Html => dom.to_html(),
-        Mode::Text => dom.to_text(),
+        Mode::Text => dom.to_text_with(&opts.text_options()),
         Mode::Markdown => dom.to_markdown_with(&opts.markdown_options()),
         Mode::Json | Mode::Jsonl => dom.to_json(),
         // Both always have a selector (see `run`).
@@ -443,8 +558,9 @@ fn match_output(matches: &[NodeRef<'_>], opts: &Options) -> Output {
             (format!("{count}\n"), count > 0)
         }
         Mode::Text => {
+            let text_opts = opts.text_options();
             let mut values: Vec<String> =
-                non_blank(matches.iter().map(|m| m.to_text()), opts).collect();
+                non_blank(matches.iter().map(|m| m.to_text_with(&text_opts)), opts).collect();
             if opts.first {
                 values.truncate(1);
             }
@@ -579,8 +695,17 @@ fn links_output(dom: &Dom, scope: Option<&Selector>, base: Option<&str>, opts: &
             .as_ref()
             .is_none_or(|marks| marks.get(node.id().index()).copied().unwrap_or(false))
     };
-    let mut links: Vec<(String, String)> = dom
-        .links(None)
+    // `--region`: the links of one region of the page.
+    let all: Vec<domq::Link<'_>> = match &opts.region {
+        Some(region) => dom
+            .link_regions(None)
+            .into_iter()
+            .filter(|(_, r)| r.as_str() == region)
+            .map(|(link, _)| link)
+            .collect(),
+        None => dom.links(None),
+    };
+    let mut links: Vec<(String, String)> = all
         .into_iter()
         .filter(|l| in_scope(l.node))
         .filter(|l| !(opts.ignore_whitespace && l.text.trim().is_empty()))
@@ -608,6 +733,125 @@ fn links_output(dom: &Dom, scope: Option<&Selector>, base: Option<&str>, opts: &
         ),
     };
     Output { text, matched }
+}
+
+/// `--forms`: every form (inside a match of `scope`, if given) as JSON, its
+/// URLs resolved as `--base`/`-B` say, as for `--links`: with neither, an
+/// action prints as written.
+fn forms_output(dom: &Dom, scope: Option<&Selector>, base: Option<&str>, opts: &Options) -> Output {
+    let inside = scope.map(|sel| inside_matches(dom, sel));
+    // An empty action submits to the page itself: `--base`.
+    let resolve = |url: &str| match url.trim() {
+        "" => opts
+            .base
+            .as_deref()
+            .map(|page| domq::resolve_url(page, ""))
+            .unwrap_or_default(),
+        _ => domq::resolve_url(base.unwrap_or(""), url),
+    };
+    let mut forms: Vec<domq::Form<'_>> = dom
+        .forms(None)
+        .into_iter()
+        .filter(|f| {
+            inside
+                .as_ref()
+                .is_none_or(|marks| marks.get(f.node.id().index()).copied().unwrap_or(false))
+        })
+        .collect();
+    if opts.first {
+        forms.truncate(1);
+    }
+    for form in &mut forms {
+        form.action = resolve(form.node.attr("action").unwrap_or(""));
+        for button in &mut form.submit_buttons {
+            button.action = button.node.attr("formaction").map(resolve);
+        }
+    }
+    let matched = !forms.is_empty();
+    let text = match opts.mode {
+        Mode::Count => format!("{}\n", forms.len()),
+        Mode::Json => format!("{}\n", json::array(forms.iter().map(form_json))),
+        _ => lines(forms.iter().map(form_json), "\n"),
+    };
+    Output { text, matched }
+}
+
+/// `--fingerprint`: [`Dom::fingerprint`] of the page, or `domq::simhash` of
+/// each match's text, as 16 hex digits (JSON strings with `-j`/`--jsonl`:
+/// a 64-bit number does not survive JSON in JavaScript).
+fn fingerprint_output(dom: &Dom, scope: Option<&Selector>, opts: &Options) -> Output {
+    let mut prints: Vec<String> = match scope {
+        None => vec![format!("{:016x}", dom.fingerprint())],
+        Some(sel) => dom
+            .select(sel)
+            .map(|m| format!("{:016x}", domq::simhash(&m.to_text())))
+            .collect(),
+    };
+    if opts.first {
+        prints.truncate(1);
+    }
+    let matched = !prints.is_empty();
+    let text = match opts.mode {
+        Mode::Count => format!("{}\n", prints.len()),
+        Mode::Json => format!(
+            "{}\n",
+            json::string_array(prints.iter().map(String::as_str))
+        ),
+        Mode::Jsonl => lines(prints.iter().map(|p| json::string(p)), "\n"),
+        _ => lines(prints.into_iter(), "\n"),
+    };
+    Output { text, matched }
+}
+
+/// A form as `--forms` and the MCP `forms` tool give it.
+pub(crate) fn form_json(form: &domq::Form<'_>) -> String {
+    let fields = form.fields.iter().map(|f| {
+        let mut field = json::Object::default();
+        field
+            .field("name", &json::opt_string(f.name))
+            .field("type", &json::string(f.kind))
+            .field("label", &json::opt_string(f.label.as_deref()))
+            .field("value", &json::string(&f.value))
+            .field("required", &f.required.to_string())
+            .field("disabled", &f.disabled.to_string())
+            .field("readonly", &f.readonly.to_string());
+        if matches!(f.kind, "checkbox" | "radio") {
+            field.field("checked", &f.checked.to_string());
+        }
+        if f.kind.starts_with("select") {
+            let options = f.options.iter().map(|o| {
+                let mut option = json::Object::default();
+                option
+                    .field("value", &json::string(&o.value))
+                    .field("label", &json::string(&o.label))
+                    .field("selected", &o.selected.to_string())
+                    .field("disabled", &o.disabled.to_string());
+                option.finish()
+            });
+            field.field("options", &json::array(options));
+        }
+        field.finish()
+    });
+    let buttons = form.submit_buttons.iter().map(|b| {
+        let mut button = json::Object::default();
+        button
+            .field("name", &json::opt_string(b.name))
+            .field("value", &json::opt_string(b.value))
+            .field("label", &json::string(&b.label))
+            .field("action", &json::opt_string(b.action.as_deref()))
+            .field("method", &json::opt_string(b.method))
+            .field("disabled", &b.disabled.to_string());
+        button.finish()
+    });
+    let mut out = json::Object::default();
+    out.field("action", &json::string(&form.action))
+        .field("method", &json::string(form.method))
+        .field("enctype", &json::string(form.enctype))
+        .field("id", &json::opt_string(form.node.attr("id")))
+        .field("name", &json::opt_string(form.node.attr("name")))
+        .field("fields", &json::array(fields))
+        .field("submit_buttons", &json::array(buttons));
+    out.finish()
 }
 
 /// The outline of every match of `sel`, renumbered from 1. Matches inside
@@ -853,44 +1097,18 @@ fn base_url(dom: &Dom, opts: &Options) -> Option<String> {
     }
 }
 
-/// Rewrite every relative URL attribute in the document to an absolute one,
-/// resolved against `base`.
+/// Make every URL in the document absolute (the attributes
+/// [`Dom::rewrite_urls`] lists), against `base` as [`base_url`] found it.
 ///
-/// A `<base href>` is the exception: it is relative to the document's own
-/// URL (`--base`, if given), not to the base URL it defines — so with `-B`
-/// it is resolved once, as in [`Dom::base_url`], instead of against itself.
-///
-/// A repeated attribute (`<a href=a href=b>`) is read and rewritten through
-/// its first occurrence only — the one `NodeRef::attr` and `Dom::set_attr`
-/// use — so the value that counts is the one resolved.
-fn absolutize(dom: &mut Dom, base: &str, document_url: Option<&str>) {
-    let mut edits = Vec::new();
-    for node in dom.nodes() {
-        let base = match node.tag_name() {
-            Some("base") => match document_url {
-                Some(url) => url,
-                None => continue,
-            },
-            _ => base,
-        };
-        // `data` holds a URL only on `<object>`, as in `Dom::resources`.
-        let object_data = (node.tag_name() == Some("object")).then_some(&"data");
-        for &name in URL_ATTRS.iter().chain(object_data).chain(&["srcset"]) {
-            let Some(value) = node.attr(name) else {
-                continue;
-            };
-            let resolved = if name == "srcset" {
-                domq::resolve_srcset(base, value)
-            } else {
-                domq::resolve_url(base, value)
-            };
-            if resolved != value {
-                edits.push((node.id(), name, resolved));
-            }
-        }
-    }
-    for (id, name, value) in edits {
-        dom.set_attr(id, name, &value);
+/// With `-B` the page's `<base href>` counts, and is itself resolved against
+/// the document's URL (`--base`) rather than against itself, as
+/// [`Dom::absolutize_urls`] does. With `-b` alone every URL resolves against
+/// `--base`, `<base href>` included.
+fn absolutize(dom: &mut Dom, base: &str, opts: &Options) {
+    if opts.detect_base {
+        dom.absolutize_urls(opts.base.as_deref());
+    } else {
+        dom.rewrite_urls(|url| Some(domq::resolve_url(base, url)));
     }
 }
 

@@ -29,19 +29,50 @@ files.
 | `empty-button` | error | a button without an accessible name |
 | `duplicate-id` | error | an `id` used twice |
 | `missing-id-ref` | error | an `aria-labelledby`, `aria-describedby` or `<label for>` naming an `id` that does not exist |
+| `html-lang` | error | `<html>` without a `lang` that is a language tag |
+| `missing-title` | error | a document without a `<title>`, or with an empty one |
+| `form-label` | error | an `<input>`, `<select>` or `<textarea>` that nothing labels |
+| `iframe-title` | error | an `<iframe>` or `<frame>` without a `title` |
+| `nested-interactive` | error | a link, button, form control or `tabindex` element inside a link or button |
+| `invalid-role` | error | a `role` with no valid ARIA role |
+| `invalid-aria-attr` | error | an `aria-*` attribute that ARIA does not define (`aria-labeledby`) |
+| `broken-link` | error | a relative link or resource URL to a file that does not exist (see [below](#check-the-links-of-a-static-site)) |
 | `heading-order` | warning | a skipped heading level |
 | `missing-anchor` | warning | an in-page link (`href="#x"`) whose target does not exist |
+| `positive-tabindex` | warning | a `tabindex` above 0 |
+| `table-header` | warning | a table of two or more rows and columns without `<th>` |
+| `deprecated-element` | warning | an obsolete element such as `<center>` or `<font>` |
 | `unclosed-element` | warning | an element whose required end tag is missing |
 | `mismatched-end-tag` | warning | an end tag that closed mis-nested elements |
 | `stray-end-tag`, `unterminated-tag`, `bogus-comment`, … | warning | other markup the parser recovered from |
 | `implicitly-closed` | note | an omitted optional end tag (valid HTML) |
 | `unknown-entity` | note | an `&name;` that is no character reference |
 | `missing-semicolon` | note | a character reference without its `;` (often a URL pasted into text) |
+| `img-dimensions` | note | an `<img>` without `width` and `height`, so the page shifts as it loads |
+| `button-type` | note | a `<button>` in a form without `type`, so it submits the form |
+| `target-blank` | note | `target=_blank` to an `http(s)` URL without `rel=noopener` (for older browsers), or with `rel=opener` |
+| `unused-suppression` | note | a `domq-disable` comment that suppresses nothing (see [below](#suppress-single-findings)) |
 
-Content inside a `hidden` or `aria-hidden="true"` element needs no name or
-`alt` and does not count toward the heading order, and `<template>` content
-has its own ids and heading order, so template-heavy pages (Alpine, Vue, web
-components) do not trip over content that is not on the page yet.
+The rules cover what people compare against markuplint, HTMLHint,
+html-validate and axe-core's static checks. Notes are valid HTML that may
+still be a mistake; they never fail a run, but `--deny` turns any of them into
+an error (`--deny img-dimensions,button-type`).
+
+Content inside a `hidden`, `aria-hidden="true"` or inline `display: none`
+element needs no name, `alt`, label, title or size and does not count toward
+the heading order, and `<template>` content has its own ids and heading order,
+so template-heavy pages (Alpine, Vue, web components) do not trip over content
+that is not on the page yet. `html-lang` and `missing-title` look at whole
+documents only, so partials and fragments are not asked for a `<title>`:
+
+```console
+$ printf '<!doctype html>\n<html><head></head>\n<body><input name=q><a href=/><button>Go</button></a>' | domq lint -q
+<stdin>:2:1: error: <html> has no lang attribute [html-lang]
+<stdin>:2:7: error: document has no <title> [missing-title]
+<stdin>:3:7: error: <input> has no label [form-label]
+<stdin>:3:31: error: <button> is inside another interactive element (<a> at 3:21) [nested-interactive]
+4 errors, 0 warnings in 1 file
+```
 
 An `aria-labelledby` only counts as a link's or button's name when one of its
 ids exists, so a reference to nothing is reported twice: as `missing-id-ref`
@@ -77,6 +108,97 @@ public/post.html:140:22: error: character reference without its ';' [missing-sem
 
 The last line, on stderr, sums up the run whenever anything was reported;
 `--summary` prints it in every format, also on a clean run.
+
+### Keep the settings in a `.domqlint`
+
+Rather than repeating `--allow` and `--deny` in every script, put the levels in
+a `.domqlint` file at the root of the project. `domq lint` reads the one in the
+current directory, or else in the nearest parent directory (`--config FILE`
+names another, `--no-config` reads none). One `RULE = LEVEL` per line, LEVEL
+being `off`, `note`, `warning` or `error`:
+
+```ini
+# .domqlint
+heading-order = off       # the CMS skips heading levels
+implicitly-closed = off
+img-dimensions = error    # we care about layout shift
+```
+
+`--allow` and `--deny` still override the file for one run, and the last word
+on a rule wins. A misspelled rule or level stops the run with exit code 2 and
+names the line:
+
+```console
+$ domq lint public/
+domq: .domqlint:2: unknown lint rule 'heading-ordre' (did you mean 'heading-order'?)
+```
+
+### Suppress single findings
+
+When one finding is known and accepted, suppress it where it is, with an HTML
+comment, instead of turning the rule off for the whole site:
+
+```html
+<!-- domq-disable-next-line img-alt -- alt text comes from the CMS at runtime -->
+<img src="/product/123.jpg" width="640" height="480">
+
+<!-- domq-disable heading-order, empty-link -->
+<div class="legacy-widget">...</div>
+<!-- domq-enable -->
+```
+
+`domq-disable-next-line` covers the line after the comment; `domq-disable`
+covers everything up to a `domq-enable` (or the end of the file), and
+`domq-enable RULE` ends a single rule's region. Without rule names, a comment
+covers every rule; a reason may follow `--`. A finding sits where its element
+starts, so put the comment on the line above the start tag. Suppressions win
+over `--deny`, and a suppression that no longer suppresses anything (or names
+an unknown rule) shows up as an `unused-suppression` note, so stale ones do not
+pile up:
+
+```console
+$ domq lint page.html
+page.html:7:1: note: domq-disable-next-line img-alt suppresses nothing [unused-suppression]
+0 errors, 0 warnings, 1 note in 1 file
+```
+
+`domq mcp`'s `lint` tool honours the same comments.
+
+## Check the links of a static site
+
+Static-site builds break links silently: a renamed page, a moved image, a
+heading whose `id` changed. Lint the built site and `domq` checks every
+relative URL in `href`, `src`, `srcset`, `poster` and `data` against the files
+on disk, with no network and no separate link checker:
+
+```console
+$ domq lint -q --root public public/
+public/index.html:12:5: error: href="/css/theme.css" is a broken link (no public/css/theme.css) [broken-link]
+public/blog/post.html:40:9: error: href="../about" is a broken link (no public/about or public/about.html) [broken-link]
+public/blog/post.html:52:3: warning: link to "../guide.html#install" has no target (public/guide.html has no such id or <a name>) [missing-anchor]
+2 errors, 1 warning in 31 files
+```
+
+A URL is resolved the way a static host serves it:
+
+- against the page's directory, or its `<base href>`;
+- without its `?query` and `#fragment`, and with `%XX` escapes decoded
+  (`logo%20dark.png` is `logo dark.png`);
+- a directory, or a URL ending in `/`, stands for its `index.html` (or
+  `index.htm`);
+- `about` may also be `about.html`, for hosts that serve pretty URLs;
+- a path starting with `/` starts at `--root DIR`, the directory the site is
+  served from (without `--root` those links are not checked), and `..` stops at
+  that root, as it does in a browser.
+
+A `#fragment` into another page must name an `id` or `<a name>` in it
+(`missing-anchor`, like in-page links). Links are only checked in files, not on
+stdin, and never over the network: URLs with a scheme (`https:`, `mailto:`),
+`//host` URLs, template placeholders (`{{ }}`, `{% %}`, `${ }`) and pages whose
+`<base href>` has a scheme are left alone. `broken-link` is a rule like the
+others: `--allow broken-link` turns it off, and a
+`<!-- domq-disable-next-line broken-link -->` accepts one link that is only
+there after deployment.
 
 ## pre-commit
 
