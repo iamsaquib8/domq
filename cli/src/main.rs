@@ -20,6 +20,7 @@ mod hints;
 mod json;
 mod links;
 mod lint;
+mod llms;
 mod manpage;
 mod mcp;
 mod pretty;
@@ -87,12 +88,20 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Ok(Command::LlmsTxt(opts)) => {
+            let outcome = llms::run(&opts);
+            for message in &outcome.messages {
+                warn!("domq: {message}");
+            }
+            return ExitCode::from(outcome.code);
+        }
         Ok(Command::Mcp) => return mcp::serve(),
         Ok(Command::Completions(shell)) => return emit(None, &completions::script(shell)),
         Ok(Command::Man) => return emit(None, &manpage::render()),
         Ok(Command::Help) => return emit(None, args::HELP),
         Ok(Command::LintHelp) => return emit(None, args::LINT_HELP),
         Ok(Command::DiffHelp) => return emit(None, args::DIFF_HELP),
+        Ok(Command::LlmsHelp) => return emit(None, args::LLMS_HELP),
         Ok(Command::McpHelp) => return emit(None, args::MCP_HELP),
         Ok(Command::Version) => {
             return emit(None, &format!("domq {}\n", env!("CARGO_PKG_VERSION")));

@@ -25,6 +25,14 @@ domq=./target/debug/domq
     "$domq" diff --help
     echo '```'
     echo
+    echo '## `domq llms-txt`'
+    echo
+    echo 'See also [llms.txt for a docs site](cookbook/llms-txt.md).'
+    echo
+    echo '```text'
+    "$domq" llms-txt --help
+    echo '```'
+    echo
     echo '## `domq mcp`'
     echo
     echo 'See also [AI agents (MCP)](mcp.md).'

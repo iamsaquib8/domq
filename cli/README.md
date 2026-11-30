@@ -51,6 +51,9 @@ domq lint index.html docs/*.html
 # What changed between two renders of a page, ignoring formatting
 domq diff before.html after.html
 
+# llms.txt and llms-full.txt for a built docs site
+domq llms-txt public --base-url https://docs.example.com/
+
 # Pretty-print a messy fragment
 echo '<ul><li>a<li>b</ul>' | domq -p
 
@@ -435,6 +438,47 @@ differ and `2` on bad usage or an unreadable file. Child lists are aligned
 with Myers' algorithm on hashes of whole subtrees, with a cap on the work, so
 a few changes in a large page cost about as much as parsing it. To query an
 element named `<diff>`, write `domq -- diff`.
+
+## llms.txt
+
+`domq llms-txt DIR` reads the HTML pages of a site that is already built
+(`public/`, `build/`, `site/`, …) and writes `llms.txt` and `llms-full.txt` into
+it, following the [llms.txt proposal](https://llmstxt.org): an index of the
+pages with a one-line summary each, grouped into sections, and every page's main
+content as Markdown. It reads files only; nothing is fetched.
+
+```console
+$ mkdocs build && domq llms-txt site --base-url https://www.mkdocs.org/
+domq: wrote site/llms.txt and site/llms-full.txt (4 pages)
+$ cat site/llms.txt
+# MkDocs
+
+> Project documentation with Markdown.
+
+## Pages
+
+- [Welcome to MkDocs](https://www.mkdocs.org/)
+- [Getting Started](https://www.mkdocs.org/getting-started/)
+
+## User guide
+
+- [Configuration](https://www.mkdocs.org/user-guide/configuration/)
+- [Writing Your Docs](https://www.mkdocs.org/user-guide/writing-your-docs/)
+```
+
+A page is listed by its `<title>` (without the site name the titles share), its
+meta description and its URL (its path without `index.html`, after
+`--base-url`; without it, links start with `/`). 404 pages, redirects, pages
+marked `noindex` and pages with nothing to read are left out, and so is what
+`--exclude PATTERN` matches; `--optional PATTERN` lists pages in the
+`Optional` section agents may skip. `PAGE` arguments after `DIR` (files,
+directories or quoted patterns, relative to it) choose the pages and their
+order; by default it is every `.html` file, in the order of their URLs.
+`--title`, `--description` and `-o DIR` override the heading, the summary and
+where the files go. Exit codes: `0` written, `1` written but some pages could
+not be read, `2` bad usage, no pages or a write error. See
+[llms.txt for a docs site](https://iamsaquib8.github.io/domq/docs/cookbook/llms-txt.html)
+for Docusaurus and MkDocs.
 
 ## MCP server
 

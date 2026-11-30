@@ -2384,6 +2384,7 @@ fn book_cli_page_matches_help() {
         &["--help"][..],
         &["lint", "--help"],
         &["diff", "--help"],
+        &["llms-txt", "--help"],
         &["mcp", "--help"],
     ] {
         let help = ok(args, "");
@@ -2524,6 +2525,322 @@ fn diff_usage_and_read_errors() {
     assert!(err.starts_with("domq: reading /no/such/a.html:"), "{err}");
 }
 
+// --- domq llms-txt -----------------------------------------------------------
+
+/// A page of a Docusaurus build (classic theme, simplified).
+fn docusaurus_page(title: &str, description: Option<&str>, body: &str, head: &str) -> String {
+    let description = description
+        .map(|d| format!("<meta name=\"description\" content=\"{d}\">"))
+        .unwrap_or_default();
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title>\
+         {description}{head}<meta property=\"og:title\" content=\"{title}\"></head>\
+         <body><div id=\"__docusaurus\"><nav class=\"navbar\"><a href=\"/\">My Site</a> \
+         <a href=\"/docs/intro/\">Docs</a> <a href=\"/blog/\">Blog</a></nav>\
+         <div class=\"main-wrapper\"><aside class=\"theme-doc-sidebar-container\"><ul>\
+         <li><a href=\"/docs/intro/\">Intro</a></li></ul></aside>\
+         <main class=\"docMainContainer\"><article><div class=\"theme-doc-markdown markdown\">{body}\
+         </div></article></main></div><footer class=\"footer\">Copyright 2026 My Site.</footer>\
+         </div></body></html>"
+    )
+}
+
+/// A page of an MkDocs build (default theme, simplified).
+fn mkdocs_page(title: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"description\" content=\"Project documentation with Markdown.\">\
+         <title>{title}</title></head><body><div class=\"navbar\"><a class=\"navbar-brand\" \
+         href=\"..\">MkDocs</a><ul class=\"nav\"><li><a href=\"..\">Home</a></li>\
+         <li><a href=\"../user-guide/writing-your-docs/\">Writing</a></li></ul></div>\
+         <div class=\"container\"><div class=\"col-md-3\"><div class=\"bs-sidebar\">\
+         <ul><li><a href=\"#\">Contents</a></li></ul></div></div>\
+         <div class=\"col-md-9\" role=\"main\">{body}</div></div>\
+         <footer><p>Documentation built with MkDocs.</p></footer></body></html>"
+    )
+}
+
+/// Check `text` against the llms.txt format: an H1, an optional
+/// blockquote, then H2 sections of `- [name](url)` or `- [name](url): notes`
+/// list items. Returns the (section, name, url) entries.
+fn llms_txt_entries(text: &str) -> Vec<(String, String, String)> {
+    let mut lines = text.lines();
+    assert!(
+        lines
+            .next()
+            .is_some_and(|l| l.starts_with("# ") && l.len() > 2),
+        "{text}"
+    );
+    let (mut section, mut entries) = (String::new(), Vec::new());
+    for line in lines {
+        if line.is_empty() || (section.is_empty() && line.starts_with("> ")) {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("## ") {
+            section = name.to_string();
+            continue;
+        }
+        assert!(!section.is_empty(), "a list before any section: {line}");
+        let item = line.strip_prefix("- [").expect("a list item");
+        let (name, rest) = item.split_once("](").expect("a link");
+        let (url, notes) = rest.split_once(')').expect("a closed link");
+        assert!(!url.contains([' ', '<', '>']), "{url}");
+        assert!(notes.is_empty() || notes.starts_with(": "), "{line}");
+        entries.push((section.clone(), name.to_string(), url.to_string()));
+    }
+    entries
+}
+
+#[test]
+fn llms_txt_for_a_docusaurus_build() {
+    let intro = r##"<header><h1>Tutorial Intro<a href="#" class="hash-link">#</a></h1></header><p>Let's discover <strong>Docusaurus in less than 5 minutes</strong>, then <a href="../tutorial/create-a-page/">create a page</a> or read <a href="#start">below</a>.</p><h2 id="start">Getting Started</h2><p>Run <code>npm init docusaurus</code> to create a new site from a template.</p>"##;
+    let page = docusaurus_page(
+        "Create a Page | My Site",
+        Some("Add Markdown or React files to src/pages."),
+        "<header><h1>Create a Page</h1></header><p>Add <strong>Markdown or React</strong> files to <code>src/pages</code> to create a standalone page, and the site picks it up without any configuration.</p>",
+        "",
+    );
+    let post = |t: &str| {
+        docusaurus_page(
+            &format!("{t} | My Site"),
+            None,
+            &format!(
+                "<header><h1>{t}</h1></header><p>Docusaurus blogging features are powered by the blog plugin; add Markdown files to the blog directory.</p>"
+            ),
+            "",
+        )
+    };
+    let dir = files_in(
+        "llms-docusaurus",
+        &[
+            (
+                "index.html",
+                &docusaurus_page(
+                    "Hello from My Site | My Site",
+                    Some("Dinosaurs are cool"),
+                    "<header><h1>My Site</h1><p>Dinosaurs are cool</p></header><section><h2>Easy to use</h2><p>Docusaurus was designed from the ground up to be easily installed and used to get a website running quickly.</p></section>",
+                    "",
+                ),
+            ),
+            (
+                "docs/intro/index.html",
+                &docusaurus_page(
+                    "Tutorial Intro | My Site",
+                    Some("Let's discover Docusaurus in less than 5 minutes."),
+                    intro,
+                    "",
+                ),
+            ),
+            ("docs/tutorial/create-a-page/index.html", &page),
+            ("blog/welcome/index.html", &post("Welcome")),
+            ("blog/first-post/index.html", &post("First Blog Post")),
+            ("blog/tags/index.html", &post("Tags")),
+            ("404.html", &post("Page Not Found")),
+            (
+                "search/index.html",
+                &docusaurus_page(
+                    "Search | My Site",
+                    None,
+                    "<h1>Search the documentation</h1><p>Type a query to search this site and see the results listed here as you type.</p>",
+                    "<meta name=\"robots\" content=\"noindex, nofollow\">",
+                ),
+            ),
+            (
+                "old/index.html",
+                &docusaurus_page(
+                    "Redirecting",
+                    None,
+                    "<p>This page has moved to another place in the documentation of this site, follow the link.</p>",
+                    "<meta http-equiv=\"refresh\" content=\"0; url=/docs/intro/\">",
+                ),
+            ),
+            ("assets/style.css", "body {}"),
+        ],
+    );
+    let site = dir.to_str().expect("utf-8");
+    let (out, err, code) = domq(
+        &[
+            "llms-txt",
+            site,
+            "--base-url",
+            "https://example.com/my-site",
+            "--exclude",
+            "blog/tags",
+        ],
+        "",
+    );
+    assert_eq!((out.as_str(), code), ("", 0), "{err}");
+    assert!(
+        err.contains("llms.txt") && err.contains("(5 pages)"),
+        "{err}"
+    );
+    let index = std::fs::read_to_string(dir.join("llms.txt")).expect("llms.txt");
+    assert_eq!(
+        index,
+        "# My Site\n\n\
+         > Dinosaurs are cool\n\n\
+         ## Pages\n\n\
+         - [Hello from My Site](https://example.com/my-site/)\n\n\
+         ## Blog\n\n\
+         - [First Blog Post](https://example.com/my-site/blog/first-post/)\n\
+         - [Welcome](https://example.com/my-site/blog/welcome/)\n\n\
+         ## Docs\n\n\
+         - [Tutorial Intro](https://example.com/my-site/docs/intro/): Let's discover Docusaurus in less than 5 minutes.\n\
+         - [Create a Page](https://example.com/my-site/docs/tutorial/create-a-page/): Add Markdown or React files to src/pages.\n"
+    );
+    assert_eq!(llms_txt_entries(&index).len(), 5);
+    let full = std::fs::read_to_string(dir.join("llms-full.txt")).expect("llms-full.txt");
+    assert!(full.starts_with("# My Site\n\n> Dinosaurs are cool\n\n# My Site\n\nSource: https://example.com/my-site/\n\n"), "{full}");
+    // The main content only, links absolute, in-page links and permalinks
+    // as text.
+    assert!(
+        full.contains(
+            "# Tutorial Intro\n\nSource: https://example.com/my-site/docs/intro/\n\n\
+             Let's discover **Docusaurus in less than 5 minutes**, then \
+             [create a page](https://example.com/my-site/docs/tutorial/create-a-page/) or read below.\n\n\
+             ## Getting Started\n\n"
+        ),
+        "{full}"
+    );
+    for absent in [
+        "Copyright",
+        "Intro\n- ",
+        "Page Not Found",
+        "Search the",
+        "has moved",
+        "Tags",
+    ] {
+        assert!(!full.contains(absent), "{absent}: {full}");
+    }
+
+    // PAGE arguments choose and order the pages; --optional pages go last.
+    let out_dir = dir.join("out");
+    let (_, err, code) = domq(
+        &[
+            "llms-txt",
+            site,
+            "-o",
+            out_dir.to_str().expect("utf-8"),
+            "--title",
+            "Dinos",
+            "--description",
+            "All about them",
+            "--optional",
+            "blog/**",
+            "docs",
+            "blog/welcome/index.html",
+            "index.html",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "{err}");
+    let index = std::fs::read_to_string(out_dir.join("llms.txt")).expect("llms.txt");
+    assert_eq!(
+        index,
+        "# Dinos\n\n> All about them\n\n\
+         ## Docs\n\n\
+         - [Tutorial Intro](/docs/intro/): Let's discover Docusaurus in less than 5 minutes.\n\
+         - [Create a Page](/docs/tutorial/create-a-page/): Add Markdown or React files to src/pages.\n\n\
+         ## Pages\n\n\
+         - [Hello from My Site](/): Dinosaurs are cool\n\n\
+         ## Optional\n\n\
+         - [Welcome](/blog/welcome/)\n"
+    );
+    // Without --base-url, links in the Markdown start with /.
+    let full = std::fs::read_to_string(out_dir.join("llms-full.txt")).expect("llms-full.txt");
+    assert!(
+        full.contains("[create a page](/docs/tutorial/create-a-page/)"),
+        "{full}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn llms_txt_for_an_mkdocs_build() {
+    let dir = files_in(
+        "llms-mkdocs",
+        &[
+            (
+                "index.html",
+                &mkdocs_page(
+                    "MkDocs",
+                    "<h1 id=\"welcome\">Welcome to MkDocs</h1><p>MkDocs is a fast, simple static site generator geared towards building project documentation from Markdown files.</p>",
+                ),
+            ),
+            (
+                "getting-started/index.html",
+                &mkdocs_page(
+                    "Getting Started - MkDocs",
+                    "<h1 id=\"getting-started\">Getting Started with MkDocs<a class=\"headerlink\" href=\"#getting-started\">&para;</a></h1><p>An introductory tutorial: install MkDocs with pip, create a project and serve it while you write.</p>",
+                ),
+            ),
+            (
+                "user-guide/writing-your-docs/index.html",
+                &mkdocs_page(
+                    "Writing Your Docs - MkDocs",
+                    "<h1>Writing your docs</h1><p>How to lay out and write your Markdown source files, with the configuration options that control the navigation.</p>",
+                ),
+            ),
+            (
+                "user-guide/configuration/index.html",
+                &mkdocs_page(
+                    "Configuration - MkDocs",
+                    "<h1>Configuration</h1><p>A guide to all of the configuration options available in the mkdocs.yml file, with their defaults.</p>",
+                ),
+            ),
+            (
+                "404.html",
+                &mkdocs_page("MkDocs", "<h1>404</h1><p>Page not found</p>"),
+            ),
+            ("sitemap.xml", "<urlset></urlset>"),
+        ],
+    );
+    let site = dir.to_str().expect("utf-8");
+    let (_, err, code) = domq(&["llms-txt", site, "-b", "https://www.mkdocs.org/"], "");
+    assert_eq!(code, 0, "{err}");
+    let index = std::fs::read_to_string(dir.join("llms.txt")).expect("llms.txt");
+    // The same description on every page is the site's, not repeated.
+    assert_eq!(
+        index,
+        "# MkDocs\n\n> Project documentation with Markdown.\n\n\
+         ## Pages\n\n\
+         - [Welcome to MkDocs](https://www.mkdocs.org/)\n\
+         - [Getting Started](https://www.mkdocs.org/getting-started/)\n\n\
+         ## User guide\n\n\
+         - [Configuration](https://www.mkdocs.org/user-guide/configuration/)\n\
+         - [Writing Your Docs](https://www.mkdocs.org/user-guide/writing-your-docs/)\n"
+    );
+    assert_eq!(llms_txt_entries(&index).len(), 4);
+    let full = std::fs::read_to_string(dir.join("llms-full.txt")).expect("llms-full.txt");
+    assert!(
+        full.contains(
+            "# Getting Started with MkDocs\n\nSource: https://www.mkdocs.org/getting-started/\n\nAn introductory"
+        ),
+        "{full}"
+    );
+    assert!(
+        !full.contains("built with MkDocs") && !full.contains('¶'),
+        "{full}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn llms_txt_errors() {
+    let (_, err, code) = domq(&["llms-txt", "/no/such/site"], "");
+    assert_eq!(code, 2);
+    assert!(err.contains("/no/such/site: not a directory"), "{err}");
+    let dir = files_in("llms-empty", &[("notes.txt", "x")]);
+    let (_, err, code) = domq(&["llms-txt", dir.to_str().expect("utf-8")], "");
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("no .html or .htm files in") && err.contains("no pages to list"),
+        "{err}"
+    );
+    assert!(!dir.join("llms.txt").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 // --- completions and man page ------------------------------------------------
 
 /// The `--flag` words in a help text.
@@ -2550,14 +2867,27 @@ fn completions_cover_every_flag_in_the_help() {
     let main = long_flags(&ok(&["--help"], ""));
     let lint = long_flags(&ok(&["lint", "--help"], ""));
     let diff = long_flags(&ok(&["diff", "--help"], ""));
+    let llms = long_flags(&ok(&["llms-txt", "--help"], ""));
     assert!(main.len() > 20 && lint.len() >= 4, "{main:?} {lint:?}");
+    assert_eq!(
+        llms,
+        [
+            "--base-url",
+            "--description",
+            "--exclude",
+            "--help",
+            "--optional",
+            "--output",
+            "--title"
+        ]
+    );
     assert_eq!(
         diff,
         ["--brief", "--comments", "--encoding", "--help", "--json"]
     );
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let script = ok(&["completions", shell], "");
-        for flag in main.iter().chain(&lint).chain(&diff) {
+        for flag in main.iter().chain(&lint).chain(&diff).chain(&llms) {
             let spelled = match shell {
                 "fish" => format!("-l {}", &flag[2..]),
                 _ => flag.clone(),
@@ -2567,6 +2897,7 @@ fn completions_cover_every_flag_in_the_help() {
         for word in [
             "lint",
             "diff",
+            "llms-txt",
             "mcp",
             "completions",
             "man",
@@ -2628,7 +2959,7 @@ c domq -a h
         "--markdown --markdown-links --markdown-images --markdown-drop-data-uris\n\
          utf-8 utf-16le utf-16be\n\
          utf-16le utf-16be\n\
-         lint\n\
+         lint llms-txt\n\
          reference\n\
          --format\n\
          json\n\
@@ -2687,6 +3018,7 @@ fn man_page_is_the_help_in_roff() {
         .into_iter()
         .chain(long_flags(&ok(&["lint", "--help"], "")))
         .chain(long_flags(&ok(&["diff", "--help"], "")))
+        .chain(long_flags(&ok(&["llms-txt", "--help"], "")))
     {
         let roff = flag.replace('-', "\\-");
         assert!(page.contains(&roff), "{roff}");
@@ -2697,6 +3029,7 @@ fn man_page_is_the_help_in_roff() {
         "EXIT CODES",
         "DOMQ LINT",
         "DOMQ DIFF",
+        "DOMQ LLMS\\-TXT",
         "DOMQ MCP",
     ] {
         assert!(page.contains(&format!(".SH \"{section}\"")), "{section}");
