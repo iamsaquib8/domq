@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Field Notes – Page 2 – Notes on trees, parsers and the web</title>
+<link rel="canonical" href="https://fieldnotes.example/page/2/">
+<link rel="prev" href="https://fieldnotes.example/">
+<link rel="next" href="https://fieldnotes.example/page/3/">
+<link rel="stylesheet" id="twenty-twenty-one-style-css" href="https://fieldnotes.example/wp-content/themes/twentytwentyone/style.css?ver=2.1" media="all">
+<link rel="alternate" type="application/rss+xml" title="Field Notes » Feed" href="https://fieldnotes.example/feed/">
+</head>
+<body class="home blog paged wp-embed-responsive is-light-theme no-js hfeed has-main-navigation paged-2">
+<div id="page" class="site">
+  <a class="skip-link screen-reader-text" href="#content" data-expect="navigation">Skip to content</a>
+
+  <header id="masthead" class="site-header has-title-and-tagline has-menu" role="banner">
+    <div class="site-branding">
+      <p class="site-title"><a href="https://fieldnotes.example/" data-expect="header">Field Notes</a></p>
+      <p class="site-description">Notes on trees, parsers and the web</p>
+    </div>
+    <nav id="site-navigation" class="primary-navigation" aria-label="Primary menu">
+      <div class="menu-button-container">
+        <button id="primary-mobile-menu" class="button" aria-controls="primary-menu-list" aria-expanded="false">Menu</button>
+      </div>
+      <div class="primary-menu-container">
+        <ul id="primary-menu-list" class="menu-wrapper">
+          <li id="menu-item-12" class="menu-item menu-item-type-custom"><a href="https://fieldnotes.example/" data-expect="navigation">Home</a></li>
+          <li id="menu-item-13" class="menu-item menu-item-type-post_type"><a href="https://fieldnotes.example/about/" data-expect="navigation">About</a></li>
+          <li id="menu-item-14" class="menu-item menu-item-type-post_type"><a href="https://fieldnotes.example/archive/" data-expect="navigation">Archive</a></li>
+          <li id="menu-item-15" class="menu-item menu-item-type-custom"><a href="https://fieldnotes.example/feed/" data-expect="navigation">RSS</a></li>
+        </ul>
+      </div>
+    </nav>
+  </header>
+
+  <div id="content" class="site-content">
+    <div id="primary" class="content-area">
+      <main id="main" class="site-main">
+
+        <article id="post-412" class="post-412 post type-post status-publish format-standard hentry category-parsing entry">
+          <header class="entry-header alignwide">
+            <h2 class="entry-title default-max-width"><a href="https://fieldnotes.example/2026/10/arena-trees/" data-expect="content">Why arena trees beat Rc for DOMs</a></h2>
+          </header>
+          <div class="entry-content">
+            <p>An arena stores every node in one vector and links them by index. Traversal is a few array reads, removal is a flag, and a whole document is freed at once. The <a href="https://doc.rust-lang.org/std/vec/struct.Vec.html" data-expect="content">Vec</a> does the bookkeeping for us, and the borrow checker stops complaining because nothing holds a reference into another node.</p>
+            <p>We measured three layouts on a crawl of forty thousand pages, and the arena won on time and memory for every page larger than a few kilobytes. <a href="https://fieldnotes.example/2026/10/arena-trees/#more-412" class="more-link" data-expect="content">Continue reading <span class="screen-reader-text">Why arena trees beat Rc for DOMs</span></a></p>
+          </div>
+          <footer class="entry-footer default-max-width">
+            <span class="posted-on">Published <a href="https://fieldnotes.example/2026/10/arena-trees/" data-expect="content"><time class="entry-date published" datetime="2026-10-14T09:12:00+00:00">October 14, 2026</time></a></span>
+            <span class="byline">By <a href="https://fieldnotes.example/author/mira/" rel="author" data-expect="content">Mira</a></span>
+            <span class="cat-links">Categorized as <a href="https://fieldnotes.example/category/parsing/" rel="category tag" data-expect="content">Parsing</a></span>
+            <span class="comments-link"><a href="https://fieldnotes.example/2026/10/arena-trees/#comments" data-expect="other">3 Comments<span class="screen-reader-text"> on Why arena trees beat Rc for DOMs</span></a></span>
+          </footer>
+        </article>
+
+        <article id="post-398" class="post-398 post type-post status-publish format-standard hentry category-web entry">
+          <header class="entry-header alignwide">
+            <h2 class="entry-title default-max-width"><a href="https://fieldnotes.example/2026/09/forgiving-parsers/" data-expect="content">In praise of forgiving parsers</a></h2>
+          </header>
+          <div class="entry-content">
+            <p>Most HTML on the web is broken in small ways: unclosed paragraphs, stray end tags, attributes without quotes. Browsers repair all of it, and a scraper that refuses to has already lost. The <a href="https://html.spec.whatwg.org/multipage/parsing.html" data-expect="content">WHATWG parsing algorithm</a> is one way to repair it; a smaller set of rules gets most pages right.</p>
+            <p>This post walks through the rules we kept, the ones we dropped, and the pages that broke when we dropped them. <a href="https://fieldnotes.example/2026/09/forgiving-parsers/#more-398" class="more-link" data-expect="content">Continue reading <span class="screen-reader-text">In praise of forgiving parsers</span></a></p>
+          </div>
+          <footer class="entry-footer default-max-width">
+            <span class="posted-on">Published <a href="https://fieldnotes.example/2026/09/forgiving-parsers/" data-expect="content"><time class="entry-date published" datetime="2026-09-30T18:40:00+00:00">September 30, 2026</time></a></span>
+            <span class="byline">By <a href="https://fieldnotes.example/author/jonas/" rel="author" data-expect="content">Jonas</a></span>
+            <span class="cat-links">Categorized as <a href="https://fieldnotes.example/category/web/" rel="category tag" data-expect="content">Web</a></span>
+            <span class="tags-links">Tagged <a href="https://fieldnotes.example/tag/html/" rel="tag" data-expect="content">html</a>, <a href="https://fieldnotes.example/tag/parsing/" rel="tag" data-expect="content">parsing</a></span>
+            <span class="comments-link"><a href="https://fieldnotes.example/2026/09/forgiving-parsers/#respond" data-expect="other">Leave a comment<span class="screen-reader-text"> on In praise of forgiving parsers</span></a></span>
+          </footer>
+        </article>
+
+        <article id="post-377" class="post-377 post type-post status-publish format-standard hentry category-tools entry">
+          <header class="entry-header alignwide">
+            <h2 class="entry-title default-max-width"><a href="https://fieldnotes.example/2026/09/html-to-markdown/" data-expect="content">HTML to Markdown, for models</a></h2>
+          </header>
+          <div class="entry-content">
+            <p>Language models read Markdown better than HTML, and it costs a fraction of the tokens. Converting well means keeping tables, code blocks and links, and dropping the navigation, the cookie banner and the share bar. We compared five converters on the same hundred pages; the notes and the <a href="https://github.com/fieldnotes/md-bench" data-expect="content">benchmark repository</a> are public.</p>
+            <p>Spoiler: reader mode first, conversion second. <a href="https://fieldnotes.example/2026/09/html-to-markdown/#more-377" class="more-link" data-expect="content">Continue reading <span class="screen-reader-text">HTML to Markdown, for models</span></a></p>
+          </div>
+          <footer class="entry-footer default-max-width">
+            <span class="posted-on">Published <a href="https://fieldnotes.example/2026/09/html-to-markdown/" data-expect="content"><time class="entry-date published" datetime="2026-09-12T07:05:00+00:00">September 12, 2026</time></a></span>
+            <span class="byline">By <a href="https://fieldnotes.example/author/mira/" rel="author" data-expect="content">Mira</a></span>
+            <span class="cat-links">Categorized as <a href="https://fieldnotes.example/category/tools/" rel="category tag" data-expect="content">Tools</a></span>
+            <span class="comments-link"><a href="https://fieldnotes.example/2026/09/html-to-markdown/#comments" data-expect="other">12 Comments<span class="screen-reader-text"> on HTML to Markdown, for models</span></a></span>
+          </footer>
+        </article>
+
+        <nav class="navigation pagination" aria-label="Posts">
+          <h2 class="screen-reader-text">Posts navigation</h2>
+          <div class="nav-links">
+            <a class="prev page-numbers" href="https://fieldnotes.example/" data-expect="pagination"><span class="nav-prev-text">Newer <span class="nav-short">posts</span></span></a>
+            <a class="page-numbers" href="https://fieldnotes.example/" data-expect="pagination"><span class="meta-nav screen-reader-text">Page </span>1</a>
+            <span aria-current="page" class="page-numbers current"><span class="meta-nav screen-reader-text">Page </span>2</span>
+            <a class="page-numbers" href="https://fieldnotes.example/page/3/" data-expect="pagination"><span class="meta-nav screen-reader-text">Page </span>3</a>
+            <span class="page-numbers dots">…</span>
+            <a class="page-numbers" href="https://fieldnotes.example/page/9/" data-expect="pagination"><span class="meta-nav screen-reader-text">Page </span>9</a>
+            <a class="next page-numbers" href="https://fieldnotes.example/page/3/" data-expect="pagination"><span class="nav-next-text">Older <span class="nav-short">posts</span></span></a>
+          </div>
+        </nav>
+
+      </main>
+    </div>
+  </div>
+
+  <aside class="widget-area">
+    <section id="search-2" class="widget widget_search">
+      <form role="search" method="get" class="search-form" action="https://fieldnotes.example/">
+        <label for="search-form-1">Search…</label>
+        <input type="search" id="search-form-1" class="search-field" value="" name="s">
+        <input type="submit" class="search-submit" value="Search">
+      </form>
+    </section>
+    <section id="recent-posts-2" class="widget widget_recent_entries">
+      <h2 class="widget-title">Recent Posts</h2>
+      <nav aria-label="Recent Posts">
+        <ul>
+          <li><a href="https://fieldnotes.example/2026/11/selectors-without-backtracking/" data-expect="sidebar">Selectors without backtracking</a></li>
+          <li><a href="https://fieldnotes.example/2026/11/wasm-size-budgets/" data-expect="sidebar">Living within a wasm size budget</a></li>
+          <li><a href="https://fieldnotes.example/2026/10/streaming-tokenizers/" data-expect="sidebar">Streaming tokenizers</a></li>
+        </ul>
+      </nav>
+    </section>
+    <section id="categories-2" class="widget widget_categories">
+      <h2 class="widget-title">Categories</h2>
+      <nav aria-label="Categories">
+        <ul>
+          <li class="cat-item cat-item-3"><a href="https://fieldnotes.example/category/parsing/" data-expect="sidebar">Parsing</a></li>
+          <li class="cat-item cat-item-4"><a href="https://fieldnotes.example/category/tools/" data-expect="sidebar">Tools</a></li>
+          <li class="cat-item cat-item-5"><a href="https://fieldnotes.example/category/web/" data-expect="sidebar">Web</a></li>
+        </ul>
+      </nav>
+    </section>
+    <section id="archives-2" class="widget widget_archive">
+      <h2 class="widget-title">Archives</h2>
+      <nav aria-label="Archives">
+        <ul>
+          <li><a href="https://fieldnotes.example/2026/11/" data-expect="sidebar">November 2026</a></li>
+          <li><a href="https://fieldnotes.example/2026/10/" data-expect="sidebar">October 2026</a></li>
+          <li><a href="https://fieldnotes.example/2026/09/" data-expect="sidebar">September 2026</a></li>
+        </ul>
+      </nav>
+    </section>
+  </aside>
+
+  <footer id="colophon" class="site-footer">
+    <div class="site-info">
+      <div class="site-name"><a href="https://fieldnotes.example/" data-expect="footer">Field Notes</a></div>
+      <div class="privacy-policy"><a class="privacy-policy-link" href="https://fieldnotes.example/privacy-policy/" rel="privacy-policy" data-expect="footer">Privacy Policy</a></div>
+      <div class="powered-by">Proudly powered by <a href="https://wordpress.org/" data-expect="footer">WordPress</a>.</div>
+    </div>
+  </footer>
+</div>
+</body>
+</html>

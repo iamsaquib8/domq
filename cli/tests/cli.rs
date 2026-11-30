@@ -1449,6 +1449,49 @@ fn links_output() {
 }
 
 #[test]
+fn links_by_region() {
+    let html = r#"<header><a href="/">Shop</a></header><nav><a href="/packs">Packs</a></nav>
+      <main><h1>Packs</h1>
+        <p>Daypacks and trekking packs, each tested for a season on real trails. Read the <a href="guide">fitting guide</a> first.</p>
+        <p>Every pack comes with a two-year warranty and free repairs for life.</p>
+        <ul class=pagination><li><a href="?page=2">2</a><li><a href="?page=2">Next ›</a></ul></main>
+      <footer><a href="/privacy">Privacy</a></footer>"#;
+    assert_eq!(
+        ok(&["--links", "--region", "content"], html),
+        "guide\tfitting guide\n"
+    );
+    assert_eq!(
+        ok(
+            &[
+                "--links",
+                "--region=pagination",
+                "-b",
+                "https://shop.example/packs",
+                "-j"
+            ],
+            html
+        ),
+        concat!(
+            r#"[{"url":"https://shop.example/packs?page=2","text":"2"},"#,
+            r#"{"url":"https://shop.example/packs?page=2","text":"Next ›"}]"#,
+            "\n"
+        )
+    );
+    assert_eq!(ok(&["--links", "--region", "Footer", "-c"], html), "1\n");
+    assert_eq!(ok(&["--links", "--region", "header", "main"], html), "");
+    assert_eq!(
+        ok(&["--links", "--region", "navigation"], html),
+        "/packs\tPacks\n"
+    );
+    assert!(usage_error(&["--region", "content"], html).contains("--region needs --links"));
+    assert!(
+        usage_error(&["--links", "--region", "body"], html).contains("invalid --region"),
+        "{}",
+        usage_error(&["--links", "--region", "body"], html)
+    );
+}
+
+#[test]
 fn links_ignore_whitespace_skips_links_without_text() {
     let html = r#"<a href=a> </a><a href=b>b</a><a href=c><img alt=""></a><a href=d title=D></a>"#;
     assert_eq!(ok(&["--links"], html).lines().count(), 4);

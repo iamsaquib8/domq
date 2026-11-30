@@ -757,8 +757,17 @@ fn links_output(dom: &Dom, scope: Option<&Selector>, base: Option<&str>, opts: &
             .as_ref()
             .is_none_or(|marks| marks.get(node.id().index()).copied().unwrap_or(false))
     };
-    let mut links: Vec<(String, String)> = dom
-        .links(None)
+    // `--region`: the links of one region of the page.
+    let all: Vec<domq::Link<'_>> = match &opts.region {
+        Some(region) => dom
+            .link_regions(None)
+            .into_iter()
+            .filter(|(_, r)| r.as_str() == region)
+            .map(|(link, _)| link)
+            .collect(),
+        None => dom.links(None),
+    };
+    let mut links: Vec<(String, String)> = all
         .into_iter()
         .filter(|l| in_scope(l.node))
         .filter(|l| !(opts.ignore_whitespace && l.text.trim().is_empty()))

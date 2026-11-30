@@ -27,6 +27,51 @@ written. `Dom::resources` lists what a page loads (images, scripts, styles,
 curl -sL https://www.rust-lang.org | domq -b https://www.rust-lang.org --links nav
 ```
 
+### Content links and the next page
+
+A crawler mostly wants the links of the article or the results, and the next
+page, not the 200 menu entries around them. `Dom::link_regions` gives every
+link of `links` with the part of the page it sits in, and `Dom::next_page` /
+`Dom::prev_page` follow a paginated list:
+
+```rust
+# extern crate domq;
+use domq::LinkRegion;
+
+let dom = domq::parse(r#"
+  <nav><a href="/">Home</a> <a href="/blog/">Blog</a></nav>
+  <main>
+    <article><h2><a href="/blog/arena-trees/">Arena trees</a></h2>
+      <p>An arena stores every node in one vector and links them by index, so traversal is cheap.</p></article>
+    <article><h2><a href="/blog/forgiving-parsers/">Forgiving parsers</a></h2>
+      <p>Most HTML on the web is broken in small ways, and browsers repair all of it.</p></article>
+    <nav class="pagination"><a href="/blog/page/1/">Newer posts</a> <a href="/blog/page/3/">Older posts</a></nav>
+  </main>
+  <footer><a href="/privacy">Privacy</a></footer>"#);
+
+let base = Some("https://example.com/blog/page/2/");
+let content: Vec<String> = dom
+    .link_regions(base)
+    .into_iter()
+    .filter(|(_, region)| *region == LinkRegion::Content)
+    .map(|(link, _)| link.url)
+    .collect();
+assert_eq!(content, [
+    "https://example.com/blog/arena-trees/",
+    "https://example.com/blog/forgiving-parsers/",
+]);
+assert_eq!(dom.next_page(base).as_deref(), Some("https://example.com/blog/page/3/"));
+assert_eq!(dom.prev_page(base).as_deref(), Some("https://example.com/blog/page/1/"));
+```
+
+The regions are `Content`, `Navigation`, `Header`, `Footer`, `Sidebar`,
+`Pagination` and `Other` (comments, ads, cookie notices), from landmarks,
+ARIA roles, class names and reader mode's main content. `next_page` takes a
+`<link rel=next>` first, then a `rel=next` link, then a link that says
+"Next", "Older posts", "Suivant", "次へ", … (in a pager before one
+elsewhere), then an arrow in a pager. On the command line:
+`domq --links --region content`, and the MCP `links` tool takes `region`.
+
 ## Forms
 
 ```rust
