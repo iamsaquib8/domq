@@ -19,6 +19,12 @@ domq=./target/debug/domq
     "$domq" lint --help
     echo '```'
     echo
+    echo '## `domq diff`'
+    echo
+    echo '```text'
+    "$domq" diff --help
+    echo '```'
+    echo
     echo '## `domq mcp`'
     echo
     echo 'See also [AI agents (MCP)](mcp.md).'

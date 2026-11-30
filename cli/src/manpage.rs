@@ -373,7 +373,11 @@ pub fn render() -> String {
     roff.heading("SH", "NAME");
     roff.paragraph(&format!("domq - {}", tagline(args::HELP)));
     sections(body(args::HELP), "SH", &mut roff);
-    for (name, help) in [("lint", args::LINT_HELP), ("mcp", args::MCP_HELP)] {
+    let subcommands = args::FILE_SUBCOMMANDS
+        .iter()
+        .map(|&(name, help, _)| (name, help))
+        .chain([("mcp", args::MCP_HELP)]);
+    for (name, help) in subcommands {
         roff.heading("SH", &format!("DOMQ {}", name.to_ascii_uppercase()));
         roff.paragraph(&format!("{}.", capitalised(tagline(help))));
         sections(body(help), "SS", &mut roff);
@@ -409,10 +413,13 @@ mod tests {
 
     #[test]
     fn every_option_has_a_summary() {
-        for (help, options) in [
-            (args::HELP, args::main_options().collect::<Vec<_>>()),
-            (args::LINT_HELP, args::LINT_OPTIONS.iter().collect()),
-        ] {
+        let subcommands = args::FILE_SUBCOMMANDS
+            .iter()
+            .map(|&(_, help, options)| (help, options.iter().collect::<Vec<_>>()));
+        for (help, options) in [(args::HELP, args::main_options().collect::<Vec<_>>())]
+            .into_iter()
+            .chain(subcommands)
+        {
             for opt in options {
                 let summary = summary(help, opt).unwrap_or_default();
                 assert!(summary.len() > 3, "--{}: {summary:?}", opt.long);
@@ -467,12 +474,16 @@ mod tests {
             ".SH \"EXIT CODES\"\n",
             ".SH \"DOMQ LINT\"\nCheck HTML for common accessibility and markup problems.\n",
             ".SS \"RULES\"\n",
+            ".SH \"DOMQ DIFF\"\nCompare two HTML documents by their structure.\n",
             ".SH \"DOMQ MCP\"\n",
             ".TP\n\\fB\\-a\\fR, \\fB\\-\\-attribute\\fR \\fI<NAME>\\fR\nPrint this attribute of each match (skips matches without it). With no\nselector, searches all elements.\n",
         ] {
             assert!(page.contains(section), "{section:?} not in\n{page}");
         }
-        for opt in args::main_options().chain(args::LINT_OPTIONS) {
+        let subcommand_options = args::FILE_SUBCOMMANDS
+            .iter()
+            .flat_map(|(_, _, options)| options.iter());
+        for opt in args::main_options().chain(subcommand_options) {
             let long = format!("\\fB\\-\\-{}\\fR", esc(opt.long));
             assert!(page.contains(&long), "{long}");
         }

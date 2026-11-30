@@ -27,6 +27,7 @@ USAGE:
     domq [OPTIONS] [SELECTOR]...
     domq [OPTIONS] [SELECTOR]... -f FILE -f FILE...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
+    domq diff [OPTIONS] A B          Compare two documents (see 'domq diff --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
     domq completions SHELL           Shell completions: bash, zsh, fish or powershell
     domq man                         Print the man page (roff)
@@ -307,6 +308,53 @@ EXIT CODES:
     1  errors or warnings found (after .domqlint, --allow and --deny)
     2  bad usage, a bad .domqlint, a FILE could not be read, or a directory
        or pattern has no files (the other FILEs are still checked)
+```
+
+## `domq diff`
+
+```text
+domq diff — compare two HTML documents by their structure
+
+USAGE:
+    domq diff [OPTIONS] A B
+
+    Compares A and B element by element and prints what changed, each with
+    a CSS path to where it is. Markup that reads the same is not a change:
+    attribute order, the order of class names, whitespace in text (except in
+    <pre> and <textarea>), comments and the doctype. Either file may be '-'
+    for stdin.
+
+    After a header naming the files, each change is a hunk: its line in A
+    (-) and B (+), its path (in B, or in A for a removal) and what changed,
+    then the old lines (-) and the new ones (+):
+
+            @@ -4 +4 @@ main > h1: text
+            - Hello
+            + Hello, world
+            @@ -6 +6 @@ main > p:nth-of-type(2): attributes
+            - class="intro"
+            + class="lead"
+            @@ +9 @@ main > ul > li:nth-of-type(3): added
+            + <li>three</li>
+
+    A changed element is paired with its old self by tag name, in order; an
+    element moved elsewhere is removed in one place and added in another.
+
+OPTIONS:
+    -j, --json                  Print the changes as a JSON array (of {change,
+                                path, line_a, line_b, ...} objects: change is
+                                text, comment, attribute, added or removed;
+                                the first three have old and new, an
+                                attribute its name, the last two html)
+    -q, --brief                 Only say whether the documents differ
+        --comments              Compare comments too
+        --encoding <LABEL>      Decode the input as LABEL (see 'domq --help')
+    -h, --help                  Print this help
+
+EXIT CODES:
+    0  the documents are the same
+    1  they differ
+    2  bad usage, or a file could not be read
 ```
 
 ## `domq mcp`

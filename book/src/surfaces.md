@@ -125,6 +125,7 @@ Every function of the two packages: [JavaScript API](javascript.md) and
 | Declarative extraction | `#[derive(FromHtml)]` | `-e NAME=SPEC` | - | `Select` dataclasses | `extract` |
 | Page outline for agents | `outline` | `--outline` | - | `outline` | `outline` |
 | Lint | - | `domq lint` | - | - | `lint` |
+| Structural diff | - | `domq diff` | - | - | - |
 | Edit and serialize | `remove`, `set_attr`, ... | `-r` (remove) | - | - | - |
 | Streaming events | `events`, `tokenize` | - | - | - | - |
 | Bytes in, encoding detection | `parse_bytes` | automatic, `--encoding` | `parseBytes`, `decode` | `parse(bytes)` | - |

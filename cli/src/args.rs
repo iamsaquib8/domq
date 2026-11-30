@@ -16,6 +16,7 @@ USAGE:
     domq [OPTIONS] [SELECTOR]...
     domq [OPTIONS] [SELECTOR]... -f FILE -f FILE...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
+    domq diff [OPTIONS] A B          Compare two documents (see 'domq diff --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
     domq completions SHELL           Shell completions: bash, zsh, fish or powershell
     domq man                         Print the man page (roff)
@@ -171,6 +172,51 @@ SETUP:
         { \"mcpServers\": { \"domq\": { \"command\": \"domq\", \"args\": [\"mcp\"] } } }
 
     To query an element named <mcp>, write 'domq -- mcp'.
+";
+
+pub const DIFF_HELP: &str = "\
+domq diff — compare two HTML documents by their structure
+
+USAGE:
+    domq diff [OPTIONS] A B
+
+    Compares A and B element by element and prints what changed, each with
+    a CSS path to where it is. Markup that reads the same is not a change:
+    attribute order, the order of class names, whitespace in text (except in
+    <pre> and <textarea>), comments and the doctype. Either file may be '-'
+    for stdin.
+
+    After a header naming the files, each change is a hunk: its line in A
+    (-) and B (+), its path (in B, or in A for a removal) and what changed,
+    then the old lines (-) and the new ones (+):
+
+            @@ -4 +4 @@ main > h1: text
+            - Hello
+            + Hello, world
+            @@ -6 +6 @@ main > p:nth-of-type(2): attributes
+            - class=\"intro\"
+            + class=\"lead\"
+            @@ +9 @@ main > ul > li:nth-of-type(3): added
+            + <li>three</li>
+
+    A changed element is paired with its old self by tag name, in order; an
+    element moved elsewhere is removed in one place and added in another.
+
+OPTIONS:
+    -j, --json                  Print the changes as a JSON array (of {change,
+                                path, line_a, line_b, ...} objects: change is
+                                text, comment, attribute, added or removed;
+                                the first three have old and new, an
+                                attribute its name, the last two html)
+    -q, --brief                 Only say whether the documents differ
+        --comments              Compare comments too
+        --encoding <LABEL>      Decode the input as LABEL (see 'domq --help')
+    -h, --help                  Print this help
+
+EXIT CODES:
+    0  the documents are the same
+    1  they differ
+    2  bad usage, or a file could not be read
 ";
 
 pub const LINT_HELP: &str = "\
@@ -436,6 +482,20 @@ pub enum LintFormat {
     Sarif,
 }
 
+/// `domq diff` options.
+#[derive(Debug, Default)]
+pub struct DiffOptions {
+    /// The two documents: paths, or `-` for stdin (one of them).
+    pub a: String,
+    pub b: String,
+    pub json: bool,
+    /// Only say whether they differ.
+    pub brief: bool,
+    /// Compare comments too.
+    pub comments: bool,
+    pub encoding: Option<String>,
+}
+
 /// `domq lint` options.
 #[derive(Debug, Default)]
 pub struct LintOptions {
@@ -463,11 +523,13 @@ pub struct LintOptions {
 pub enum Command {
     Run(Box<Options>),
     Lint(LintOptions),
+    Diff(DiffOptions),
     Mcp,
     Completions(Shell),
     Man,
     Help,
     LintHelp,
+    DiffHelp,
     McpHelp,
     Version,
 }
@@ -532,6 +594,13 @@ impl ArgError {
         }
     }
 
+    fn diff(message: String) -> ArgError {
+        ArgError {
+            message,
+            help: "domq diff --help",
+        }
+    }
+
     fn mcp(message: String) -> ArgError {
         ArgError {
             message,
@@ -554,6 +623,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
         .collect();
     match args.first().map(String::as_str) {
         Some("lint") => return parse_lint(args.into_iter().skip(1)),
+        Some("diff") => return parse_diff(args.into_iter().skip(1)),
         Some("mcp") => return parse_mcp(args.into_iter().skip(1)),
         Some("completions") => return parse_completions(args.into_iter().skip(1)),
         Some("man") => return parse_man(args.into_iter().skip(1)),
@@ -707,6 +777,71 @@ fn parse_lint(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
         ));
     }
     Ok(Command::Lint(opts))
+}
+
+/// Parse the arguments after `diff`: options and the two files.
+fn parse_diff(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError> {
+    let mut opts = DiffOptions::default();
+    let mut files: Vec<String> = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            files.extend(args.by_ref());
+            break;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        match name {
+            "-h" | "--help" => return Ok(Command::DiffHelp),
+            "-j" | "--json" if inline.is_none() => opts.json = true,
+            "-q" | "--brief" if inline.is_none() => opts.brief = true,
+            "--comments" if inline.is_none() => opts.comments = true,
+            "--encoding" => {
+                let enc = inline
+                    .or_else(|| args.next())
+                    .ok_or_else(|| ArgError::diff("option '--encoding' needs a value".into()))?;
+                if domq::lookup_encoding(&enc).is_none() {
+                    return Err(ArgError::diff(format!(
+                        "unknown or unsupported encoding '{enc}' (supported: utf-8, utf-16le, utf-16be, windows-1252)"
+                    )));
+                }
+                opts.encoding = Some(enc);
+            }
+            "-" => files.push(arg),
+            _ if inline.is_some() && DIFF_OPTIONS.iter().any(|o| name.get(2..) == Some(o.long)) => {
+                return Err(ArgError::diff(format!("option '{name}' takes no value")));
+            }
+            _ if name.starts_with('-') => {
+                let longs: Vec<&'static str> = DIFF_OPTIONS.iter().map(|o| o.long).collect();
+                let hint = match name.strip_prefix("--") {
+                    Some(long) => did_you_mean(long, &longs),
+                    None => String::new(),
+                };
+                return Err(ArgError::diff(format!("unknown diff option '{arg}'{hint}")));
+            }
+            _ => files.push(arg),
+        }
+    }
+    if opts.json && opts.brief {
+        return Err(ArgError::diff(
+            "--json and --brief cannot be combined".into(),
+        ));
+    }
+    let [a, b] = <[String; 2]>::try_from(files).map_err(|files| {
+        ArgError::diff(format!(
+            "domq diff compares two documents, A and B (got {})",
+            files.len()
+        ))
+    })?;
+    if a == "-" && b == "-" {
+        return Err(ArgError::diff(
+            "only one of A and B can be '-' (stdin)".into(),
+        ));
+    }
+    opts.a = a;
+    opts.b = b;
+    Ok(Command::Diff(opts))
 }
 
 /// Parse the arguments after `mcp`: only `--help`.
@@ -1022,13 +1157,30 @@ pub(crate) const LINT_OPTIONS: &[Opt] = &[
     switch("help", Some('h')),
 ];
 
+/// Every option of `domq diff`, in `domq diff --help` order.
+pub(crate) const DIFF_OPTIONS: &[Opt] = &[
+    switch("json", Some('j')),
+    switch("brief", Some('q')),
+    switch("comments", None),
+    choice("encoding", "LABEL", ENCODINGS),
+    switch("help", Some('h')),
+];
+
 /// The subcommands, each only recognised as the first argument, with what
 /// they do.
 pub(crate) const SUBCOMMANDS: &[(&str, &str)] = &[
     ("lint", "Check HTML for accessibility and markup problems"),
+    ("diff", "Compare two HTML documents by their structure"),
     ("mcp", "Run an MCP server for AI agents, over stdio"),
     ("completions", "Print a shell completion script"),
     ("man", "Print the man page"),
+];
+
+/// The subcommands that take options and files, with their help text and
+/// options: what completions and the man page are made from.
+pub(crate) const FILE_SUBCOMMANDS: &[(&str, &str, &[Opt])] = &[
+    ("lint", LINT_HELP, LINT_OPTIONS),
+    ("diff", DIFF_HELP, DIFF_OPTIONS),
 ];
 
 /// The subcommands' names.
@@ -1613,9 +1765,12 @@ mod tests {
         assert_eq!(long_flags_in(HELP), longs, "FLAGS and HELP disagree");
         let lint: std::collections::BTreeSet<&str> = LINT_OPTIONS.iter().map(|o| o.long).collect();
         assert_eq!(long_flags_in(LINT_HELP), lint, "LINT_OPTIONS and LINT_HELP");
+        let diff: std::collections::BTreeSet<&str> = DIFF_OPTIONS.iter().map(|o| o.long).collect();
+        assert_eq!(long_flags_in(DIFF_HELP), diff, "DIFF_OPTIONS and DIFF_HELP");
         for (help, opts) in [
             (HELP, main_options().collect::<Vec<_>>()),
             (LINT_HELP, LINT_OPTIONS.iter().collect()),
+            (DIFF_HELP, DIFF_OPTIONS.iter().collect()),
         ] {
             for opt in opts {
                 let mut spelled = match opt.short {
@@ -1655,6 +1810,63 @@ mod tests {
             assert_eq!(edit_distance(a, b), d, "{a} {b}");
             assert_eq!(edit_distance(b, a), d, "{b} {a}");
         }
+    }
+
+    #[test]
+    fn diff_options() {
+        let Ok(Command::Diff(o)) = try_run(&["diff", "-j", "--comments", "a.html", "-"]) else {
+            panic!("not diff");
+        };
+        assert_eq!((o.a.as_str(), o.b.as_str()), ("a.html", "-"));
+        assert!(o.json && o.comments && !o.brief);
+        let Ok(Command::Diff(o)) =
+            try_run(&["diff", "--brief", "--encoding=latin1", "--", "-a", "b"])
+        else {
+            panic!("not diff");
+        };
+        assert_eq!((o.a.as_str(), o.b.as_str()), ("-a", "b"));
+        assert!(o.brief);
+        assert_eq!(o.encoding.as_deref(), Some("latin1"));
+        assert!(matches!(
+            try_run(&["diff", "--help"]),
+            Ok(Command::DiffHelp)
+        ));
+        for (args, message) in [
+            (
+                &["diff", "a"][..],
+                "domq diff compares two documents, A and B (got 1)",
+            ),
+            (
+                &["diff", "a", "b", "c"],
+                "domq diff compares two documents, A and B (got 3)",
+            ),
+            (
+                &["diff", "-", "-"],
+                "only one of A and B can be '-' (stdin)",
+            ),
+            (
+                &["diff", "-j", "-q", "a", "b"],
+                "--json and --brief cannot be combined",
+            ),
+            (
+                &["diff", "--jsno", "a", "b"],
+                "unknown diff option '--jsno' (did you mean '--json'?)",
+            ),
+            (
+                &["diff", "--encoding", "bogus", "a", "b"],
+                "unknown or unsupported encoding 'bogus' (supported: utf-8, utf-16le, utf-16be, windows-1252)",
+            ),
+            (
+                &["diff", "--json=1", "a", "b"],
+                "option '--json' takes no value",
+            ),
+        ] {
+            let err = try_run(args).unwrap_err();
+            assert_eq!(err.to_string(), message, "{args:?}");
+            assert_eq!(err.help, "domq diff --help");
+        }
+        // An element named <diff> is still reachable.
+        assert_eq!(run(&["--", "diff"]).selector, "diff");
     }
 
     #[test]
