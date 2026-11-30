@@ -336,6 +336,7 @@ domq --exit-status 'h1' < page.html || echo "no h1"                        # exi
 domq --encoding windows-1252 -t p < legacy.html                            # force a charset
 domq --outline < page.html                                                 # landmarks, headings, controls
 domq --forms -b https://example.com/login < login.html                     # forms: action, fields, labels
+domq --fingerprint -f a.html -f b.html                                     # near duplicates: few bits apart
 echo '<ul><li>a<li>b</ul>' | domq -p                                       # pretty-print
 
 # Structured extraction: one JSON object per post

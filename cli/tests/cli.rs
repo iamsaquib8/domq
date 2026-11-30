@@ -1660,6 +1660,41 @@ fn forms_output() {
 }
 
 #[test]
+fn fingerprint_output() {
+    let article = "<article><h1>Arena trees</h1><p>An arena stores every node in one vector \
+        and links them by index, so traversal is cheap and removal is a flag. Nothing is \
+        reference-counted, and a whole tree is freed at once.</p></article>";
+    let page = format!("<nav><a href=/>Home</a></nav>{article}<footer>(c) 2026</footer>");
+    let out = ok(&["--fingerprint"], &page);
+    assert_eq!(out.len(), 17, "{out:?}");
+    assert!(
+        out.trim_end().chars().all(|c| c.is_ascii_hexdigit()),
+        "{out}"
+    );
+    // The navigation and footer do not count.
+    assert_eq!(ok(&["--fingerprint"], article), out);
+    assert_eq!(ok(&["--fingerprint", "-t"], article), out);
+    assert_eq!(
+        ok(&["--fingerprint", "-j"], &page),
+        format!("[\"{}\"]\n", out.trim_end())
+    );
+    assert_eq!(
+        ok(&["--fingerprint", "--jsonl"], &page),
+        format!("\"{}\"\n", out.trim_end())
+    );
+    // A SELECTOR: one per match, of its text.
+    let two = "<p>first paragraph here</p><p>second one is different</p>";
+    assert_eq!(ok(&["--fingerprint", "p"], two).lines().count(), 2);
+    assert_eq!(ok(&["--fingerprint", "-c", "p"], two), "2\n");
+    assert_eq!(ok(&["--fingerprint", "-1", "p"], two).lines().count(), 1);
+    assert_eq!(ok(&["--fingerprint", "h1"], two), "");
+    // No words at all: zero.
+    assert_eq!(ok(&["--fingerprint"], ""), "0000000000000000\n");
+    assert!(usage_error(&["--fingerprint", "--links"], &page).contains("cannot be combined"));
+    assert!(usage_error(&["--fingerprint", "-m"], &page).contains("--markdown"));
+}
+
+#[test]
 fn forms_of_several_files() {
     let dir = scratch("forms");
     let a = dir.join("a.html");
