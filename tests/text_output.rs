@@ -307,3 +307,281 @@ macro_rules! page_snapshot {
 page_snapshot!(page_blog, "blog.html");
 page_snapshot!(page_docs, "docs.html");
 page_snapshot!(page_messy, "messy.html");
+
+// --- TextOptions (`to_text_with`) ---------------------------------------------
+
+mod options {
+    use domq::{TextOptions, parse};
+
+    fn with(html: &str, opts: &TextOptions) -> String {
+        parse(html).to_text_with(opts)
+    }
+
+    #[test]
+    fn defaults_are_to_text() {
+        let opts = TextOptions::new();
+        for html in [
+            include_str!("pages/blog.html"),
+            include_str!("pages/docs.html"),
+            include_str!("pages/messy.html"),
+            "<table><tr><td>a<td>b</table><form><input value=x><select><option>o</select></form>",
+            "<noscript>Only this here</noscript>",
+        ] {
+            let dom = parse(html);
+            assert_eq!(dom.to_text_with(&opts), dom.to_text());
+            for node in dom.nodes() {
+                assert_eq!(node.to_text_with(&opts), node.to_text());
+            }
+        }
+    }
+
+    #[test]
+    fn wrap_breaks_running_text_at_spaces() {
+        let opts = TextOptions::new().wrap(10);
+        assert_eq!(
+            with("<p>aaa bbb ccc ddd eee</p><p>f</p>", &opts),
+            "aaa bbb\nccc ddd\neee\n\nf"
+        );
+        // A word longer than the width gets a line of its own, unbroken.
+        assert_eq!(
+            with("<p>a https://example.com/a/long/path b</p>", &opts),
+            "a\nhttps://example.com/a/long/path\nb"
+        );
+        // Exactly the width fits; inline elements and entities count as text.
+        assert_eq!(with("<p>12345 <b>789</b>0 x</p>", &opts), "12345 7890\nx");
+        assert_eq!(with("<p>é&eacute;éé éé&nbsp;é</p>", &opts), "éééé éé é");
+        // `<br>` and blocks start a new line, from which wrapping counts.
+        assert_eq!(
+            with("<p>aaaaaaa<br>bb cc dd ee</p><div>ff gg hh</div>", &opts),
+            "aaaaaaa\nbb cc dd\nee\n\nff gg hh"
+        );
+        // Off: 0, and `None`.
+        let long = "<p>one two three four five six seven</p>";
+        assert_eq!(
+            with(long, &TextOptions::new().wrap(0)),
+            parse(long).to_text()
+        );
+        assert_eq!(TextOptions::new().wrap(0).wrap, None);
+    }
+
+    #[test]
+    fn wrap_leaves_verbatim_text_and_tables_alone() {
+        let opts = TextOptions::new().wrap(8);
+        assert_eq!(
+            with("<pre>a b c d e f g h i j</pre><p>a b c d e f</p>", &opts),
+            "a b c d e f g h i j\n\na b c d\ne f"
+        );
+        assert_eq!(
+            with("<textarea>x y z x y z x y z</textarea>", &opts),
+            "x y z x y z x y z"
+        );
+        // Tab-separated rows are records: not wrapped.
+        assert_eq!(
+            with(
+                "<table><tr><td>a b c d e<td>f g h i j</table><p>k l m n o p</p>",
+                &opts
+            ),
+            "a b c d e\tf g h i j\n\nk l m n\no p"
+        );
+        // Text after a `<pre>` that dropped trailing blank lines is measured
+        // from the right place.
+        assert_eq!(
+            with("<pre>12345678\n\n\n</pre>ab cd ef gh", &opts),
+            "12345678\n\nab cd ef\ngh"
+        );
+    }
+
+    #[test]
+    fn aligned_tables() {
+        let opts = TextOptions::new().aligned_tables(true);
+        // Columns line up; the last cell of a row is not padded, a missing
+        // one is not filled in, and an empty one keeps its column.
+        assert_eq!(
+            with(
+                "<p>Before</p><table><tr><th>Name<th>Qty<th>Note\
+                 <tr><td>Apples<td>12<td>ripe<tr><td>Kiwi<tr><td><td>3<td>x</table><p>After</p>",
+                &opts,
+            ),
+            "Before\n\nName    Qty  Note\nApples  12   ripe\nKiwi\n        3    x\n\nAfter"
+        );
+        // Spans repeat, so every cell stays under its column.
+        assert_eq!(
+            with(
+                "<table><tr><td rowspan=2>EU<td>10<td>12<tr><td colspan=2>n/a</table>",
+                &opts,
+            ),
+            "EU  10   12\nEU  n/a  n/a"
+        );
+        // A cell is one line; the caption comes first; hidden content stays
+        // hidden.
+        assert_eq!(
+            with(
+                "<table><caption>Q <b>1</b></caption><tr><td><p>a</p><p>b</p><td>c<br>d\
+                 <td><span hidden>secret</span>e</table>",
+                &opts,
+            ),
+            "Q 1\na b  c d  e"
+        );
+        // Long cells pad their column to at most 60 characters.
+        let long = "x".repeat(100);
+        let out = with(
+            &format!("<table><tr><td>{long}<td>a<tr><td>b<td>c</table>"),
+            &opts,
+        );
+        assert_eq!(out, format!("{long}  a\nb{}  c", " ".repeat(59)));
+        // Empty tables are nothing.
+        assert_eq!(
+            with("<p>a</p><table><tr><td></table><p>b</p>", &opts),
+            "a\n\nb"
+        );
+    }
+
+    #[test]
+    fn layout_tables_are_written_as_usual_with_their_tables_aligned() {
+        let opts = TextOptions::new().aligned_tables(true);
+        let html = "<table><tr><td>Menu<td><table><tr><td>a<td>bbb<tr><td>cc<td>d</table>\
+                    </table>";
+        assert_eq!(with(html, &opts), "Menu\ta   bbb\ncc  d");
+        assert_eq!(parse(html).to_text(), "Menu\ta\tbbb\ncc\td");
+    }
+
+    #[test]
+    fn form_fields() {
+        let opts = TextOptions::new().form_fields(true);
+        let field = |html: &str| with(html, &opts);
+        assert_eq!(field("<input>"), "[ ]");
+        assert_eq!(field("<input value=' Ada  Lovelace '>"), "[ Ada Lovelace ]");
+        assert_eq!(field("<input placeholder='Search…'>"), "[ Search… ]");
+        assert_eq!(
+            field("<input type=EMAIL value=a@b placeholder=p>"),
+            "[ a@b ]"
+        );
+        assert_eq!(field("<input type=checkbox>"), "[ ]");
+        assert_eq!(field("<input type=checkbox checked>"), "[x]");
+        assert_eq!(field("<input type=radio>"), "( )");
+        assert_eq!(field("<input type=Radio CHECKED>"), "(x)");
+        assert_eq!(field("<input type=hidden value=csrf>"), "");
+        assert_eq!(field("<input type=password value=hunter2>"), "[ ]");
+        assert_eq!(
+            field("<input type=password placeholder=Password>"),
+            "[ Password ]"
+        );
+        assert_eq!(field("<input type=submit>"), "[ Submit ]");
+        assert_eq!(field("<input type=submit value=Send>"), "[ Send ]");
+        assert_eq!(field("<input type=reset>"), "[ Reset ]");
+        assert_eq!(field("<input type=image alt=Go src=go.png>"), "[ Go ]");
+        assert_eq!(field("<input hidden value=x>a"), "a");
+        // A `<select>` shows its option in brackets; a `<textarea>` its text,
+        // verbatim, as a block.
+        assert_eq!(
+            field("Size<select><option>S<option selected> M </select>then"),
+            "Size [ M ] then"
+        );
+        assert_eq!(field("<select></select>"), "[ ]");
+        assert_eq!(
+            field("<p>Note: <textarea>\nline 1\n  line 2\n\n</textarea> sent</p>"),
+            "Note:\n[ line 1\n  line 2 ]\nsent"
+        );
+        assert_eq!(field("<textarea></textarea>"), "[ ]");
+        // Fields are set off from labels that run into them.
+        assert_eq!(
+            field("<label>Name</label><input value=x><label>Age</label><input value=3>"),
+            "Name [ x ] Age [ 3 ]"
+        );
+        // Off by default: as `to_text`.
+        assert_eq!(parse("<p>a <input value=x> b</p>").to_text(), "a b");
+    }
+
+    #[test]
+    fn form_fields_wrap() {
+        let opts = TextOptions::new().form_fields(true).wrap(12);
+        assert_eq!(
+            with("<p>Your name <input value='Ada L'> please</p>", &opts),
+            "Your name\n[ Ada L ]\nplease"
+        );
+    }
+
+    #[test]
+    fn noscript_toggle() {
+        let notice = "<p>The article text, much longer than the notice.</p>\
+                      <noscript>Enable JavaScript.</noscript>";
+        let shell = "<div id=app></div><noscript><p>All of the content</p></noscript>";
+        for (html, auto) in [
+            (notice, "The article text, much longer than the notice."),
+            (shell, "All of the content"),
+        ] {
+            assert_eq!(with(html, &TextOptions::new()), auto);
+            assert_eq!(parse(html).to_text(), auto);
+        }
+        let show = TextOptions::new().noscript(true);
+        let hide = TextOptions::new().noscript(false);
+        assert_eq!(
+            with(notice, &show),
+            "The article text, much longer than the notice.\n\nEnable JavaScript."
+        );
+        assert_eq!(with(shell, &hide), "");
+        assert_eq!(with(shell, &show), "All of the content");
+        assert_eq!(
+            with(notice, &hide),
+            "The article text, much longer than the notice."
+        );
+        // On a node too.
+        let dom = parse(notice);
+        let body = dom.root().unwrap();
+        assert_eq!(
+            body.to_text_with(&show),
+            "The article text, much longer than the notice."
+        );
+        assert_eq!(
+            dom.find_by_tag("noscript")
+                .next()
+                .unwrap()
+                .to_text_with(&hide),
+            "Enable JavaScript."
+        );
+    }
+
+    #[test]
+    fn everything_at_once_on_pages() {
+        let opts = TextOptions::new()
+            .wrap(40)
+            .aligned_tables(true)
+            .form_fields(true)
+            .noscript(true);
+        for html in [
+            include_str!("pages/blog.html"),
+            include_str!("pages/docs.html"),
+            include_str!("pages/messy.html"),
+        ] {
+            let text = parse(html).to_text_with(&opts);
+            assert!(text.lines().all(|l| l == l.trim_end()), "{text}");
+            assert!(!text.contains("\n\n\n"));
+        }
+    }
+
+    #[test]
+    fn big_tables_stay_linear() {
+        // A wide row over many short rows, and one huge cell: padding stays
+        // bounded per cell.
+        let n = 5_000;
+        let mut html = String::from("<table><tr>");
+        html.push_str(&"<td>w</td>".repeat(n));
+        html.push_str(&format!("<tr><td>{}", "y".repeat(100_000)));
+        html.push_str(&"<tr><td>r<td>s".repeat(n));
+        html.push_str("</table>");
+        let out = parse(&html).to_text_with(&TextOptions::new().aligned_tables(true));
+        assert!(out.len() < 200 * n, "{} bytes", out.len());
+        assert_eq!(out.matches('s').count(), n);
+    }
+
+    #[test]
+    fn deep_nested_tables_stay_linear() {
+        let depth = 20_000;
+        let html = "<table><tr><td>x".repeat(depth);
+        let start = std::time::Instant::now();
+        let opts = TextOptions::new().aligned_tables(true).wrap(30);
+        let out = parse(&html).to_text_with(&opts);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        assert_eq!(out.matches('x').count(), depth);
+    }
+}

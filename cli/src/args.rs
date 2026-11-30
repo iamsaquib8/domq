@@ -57,6 +57,10 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 (with --links, links without text)
         --exit-status           Exit 1 when nothing matches (with -e, when no
                                 field has a value: every one is null or [])
+        --wrap <N>              Wrap -t/--text lines at N columns (0: no
+                                wrapping); <pre> text and tables are kept
+        --align-tables          Lay tables out as aligned columns in
+                                -t/--text output, not tab-separated cells
         --markdown-links <STYLE>
                                 Link style for -m/--markdown: inline (default),
                                 reference or footer
@@ -597,9 +601,19 @@ pub struct Options {
     pub frontmatter: bool,
     pub llm: bool,
     pub tokens: bool,
+    /// `--wrap`: the width to wrap text at (0: none).
+    pub wrap: Option<usize>,
+    pub align_tables: bool,
 }
 
 impl Options {
+    /// Build [`domq::TextOptions`] from CLI flags.
+    pub fn text_options(&self) -> domq::TextOptions {
+        domq::TextOptions::new()
+            .wrap(self.wrap.unwrap_or(0))
+            .aligned_tables(self.align_tables)
+    }
+
     /// Build [`domq::MarkdownOptions`] from CLI flags.
     pub fn markdown_options(&self) -> domq::MarkdownOptions {
         let mut mo = if self.llm {
@@ -1366,6 +1380,20 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
             mode => return err(format!("{flag} needs -m/--markdown (got {})", mode.flag())),
         }
     }
+    // Text options imply -t, like Markdown options imply -m.
+    let text_option = [
+        (opts.wrap.is_some(), "--wrap"),
+        (opts.align_tables, "--align-tables"),
+    ]
+    .into_iter()
+    .find_map(|(set, flag)| set.then_some(flag));
+    if let Some(flag) = text_option {
+        match opts.mode {
+            Mode::Html => opts.mode = Mode::Text,
+            Mode::Text => {}
+            mode => return err(format!("{flag} needs -t/--text (got {})", mode.flag())),
+        }
+    }
     if opts.tokens && opts.mode == Mode::Count {
         return err("--tokens and --count cannot be combined".into());
     }
@@ -1386,6 +1414,9 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         return err(format!("{a} and {b} cannot be combined"));
     }
     if let Some(&task) = tasks.first() {
+        if let Some(flag) = text_option {
+            return err(format!("{flag} cannot be combined with {task}"));
+        }
         if opts.attribute.is_some() {
             return err(format!("{task} cannot be combined with --attribute"));
         }
@@ -1411,6 +1442,9 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         if opts.article && !opts.selector.is_empty() {
             return err("--article takes no SELECTOR (it reads the whole page)".into());
         }
+    }
+    if let Some(flag) = text_option.filter(|_| opts.attribute.is_some()) {
+        return err(format!("{flag} cannot be combined with --attribute"));
     }
     if matches!(opts.mode, Mode::Csv | Mode::Markdown) && opts.attribute.is_some() {
         return err(format!(
@@ -1513,6 +1547,8 @@ const FLAGS: &[(Flag, Opt)] = &[
         switch("ignore-whitespace", Some('w')),
     ),
     (Flag::ExitStatus, switch("exit-status", None)),
+    (Flag::Wrap, valued("wrap", None, "N")),
+    (Flag::AlignTables, switch("align-tables", None)),
     (
         Flag::MarkdownLinks,
         choice(
@@ -1787,6 +1823,8 @@ enum Flag {
     Frontmatter,
     Llm,
     Tokens,
+    Wrap,
+    AlignTables,
     Help,
     Version,
 }
@@ -1857,6 +1895,14 @@ fn apply_value(opts: &mut Options, flag: Flag, value: String) -> Result<(), ArgE
             _ => {
                 return Err(ArgError::new(format!(
                     "--max-chars must be a whole number from 1 to {MAX_CHUNK_CHARS}, not '{value}'"
+                )));
+            }
+        },
+        Flag::Wrap => match value.trim().parse::<usize>() {
+            Ok(n) => opts.wrap = Some(n),
+            Err(_) => {
+                return Err(ArgError::new(format!(
+                    "--wrap must be a whole number of columns, not '{value}'"
                 )));
             }
         },
@@ -1935,6 +1981,10 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
         }
         Flag::Tokens => {
             opts.tokens = true;
+            return Ok(None);
+        }
+        Flag::AlignTables => {
+            opts.align_tables = true;
             return Ok(None);
         }
         Flag::Pretty => {

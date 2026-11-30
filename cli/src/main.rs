@@ -591,7 +591,7 @@ fn document_output(dom: &Dom, base: Option<&str>, opts: &Options) -> String {
             return out;
         }
         Mode::Html => dom.to_html(),
-        Mode::Text => dom.to_text(),
+        Mode::Text => dom.to_text_with(&opts.text_options()),
         Mode::Markdown => dom.to_markdown_with(&markdown_options_with_base(opts, base)),
         Mode::Json | Mode::Jsonl => dom.to_json(),
         // Both always have a selector (see `run`).
@@ -636,8 +636,9 @@ fn match_output(matches: &[NodeRef<'_>], base: Option<&str>, opts: &Options) -> 
             (format!("{count}\n"), count > 0)
         }
         Mode::Text => {
+            let text_opts = opts.text_options();
             let mut values: Vec<String> =
-                non_blank(matches.iter().map(|m| m.to_text()), opts).collect();
+                non_blank(matches.iter().map(|m| m.to_text_with(&text_opts)), opts).collect();
             if opts.first {
                 values.truncate(1);
             }

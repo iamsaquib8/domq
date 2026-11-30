@@ -411,6 +411,51 @@ fn markdown_options_still_imply_markdown() {
 }
 
 #[test]
+fn text_layout_flags() {
+    let html = "<p>one two three four five six</p>\
+                <table><tr><th>Name<th>Qty<tr><td>Apples<td>3</table>";
+    assert_eq!(
+        ok(&["-t", "--wrap", "10"], html),
+        "one two\nthree four\nfive six\n\nName\tQty\nApples\t3\n"
+    );
+    assert_eq!(
+        ok(&["--align-tables", "-t"], html),
+        "one two three four five six\n\nName    Qty\nApples  3\n"
+    );
+    // They imply -t, apply to each match, and --wrap 0 does not wrap.
+    assert_eq!(
+        ok(&["--wrap", "7", "--align-tables", "p, table"], html),
+        "one two\nthree\nfour\nfive\nsix\nName    Qty\nApples  3\n"
+    );
+    assert_eq!(ok(&["--wrap", "0"], html), ok(&["-t"], html));
+    for (args, expected) in [
+        (
+            &["--wrap", "-1"][..],
+            "--wrap must be a whole number of columns, not '-1'",
+        ),
+        (
+            &["-m", "--wrap", "9"],
+            "--wrap needs -t/--text (got --markdown)",
+        ),
+        (
+            &["--align-tables", "-j"],
+            "--align-tables needs -t/--text (got --json)",
+        ),
+        (
+            &["--links", "--align-tables"],
+            "--align-tables cannot be combined with --links",
+        ),
+        (
+            &["-a", "href", "--wrap", "9"],
+            "--wrap cannot be combined with --attribute",
+        ),
+    ] {
+        let err = usage_error(args, html);
+        assert!(err.contains(expected), "{args:?}: {err}");
+    }
+}
+
+#[test]
 fn frontmatter_output() {
     let page = r#"<html lang="en"><head><title>Notes: "fast" #1</title>
         <meta name="author" content="Ada"><link rel="canonical" href="/p/1">

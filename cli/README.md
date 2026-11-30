@@ -67,6 +67,8 @@ domq -j 'table tr:nth-child(3)' -f report.html
 |---|---|
 | `-a, --attribute <NAME>` | print this attribute of each match (no selector = all elements) |
 | `-t, --text` | readable text of each match (block elements → line breaks, scripts dropped) |
+| `--wrap <N>` | wrap `-t` lines at `N` columns, breaking at spaces (`<pre>` text and tables are kept; `0` does not wrap) |
+| `--align-tables` | lay tables out as aligned columns in `-t` output, instead of tab-separated cells |
 | `-m, --markdown` | each match as Markdown (CommonMark + GFM tables) |
 | `--markdown-links <STYLE>` | Markdown link style: `inline` (default), `reference` (`[text][1]` plus definitions at the end) or `footer` (a `### Links` list) |
 | `--markdown-images <STYLE>` | Markdown image style: `keep` (default), `alt` (the alt text only) or `drop` |

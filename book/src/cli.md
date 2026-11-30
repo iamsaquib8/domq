@@ -68,6 +68,10 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 (with --links, links without text)
         --exit-status           Exit 1 when nothing matches (with -e, when no
                                 field has a value: every one is null or [])
+        --wrap <N>              Wrap -t/--text lines at N columns (0: no
+                                wrapping); <pre> text and tables are kept
+        --align-tables          Lay tables out as aligned columns in
+                                -t/--text output, not tab-separated cells
         --markdown-links <STYLE>
                                 Link style for -m/--markdown: inline (default),
                                 reference or footer

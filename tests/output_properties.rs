@@ -63,6 +63,16 @@ fn html_soup() -> impl Strategy<Value = String> {
         "<script>",
         "</script>",
         "<style>x</style>",
+        "<select>",
+        "</select>",
+        "<option>",
+        "<option selected>",
+        "<optgroup>",
+        "<input value='a  b'>",
+        "<input type=checkbox checked>",
+        "<input type=hidden value=h>",
+        "<noscript>",
+        "</noscript>",
         "<textarea>",
         "<plaintext>",
         "</plaintext>",
@@ -188,6 +198,36 @@ fn serialize_all(dom: &Dom) -> (String, String) {
     (dom.to_text(), md)
 }
 
+/// The document's text with every combination of [`TextOptions`] (and each
+/// node's, with all of them on).
+fn texts_with_options(dom: &Dom) -> Vec<String> {
+    use domq::TextOptions;
+    let all = TextOptions::new()
+        .wrap(7)
+        .aligned_tables(true)
+        .form_fields(true)
+        .noscript(true);
+    for node in dom.nodes() {
+        let _ = node.to_text_with(&all);
+    }
+    let mut texts = Vec::new();
+    for (i, wrap) in [0, 1, 7].into_iter().enumerate() {
+        for aligned in [false, true] {
+            for fields in [false, true] {
+                let mut opts = TextOptions::new()
+                    .wrap(wrap)
+                    .aligned_tables(aligned)
+                    .form_fields(fields);
+                if i > 0 {
+                    opts = opts.noscript(i == 1);
+                }
+                texts.push(dom.to_text_with(&opts));
+            }
+        }
+    }
+    texts
+}
+
 fn trimmed(s: &str) -> bool {
     !s.starts_with(['\n', '\r']) && s == s.trim_end()
 }
@@ -202,11 +242,22 @@ proptest! {
         prop_assert!(trimmed(&text), "{:?}", text);
         prop_assert!(trimmed(&md), "{:?}", md);
         // Outside verbatim blocks: no trailing whitespace, no blank-line runs.
-        if !s.contains("<pre>") && !s.contains("<textarea>") {
+        let verbatim = s.contains("<pre>") || s.contains("<textarea>");
+        if !verbatim {
             prop_assert!(text.lines().all(|l| l == l.trim_end()), "{:?}", text);
             prop_assert!(!text.contains("\n\n\n"), "{:?}", text);
             prop_assert!(md.lines().all(|l| l == l.trim_end()), "{:?}", md);
             prop_assert!(!md.contains("\n\n\n"), "{:?}", md);
+        }
+        // So with any text options; the defaults give `to_text`.
+        let texts = texts_with_options(&dom);
+        prop_assert_eq!(&texts[0], &text);
+        for t in &texts {
+            prop_assert!(trimmed(t), "{:?}", t);
+            if !verbatim {
+                prop_assert!(t.lines().all(|l| l == l.trim_end()), "{:?}", t);
+                prop_assert!(!t.contains("\n\n\n"), "{:?}", t);
+            }
         }
     }
 
@@ -225,11 +276,16 @@ proptest! {
         let (text, md) = serialize_all(&dom);
         prop_assert!(trimmed(&text));
         prop_assert!(trimmed(&md));
+        for t in texts_with_options(&dom) {
+            prop_assert!(trimmed(&t), "{:?}", t);
+        }
     }
 
     #[test]
     fn outputs_never_panic_on_any_text(s in ".{0,200}") {
-        let _ = serialize_all(&parse(&s));
+        let dom = parse(&s);
+        let _ = serialize_all(&dom);
+        let _ = texts_with_options(&dom);
     }
 }
 
