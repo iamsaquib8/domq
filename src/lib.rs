@@ -320,6 +320,7 @@ pub use extract::{
     Resource, SelectOption, SubmitButton, hamming, simhash, to_csv,
 };
 pub use node::{NodeId, NodeKind};
+pub use serialize::TextOptions;
 pub use source::{LineIndex, line_col};
 pub use token::{AttrValue, Token};
 pub use tokenizer::Tokenizer;

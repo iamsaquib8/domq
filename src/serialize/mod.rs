@@ -36,6 +36,8 @@ mod chunk;
 #[cfg(feature = "markdown")]
 mod frontmatter;
 
+pub use text::TextOptions;
+
 #[cfg(feature = "markdown")]
 pub use chunk::Chunk;
 #[cfg(feature = "markdown")]
