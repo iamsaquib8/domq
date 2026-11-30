@@ -693,11 +693,13 @@ const TOOLS: &[Tool] = &[
         title: "List links",
         description: "List the page's links (<a href> and <area href>) with their \
             readable text, in document order. URLs are resolved against base_url and \
-            the page's <base href>.",
+            the page's <base href>. Set region to keep only the content links, the \
+            pagination, the navigation, ...",
         input: concat!(
             r#"{"type":"object","properties":{"#,
             html_arg!(),
             r#","selector":{"type":"string","description":"Only the links inside elements matching this CSS selector."}"#,
+            r#","region":{"type":"string","enum":["content","navigation","header","footer","sidebar","pagination","other"],"description":"Only the links in this part of the page: content (the article, posts, results or products), navigation (menus, breadcrumbs), header, footer, sidebar, pagination (next, previous and numbered pages) or other (comments, ads, cookie notices)."}"#,
             ",",
             base_arg!(),
             r#"},"required":["html"],"additionalProperties":false}"#
@@ -1025,8 +1027,24 @@ fn links(args: &Args<'_>) -> Result<Output, String> {
         Some(s) => Some(crate::inside_matches(&dom, &crate::compile(s)?)),
         None => None,
     };
-    let links: Vec<String> = dom
-        .links(args.base_url()?)
+    let all: Vec<domq::Link<'_>> = match args.str("region")? {
+        Some(region) => {
+            let region = region.to_ascii_lowercase();
+            if !crate::args::REGIONS.contains(&region.as_str()) {
+                return Err(format!(
+                    "unknown region `{region}`; expected {}",
+                    crate::args::REGIONS.join(", ")
+                ));
+            }
+            dom.link_regions(args.base_url()?)
+                .into_iter()
+                .filter(|(_, r)| r.as_str() == region)
+                .map(|(link, _)| link)
+                .collect()
+        }
+        None => dom.links(args.base_url()?),
+    };
+    let links: Vec<String> = all
         .into_iter()
         .filter(|l| {
             inside
@@ -1683,6 +1701,38 @@ mod tests {
     /// Without `base_url`, an absolute `<base href>` resolves URLs in every
     /// tool, as `links` already did; a relative one, or none, leaves them as
     /// written (#42).
+    #[test]
+    fn links_region() {
+        let html = r#"<header><a href="/">Shop</a></header><nav><a href="/packs">Packs</a></nav>
+            <main><h1>Packs</h1><p>Daypacks and trekking packs, each tested for a season on real trails. Read the <a href="/guide">fitting guide</a> first.</p>
+            <p>Every pack comes with a two-year warranty and free repairs for life.</p>
+            <nav class=pagination><a href="?page=2">2</a> <a href="?page=2">Next</a></nav></main>
+            <footer><a href="/privacy">Privacy</a></footer>"#;
+        let args = |extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(html));
+        let content = call("links", &args(r#","region":"content""#));
+        assert_eq!(
+            text_of(&content),
+            r#"{"count":1,"links":[{"url":"/guide","text":"fitting guide"}]}"#
+        );
+        let pages = call(
+            "links",
+            &args(r#","region":"Pagination","base_url":"https://shop.example/packs""#),
+        );
+        assert_eq!(
+            text_of(&pages),
+            r#"{"count":2,"links":[{"url":"https://shop.example/packs?page=2","text":"2"},{"url":"https://shop.example/packs?page=2","text":"Next"}]}"#
+        );
+        let both = call("links", &args(r#","region":"footer","selector":"main""#));
+        assert_eq!(text_of(&both), r#"{"count":0,"links":[]}"#);
+        let bad = call("links", &args(r#","region":"body""#));
+        assert!(is_error(&bad));
+        assert!(
+            text_of(&bad).contains("unknown region `body`"),
+            "{}",
+            text_of(&bad)
+        );
+    }
+
     #[test]
     fn forms_tool() {
         let html = r#"<base href="/shop/"><form action="search"><input name=q placeholder="Search"></form>

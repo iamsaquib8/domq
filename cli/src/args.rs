@@ -84,6 +84,9 @@ EXTRACT:
         --links                 Print every link as URL<TAB>text (JSON objects
                                 with --json / --jsonl); a SELECTOR keeps the
                                 links inside its matches
+        --region <REGION>       With --links, only the links in one part of the
+                                page: content, navigation, header, footer,
+                                sidebar, pagination or other
         --meta                  Print the page metadata (title, description,
                                 canonical, OpenGraph, JSON-LD, ...) as JSON
         --article               Print reader mode's article as JSON: title,
@@ -473,6 +476,8 @@ pub struct Options {
     pub exit_status: bool,
     pub extract: Vec<Field>,
     pub links: bool,
+    /// `--region`: keep the links in this region (see `domq::LinkRegion`).
+    pub region: Option<String>,
     pub meta: bool,
     pub article: bool,
     pub outline: bool,
@@ -1091,6 +1096,9 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
     if opts.max_chars.is_some() && !opts.chunks {
         return err("--max-chars needs --chunks".into());
     }
+    if opts.region.is_some() && !opts.links {
+        return err("--region needs --links".into());
+    }
     if opts.chunks && opts.markdown_links.is_some() {
         return err(
             "--markdown-links cannot be combined with --chunks (chunks keep links inline, \
@@ -1238,6 +1246,17 @@ const fn choice(long: &'static str, value: &'static str, choices: &'static [&'st
     }
 }
 
+/// The regions `--region` takes: `domq::LinkRegion`'s names.
+pub(crate) const REGIONS: &[&str] = &[
+    "content",
+    "navigation",
+    "header",
+    "footer",
+    "sidebar",
+    "pagination",
+    "other",
+];
+
 /// The encodings `--encoding` documents (it also takes their aliases).
 const ENCODINGS: &[&str] = &["utf-8", "utf-16le", "utf-16be", "windows-1252"];
 
@@ -1281,6 +1300,7 @@ const FLAGS: &[(Flag, Opt)] = &[
         valued("extract", Some('e'), "NAME=SPEC").repeatable(),
     ),
     (Flag::Links, switch("links", None)),
+    (Flag::Region, choice("region", "REGION", REGIONS)),
     (Flag::Meta, switch("meta", None)),
     (Flag::Article, switch("article", None)),
     (Flag::Outline, switch("outline", None)),
@@ -1483,6 +1503,7 @@ enum Flag {
     ExitStatus,
     Extract,
     Links,
+    Region,
     Meta,
     Article,
     Outline,
@@ -1604,6 +1625,16 @@ fn apply_value(opts: &mut Options, flag: Flag, value: String) -> Result<(), ArgE
                 )));
             }
             opts.markdown_links = Some(val);
+        }
+        Flag::Region => {
+            let val = value.to_ascii_lowercase();
+            if !REGIONS.contains(&val.as_str()) {
+                return Err(ArgError::new(format!(
+                    "invalid --region: {value:?} (expected {})",
+                    REGIONS.join(", ")
+                )));
+            }
+            opts.region = Some(val);
         }
         Flag::MarkdownImages => {
             let val = value.to_ascii_lowercase();
@@ -2285,6 +2316,9 @@ mod tests {
             &["--llm", "-t"],
             &["--tokens", "-c"],
             &["-c", "--tokens", "--links"],
+            &["--region", "content"],
+            &["--links", "--region", "main"],
+            &["--forms", "--region", "content"],
             &["--forms", "--links"],
             &["--forms", "-t"],
             &["--forms", "-m"],
@@ -2384,6 +2418,8 @@ mod tests {
             &["--tokens", "-t"],
             &["--tokens", "--meta"],
             &["--tokens", "--links", "-j"],
+            &["--links", "--region", "content"],
+            &["--links", "--region=PAGINATION", "-j"],
             &["--forms"],
             &["--forms", "-j", "-B"],
             &["--forms", "--jsonl", "main"],

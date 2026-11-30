@@ -31,7 +31,7 @@ The WASI build works too: `"command": "wasmtime", "args": ["domq.wasm", "mcp"]`.
 | `select` | `selector`, `limit` (50), `include_html`, `max_chars` (1000) | `{count, truncated, matches: [{tag, attrs, text, html?}]}` |
 | `extract` | `fields` (name → spec, as in `domq -e`), `selector`, `base_url` | `{results: [{…}]}`, one object per match of `selector` |
 | `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset` | `{chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
-| `links` | `selector`, `base_url` | `{count, links: [{url, text}]}` |
+| `links` | `selector`, `region` (`content`, `navigation`, `header`, `footer`, `sidebar`, `pagination`, `other`), `base_url` | `{count, links: [{url, text}]}` |
 | `forms` | `selector`, `base_url` | `{count, forms: [{action, method, enctype, id, name, fields: [{name, type, label, value, required, disabled, readonly, checked?, options?}], submit_buttons: [{name, value, label, action, method, disabled}]}]}` |
 | `metadata` | `base_url` | title, description, canonical, OpenGraph, JSON-LD, feeds, … |
 | `tables` | `selector` (default `table`) | `{tables: [{rows: [[cell, …]]}]}` |

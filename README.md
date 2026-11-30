@@ -379,7 +379,7 @@ gets back what it needs, instead of reading raw markup:
 | `extract` | named fields as JSON, one object per item: `{"name": "h2", "url": "a@href"}` |
 | `chunks` | Markdown chunks with their heading paths, for RAG |
 | `outline` | landmarks, headings and controls with roles, names and selectors to act on |
-| `links`, `metadata`, `tables` | links with resolved URLs; title, OpenGraph, JSON-LD…; tables as rows |
+| `links`, `metadata`, `tables` | links with resolved URLs (or only those of one region: content, pagination, navigation, …); title, OpenGraph, JSON-LD…; tables as rows |
 | `forms` | each form's action, method and fields (name, type, label, current value, options) and submit buttons |
 | `lint` | accessibility and markup problems, with line and column |
 

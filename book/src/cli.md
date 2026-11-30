@@ -95,6 +95,9 @@ EXTRACT:
         --links                 Print every link as URL<TAB>text (JSON objects
                                 with --json / --jsonl); a SELECTOR keeps the
                                 links inside its matches
+        --region <REGION>       With --links, only the links in one part of the
+                                page: content, navigation, header, footer,
+                                sidebar, pagination or other
         --meta                  Print the page metadata (title, description,
                                 canonical, OpenGraph, JSON-LD, ...) as JSON
         --article               Print reader mode's article as JSON: title,

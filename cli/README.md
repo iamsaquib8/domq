@@ -81,6 +81,7 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `--exit-status` | exit 1 when nothing matches; without it, no matches still exit 0 |
 | `-e, --extract <NAME=SPEC>` | add a field to a JSON object (repeatable; see below) |
 | `--links` | every link as `url<TAB>text` (JSON objects with `-j`/`--jsonl`) |
+| `--region <REGION>` | with `--links`, only the links in one part of the page: `content`, `navigation`, `header`, `footer`, `sidebar`, `pagination` or `other` |
 | `--outline` | semantic page outline (landmarks, headings, controls) with selectors |
 | `--meta` | page metadata (title, description, canonical, OpenGraph, JSON-LD, …) as JSON |
 | `--article` | reader mode's article as one JSON object: title, byline, date, excerpt, language, word count, reading time, a 0–1 `confidence` with its `reasons`, and the main content as Markdown (`null` when there is nothing to read) |
@@ -199,6 +200,23 @@ https://www.rust-lang.org/learn	Learn
 $ curl -sL https://www.rust-lang.org | domq --links --jsonl header
 {"url":"/learn/get-started","text":"Get Started"}
 {"url":"https://blog.rust-lang.org/releases/latest","text":"Version 1.99.1"}
+```
+
+`--region REGION` keeps the links of one part of the page, for a crawler
+that wants the content links and the next pages rather than every menu
+entry: `content` (the article, posts, results or products, found with
+reader mode), `navigation` (menus, breadcrumbs, skip links), `header`,
+`footer`, `sidebar` (widgets, filters, related items), `pagination` (`rel=next`
+and `rel=prev`, "Next" / "Older posts" links in a dozen languages, pagers) or
+`other` (comments links, ads, cookie notices). It is a heuristic over
+landmarks, ARIA roles and class names; on the labelled pages in
+`tests/pages/links/` it finds every content link, and 97% of what it calls
+content is.
+
+```sh
+$ domq --links --region pagination -b https://example.com/blog/page/2/ < page.html
+https://example.com/blog/	Newer posts
+https://example.com/blog/page/3/	Older posts
 ```
 
 `--meta` prints the page's metadata as one object: `title`, `description`,
@@ -539,7 +557,7 @@ clients). The WASI build works too: `"command": "wasmtime", "args":
 | `select` | `selector`, `limit` (50), `include_html`, `max_chars` (1000) | `{count, truncated, matches: [{tag, attrs, text, html?}]}` |
 | `extract` | `fields` (name → spec, as in `-e`), `selector`, `base_url` | `{results: [{…}]}`, one object per match of `selector` |
 | `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset` | `{chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
-| `links` | `selector`, `base_url` | `{count, links: [{url, text}]}` |
+| `links` | `selector`, `region`, `base_url` | `{count, links: [{url, text}]}`; `region` keeps one part of the page, as `--region` |
 | `forms` | `selector`, `base_url` | `{count, forms: [{action, method, enctype, id, name, fields, submit_buttons}]}`, as `--forms` prints them |
 | `metadata` | `base_url` | the `--meta` object |
 | `tables` | `selector` (`table`) | `{tables: [{rows: [[cell, …]]}]}` |
