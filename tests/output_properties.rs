@@ -198,6 +198,50 @@ fn serialize_all(dom: &Dom) -> (String, String) {
     (dom.to_text(), md)
 }
 
+/// The document's Markdown in the style options of #191, alone and
+/// together with link options (and each node's, with all of them on).
+#[cfg(feature = "markdown")]
+fn markdown_styles(dom: &Dom) -> Vec<String> {
+    use domq::{HeadingStyle, LinkStyle, MarkdownOptions};
+    let all = MarkdownOptions::new()
+        .heading_style(HeadingStyle::Setext)
+        .bullet('+')
+        .emphasis('_')
+        .fence('~')
+        .wrap(5)
+        .keep_tags(["i", "blockquote", "td"])
+        .skip_tags(["h1", "dd"])
+        .link_style(LinkStyle::Reference);
+    for node in dom.nodes() {
+        let _ = node.to_markdown_with(&all);
+    }
+    let styles = [
+        MarkdownOptions::new()
+            .heading_style(HeadingStyle::Setext)
+            .bullet('*')
+            .emphasis('_')
+            .fence('~'),
+        MarkdownOptions::new().wrap(1),
+        MarkdownOptions::new()
+            .wrap(7)
+            .link_style(LinkStyle::Footer)
+            .minimal(true),
+        MarkdownOptions::new()
+            .keep_tags(["b", "div", "pre", "table", "li", "a", "img", "select"])
+            .skip_tags(["ul", "code"]),
+        all,
+    ];
+    let mut out: Vec<String> = styles.iter().map(|o| dom.to_markdown_with(o)).collect();
+    out.extend(styles.iter().map(|o| {
+        dom.to_markdown_chunks_with(40, o)
+            .into_iter()
+            .map(|c| c.markdown)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }));
+    out
+}
+
 /// The document's text with every combination of [`TextOptions`] (and each
 /// node's, with all of them on).
 fn texts_with_options(dom: &Dom) -> Vec<String> {
@@ -249,6 +293,15 @@ proptest! {
             prop_assert!(md.lines().all(|l| l == l.trim_end()), "{:?}", md);
             prop_assert!(!md.contains("\n\n\n"), "{:?}", md);
         }
+        // So in every Markdown style.
+        #[cfg(feature = "markdown")]
+        for m in markdown_styles(&dom) {
+            prop_assert!(trimmed(&m), "{:?}", m);
+            if !verbatim {
+                prop_assert!(m.lines().all(|l| l == l.trim_end()), "{:?}", m);
+                prop_assert!(!m.contains("\n\n\n"), "{:?}", m);
+            }
+        }
         // So with any text options; the defaults give `to_text`.
         let texts = texts_with_options(&dom);
         prop_assert_eq!(&texts[0], &text);
@@ -279,6 +332,10 @@ proptest! {
         for t in texts_with_options(&dom) {
             prop_assert!(trimmed(&t), "{:?}", t);
         }
+        #[cfg(feature = "markdown")]
+        for m in markdown_styles(&dom) {
+            prop_assert!(trimmed(&m), "{:?}", m);
+        }
     }
 
     #[test]
@@ -286,6 +343,8 @@ proptest! {
         let dom = parse(&s);
         let _ = serialize_all(&dom);
         let _ = texts_with_options(&dom);
+        #[cfg(feature = "markdown")]
+        let _ = markdown_styles(&dom);
     }
 }
 

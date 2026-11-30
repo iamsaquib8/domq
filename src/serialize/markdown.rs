@@ -89,6 +89,27 @@ pub enum ImageStyle {
     Drop,
 }
 
+/// How headings are written in Markdown.
+///
+/// ```
+/// use domq::{HeadingStyle, MarkdownOptions};
+///
+/// let dom = domq::parse("<h1>Title</h1><h2>Part</h2><h3>Section</h3>");
+/// let opts = MarkdownOptions::new().heading_style(HeadingStyle::Setext);
+/// assert_eq!(dom.to_markdown_with(&opts), "Title\n=====\n\nPart\n----\n\n### Section");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum HeadingStyle {
+    /// ATX headings: `# Title`, `## Part`, … `###### Level 6`.
+    #[default]
+    Atx,
+    /// Setext headings: the text underlined with `=` (level 1) or `-`
+    /// (level 2). Levels 3 to 6, which setext cannot write, and a heading
+    /// whose text has a `|` (which could read as a table), stay ATX.
+    Setext,
+}
+
 /// Configuration options for Markdown conversion, built with
 /// [`MarkdownOptions::new`] and its setters (more options may be added, so the
 /// struct cannot be built with a literal).
@@ -122,6 +143,28 @@ pub struct MarkdownOptions {
     /// telling it anything; see [`MarkdownOptions::minimal`]. On in
     /// [`MarkdownOptions::llm`].
     pub minimal: bool,
+    /// How headings are written: [`HeadingStyle::Atx`] (the default) or
+    /// [`HeadingStyle::Setext`].
+    pub heading_style: HeadingStyle,
+    /// The bullet of unordered list items: `-` (the default), `*` or `+`;
+    /// any other character reads as `-`. See [`MarkdownOptions::bullet`].
+    pub bullet: char,
+    /// The emphasis marker: `*` (the default: `*em*`, `**strong**`) or `_`
+    /// (`_em_`, `__strong__`); any other character reads as `*`. See
+    /// [`MarkdownOptions::emphasis`].
+    pub emphasis: char,
+    /// The fence of code blocks: `` ` `` (the default) or `~`; any other
+    /// character reads as `` ` ``.
+    pub fence: char,
+    /// Elements written as raw HTML, by tag name; see
+    /// [`MarkdownOptions::keep_tags`].
+    pub keep_tags: Vec<String>,
+    /// Elements left out with their content, by tag name; see
+    /// [`MarkdownOptions::skip_tags`].
+    pub skip_tags: Vec<String>,
+    /// Wrap paragraphs at this many characters; see
+    /// [`MarkdownOptions::wrap`]. `None` (the default) does not wrap.
+    pub wrap: Option<usize>,
 }
 
 impl Default for MarkdownOptions {
@@ -132,6 +175,13 @@ impl Default for MarkdownOptions {
             drop_data_uris: false,
             base_url: None,
             minimal: false,
+            heading_style: HeadingStyle::Atx,
+            bullet: '-',
+            emphasis: '*',
+            fence: '`',
+            keep_tags: Vec::new(),
+            skip_tags: Vec::new(),
+            wrap: None,
         }
     }
 }
@@ -262,6 +312,137 @@ impl MarkdownOptions {
         self.minimal = on;
         self
     }
+
+    /// Set the heading style; see [`HeadingStyle`].
+    pub fn heading_style(mut self, style: HeadingStyle) -> Self {
+        self.heading_style = style;
+        self
+    }
+
+    /// The bullet of unordered list items: `-` (the default), `*` or `+`
+    /// (any other character reads as `-`). A list right after another one
+    /// uses `-` instead (or `*` after a `-` list), so the two stay separate
+    /// lists.
+    ///
+    /// ```
+    /// use domq::MarkdownOptions;
+    ///
+    /// let dom = domq::parse("<ul><li>a<li>b</ul><ul><li>c</ul>");
+    /// let opts = MarkdownOptions::new().bullet('+');
+    /// assert_eq!(dom.to_markdown_with(&opts), "+ a\n+ b\n\n- c");
+    /// ```
+    pub fn bullet(mut self, bullet: char) -> Self {
+        self.bullet = bullet;
+        self
+    }
+
+    /// The emphasis marker: `*` (the default) or `_` (any other character
+    /// reads as `*`). `_` cannot mark emphasis inside a word in CommonMark,
+    /// so there (`a<em>b</em>c`, or two spans run together) its markers
+    /// read as literal underscores; the text is unchanged.
+    ///
+    /// ```
+    /// use domq::MarkdownOptions;
+    ///
+    /// let dom = domq::parse("<p><em>Some</em> <strong>bold</strong> words</p>");
+    /// let opts = MarkdownOptions::new().emphasis('_');
+    /// assert_eq!(dom.to_markdown_with(&opts), "_Some_ __bold__ words");
+    /// ```
+    pub fn emphasis(mut self, marker: char) -> Self {
+        self.emphasis = marker;
+        self
+    }
+
+    /// The fence of code blocks: `` ` `` (the default) or `~` (any other
+    /// character reads as `` ` ``). It is made longer than any run of the
+    /// same character in the code.
+    ///
+    /// ```
+    /// use domq::MarkdownOptions;
+    ///
+    /// let dom = domq::parse("<pre><code class=language-sh>echo ~~~</code></pre>");
+    /// let opts = MarkdownOptions::new().fence('~');
+    /// assert_eq!(dom.to_markdown_with(&opts), "~~~~sh\necho ~~~\n~~~~");
+    /// ```
+    pub fn fence(mut self, fence: char) -> Self {
+        self.fence = fence;
+        self
+    }
+
+    /// Write these elements (by tag name, ASCII case-insensitively) as raw
+    /// HTML, which CommonMark passes through: say `sup`, `sub`, `kbd` or
+    /// `video`. An inline element stays in its line (with its line breaks
+    /// as spaces); any other is an HTML block of its own, without blank
+    /// lines (which would end it), except a `<pre>`, `<textarea>`,
+    /// `<script>` or `<style>`, which keeps them. Elements hidden by default
+    /// (`<iframe>`, `<svg>`, …) can be kept too; those with a `hidden`
+    /// attribute or an inline `display: none` still are not. Inside a code
+    /// block, elements are its text, as usual.
+    ///
+    /// ```
+    /// use domq::MarkdownOptions;
+    ///
+    /// let dom = domq::parse("<p>E = mc<sup>2</sup></p><video src=v.mp4\n controls></video>");
+    /// let opts = MarkdownOptions::new().keep_tags(["sup", "VIDEO"]);
+    /// assert_eq!(
+    ///     dom.to_markdown_with(&opts),
+    ///     "E = mc<sup>2</sup>\n\n<video src=\"v.mp4\" controls=\"\"></video>",
+    /// );
+    /// ```
+    pub fn keep_tags<I>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<String>,
+    {
+        self.keep_tags = tags.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Leave these elements (by tag name, ASCII case-insensitively) out,
+    /// with everything in them: say `nav`, `aside` or `figure`. Skipping
+    /// wins over [`keep_tags`](MarkdownOptions::keep_tags).
+    ///
+    /// ```
+    /// use domq::MarkdownOptions;
+    ///
+    /// let dom = domq::parse("<nav><a href=/>Home</a></nav><p>Text<aside>Ad</aside></p>");
+    /// let opts = MarkdownOptions::new().skip_tags(["nav", "aside"]);
+    /// assert_eq!(dom.to_markdown_with(&opts), "Text");
+    /// ```
+    pub fn skip_tags<I>(mut self, tags: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<String>,
+    {
+        self.skip_tags = tags.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Wrap paragraphs at `width` characters, breaking at spaces between
+    /// words (0 turns wrapping off). The breaks are soft, so the Markdown
+    /// renders the same; a line goes on past the width where breaking would
+    /// change it: inside a link's text, before a word that would start a
+    /// block (escaped as usual), and for a word longer than the width.
+    /// Headings, table rows and code blocks are never wrapped. Characters
+    /// are counted, with the line's quote and list indentation.
+    ///
+    /// ```
+    /// use domq::MarkdownOptions;
+    ///
+    /// let dom = domq::parse(
+    ///     "<p>Some <b>bold</b> words in a paragraph, then - a dash.</p>\
+    ///      <ul><li>A list item that goes on</ul>",
+    /// );
+    /// let opts = MarkdownOptions::new().wrap(16);
+    /// assert_eq!(
+    ///     dom.to_markdown_with(&opts),
+    ///     "Some **bold**\nwords in a\nparagraph, then\n\\- a dash.\n\n- A list item\n  that goes on",
+    /// );
+    /// ```
+    pub fn wrap(mut self, width: usize) -> Self {
+        self.wrap = (width > 0).then_some(width);
+        self
+    }
 }
 
 static DEFAULT_OPTIONS: MarkdownOptions = MarkdownOptions {
@@ -270,6 +451,13 @@ static DEFAULT_OPTIONS: MarkdownOptions = MarkdownOptions {
     drop_data_uris: false,
     base_url: None,
     minimal: false,
+    heading_style: HeadingStyle::Atx,
+    bullet: '-',
+    emphasis: '*',
+    fence: '`',
+    keep_tags: Vec::new(),
+    skip_tags: Vec::new(),
+    wrap: None,
 };
 
 impl Dom {
@@ -283,15 +471,11 @@ impl Dom {
     /// assert_eq!(dom.to_markdown_with(&opts), "[Link][1]\n\n[1]: https://example.com");
     /// ```
     pub fn to_markdown_with(&self, options: &MarkdownOptions) -> String {
-        if options.minimal {
-            self.markdown(options, &Minimal::new(self, options))
-        } else {
-            self.markdown(options, &NoPrune)
-        }
+        self.markdown(options, Styled::new(self, options))
     }
 
-    fn markdown(&self, options: &MarkdownOptions, prune: &dyn Prune) -> String {
-        let mut md = Markdown::new(self, options, prune, None);
+    fn markdown<'a, H: Hooks<'a>>(&'a self, options: &'a MarkdownOptions, hooks: H) -> String {
+        let mut md = Markdown::new(self, options, hooks, None);
         for root in self.roots() {
             walk(root, |node, enter| md.visit(node, enter));
         }
@@ -326,7 +510,7 @@ impl Dom {
     /// );
     /// ```
     pub fn to_markdown(&self) -> String {
-        self.markdown(&DEFAULT_OPTIONS, &NoPrune)
+        self.markdown(&DEFAULT_OPTIONS, Plain)
     }
 }
 
@@ -342,17 +526,7 @@ impl NodeRef<'_> {
     /// assert_eq!(p.to_markdown_with(&opts), "[Link][1]\n\n[1]: https://example.com");
     /// ```
     pub fn to_markdown_with(&self, options: &MarkdownOptions) -> String {
-        if options.minimal {
-            self.markdown(options, &Minimal::new(self.dom(), options))
-        } else {
-            self.markdown(options, &NoPrune)
-        }
-    }
-
-    fn markdown(&self, options: &MarkdownOptions, prune: &dyn Prune) -> String {
-        let mut md = Markdown::new(self.dom(), options, prune, Some(self.id()));
-        walk(*self, |node, enter| md.visit(node, enter));
-        md.finish()
+        node_markdown(*self, options, Styled::new(self.dom(), options))
     }
 
     /// This node's subtree as Markdown; see [`Dom::to_markdown`].
@@ -375,17 +549,28 @@ impl NodeRef<'_> {
     /// assert_eq!(dom.find_by_tag("head").next().unwrap().to_markdown(), "");
     /// ```
     pub fn to_markdown(&self) -> String {
-        self.markdown(&DEFAULT_OPTIONS, &NoPrune)
+        node_markdown(*self, &DEFAULT_OPTIONS, Plain)
     }
 }
 
-/// What [`MarkdownOptions::minimal`] changes, as hooks the writer calls
-/// through a trait object: [`Minimal`] when the option is set, [`NoPrune`]
-/// otherwise. A build that never sets it (the WebAssembly module, which only
-/// calls `to_markdown`) leaves `Minimal` out. (`NoPrune` is a real object,
-/// not a `None`: with only one implementation behind an `Option`, the
-/// compiler folds the vtable to `Minimal`'s and keeps its code.)
-trait Prune {
+/// A node's subtree as Markdown, written with `hooks`.
+fn node_markdown<'a, H: Hooks<'a>>(
+    node: NodeRef<'a>,
+    options: &'a MarkdownOptions,
+    hooks: H,
+) -> String {
+    let mut md = Markdown::new(node.dom(), options, hooks, Some(node.id()));
+    walk(node, |n, enter| md.visit(n, enter));
+    md.finish()
+}
+
+/// What the options of [`Dom::to_markdown_with`] change, as hooks the
+/// writer calls: [`Plain`] for `to_markdown`, whose hooks change nothing,
+/// and [`Styled`] for `to_markdown_with`. The writer is generic over them,
+/// so `to_markdown` compiles with `Plain`'s hooks folded away, and a build
+/// that never calls `to_markdown_with` (the WebAssembly module) has none of
+/// the options' code.
+trait Hooks<'a>: Sized {
     /// How to write a link to `href` (trimmed), the element `a`; `heading`
     /// says whether it is in a heading.
     fn link(&self, a: NodeRef<'_>, href: &str, heading: bool) -> LinkUse;
@@ -397,7 +582,37 @@ trait Prune {
     /// Whether to write an image as its alt text; otherwise `src` may have
     /// changed.
     fn alt_only(&self, src: &mut String) -> bool;
+    /// The markers to write.
+    fn syntax(&self) -> Syntax;
+    /// An element opens: `Some(descend)` when the hook wrote it (or left it
+    /// out) itself.
+    fn open(md: &mut Markdown<'a, Self>, node: NodeRef<'a>, tag: &str) -> Option<bool>;
+    /// `word` of running text is next.
+    fn word(md: &mut Markdown<'a, Self>, word: &str);
 }
+
+/// The markers the writer uses ([`MarkdownOptions::bullet`],
+/// [`emphasis`](MarkdownOptions::emphasis), [`fence`](MarkdownOptions::fence),
+/// [`heading_style`](MarkdownOptions::heading_style)).
+#[derive(Clone, Copy)]
+struct Syntax {
+    /// A list item's bullet, and the one a list right after a list of the
+    /// first uses.
+    bullets: [&'static str; 2],
+    strong: &'static str,
+    emphasis: &'static str,
+    fence: char,
+    setext: bool,
+}
+
+/// The markers of `to_markdown`.
+const SYNTAX: Syntax = Syntax {
+    bullets: ["- ", "* "],
+    strong: "**",
+    emphasis: "*",
+    fence: '`',
+    setext: false,
+};
 
 /// How a link is written.
 enum LinkUse {
@@ -408,10 +623,11 @@ enum LinkUse {
     Skip,
 }
 
-/// The default: write every link and image as it is.
-struct NoPrune;
+/// The hooks of `to_markdown`: every link and image as it is, the default
+/// markers, no element written or left out otherwise.
+struct Plain;
 
-impl Prune for NoPrune {
+impl<'a> Hooks<'a> for Plain {
     fn link(&self, _: NodeRef<'_>, _: &str, _: bool) -> LinkUse {
         LinkUse::Keep
     }
@@ -423,9 +639,172 @@ impl Prune for NoPrune {
     fn alt_only(&self, _: &mut String) -> bool {
         false
     }
+
+    fn syntax(&self) -> Syntax {
+        SYNTAX
+    }
+
+    fn open(_: &mut Markdown<'a, Self>, _: NodeRef<'a>, _: &str) -> Option<bool> {
+        None
+    }
+
+    fn word(_: &mut Markdown<'a, Self>, _: &str) {}
 }
 
-/// The [`Prune`] of [`MarkdownOptions::minimal`].
+/// The hooks of [`Dom::to_markdown_with`]: its options.
+struct Styled<'a> {
+    options: &'a MarkdownOptions,
+    /// What [`MarkdownOptions::minimal`] leaves out, when it is set.
+    minimal: Option<Minimal>,
+    syntax: Syntax,
+    /// For [`MarkdownOptions::wrap`]: the column at byte `seen` of the
+    /// current line, which is where it ended when last measured.
+    col: usize,
+    seen: usize,
+}
+
+impl<'a> Styled<'a> {
+    fn new(dom: &Dom, options: &'a MarkdownOptions) -> Self {
+        let (strong, emphasis) = match options.emphasis {
+            '_' => ("__", "_"),
+            _ => (SYNTAX.strong, SYNTAX.emphasis),
+        };
+        Styled {
+            options,
+            minimal: options.minimal.then(|| Minimal::new(dom, options)),
+            syntax: Syntax {
+                bullets: match options.bullet {
+                    '*' => ["* ", "- "],
+                    '+' => ["+ ", "- "],
+                    _ => SYNTAX.bullets,
+                },
+                strong,
+                emphasis,
+                fence: if options.fence == '~' { '~' } else { '`' },
+                setext: options.heading_style == HeadingStyle::Setext,
+            },
+            col: 0,
+            seen: 0,
+        }
+    }
+
+    /// The column the current line ends at, in characters, counting the
+    /// containers' prefixes. Only what was added since the last call is
+    /// read, so measuring stays linear.
+    fn column(&mut self, line: &str, prefix: usize) -> usize {
+        if line.len() < self.seen {
+            // Cut back since: a new paragraph, or a link's `[` taken out.
+            self.col = self.col.saturating_sub(self.seen - line.len());
+            self.seen = line.len();
+        }
+        for c in line.get(self.seen..).unwrap_or("").chars() {
+            self.col = if c == '\n' { 0 } else { self.col + 1 };
+        }
+        self.seen = line.len();
+        self.col + prefix
+    }
+}
+
+impl<'a> Hooks<'a> for Styled<'a> {
+    fn link(&self, a: NodeRef<'_>, href: &str, heading: bool) -> LinkUse {
+        match &self.minimal {
+            Some(minimal) => minimal.link(a, href, heading),
+            None => LinkUse::Keep,
+        }
+    }
+
+    fn unlink(&self, out: &mut String, from: usize, url: &mut String) -> bool {
+        self.minimal
+            .as_ref()
+            .is_some_and(|minimal| minimal.unlink(out, from, url))
+    }
+
+    fn alt_only(&self, src: &mut String) -> bool {
+        self.minimal
+            .as_ref()
+            .is_some_and(|minimal| minimal.alt_only(src))
+    }
+
+    fn syntax(&self) -> Syntax {
+        self.syntax
+    }
+
+    fn open(md: &mut Markdown<'a, Self>, node: NodeRef<'a>, tag: &str) -> Option<bool> {
+        let options = md.hooks.options;
+        let named = |tags: &[String]| tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
+        if named(&options.skip_tags) {
+            return Some(false);
+        }
+        // Inside code, elements are the code's text, as usual.
+        if md.code.is_some() || !named(&options.keep_tags) {
+            return None;
+        }
+        let html = node.to_html();
+        let inline = tags::display(tag) == Display::Inline;
+        if md.inline_only > 0 || inline {
+            // Inline HTML, on the current line; a block where only inline
+            // content goes is set off by spaces, as its text would be.
+            md.space |= !inline;
+            md.inline();
+            for c in html.chars() {
+                md.line.push(if matches!(c, '\n' | '\r') { ' ' } else { c });
+            }
+            md.space |= !inline;
+        } else {
+            // An HTML block of its own. A blank line would end it (except
+            // the kinds that end at their end tag).
+            let blank_ends = !matches!(tag, "pre" | "textarea" | "script" | "style");
+            md.flush();
+            md.sep(2);
+            md.begin_block();
+            let lines = html
+                .lines()
+                .filter(|l| !(blank_ends && l.trim().is_empty()));
+            for (i, line) in lines.enumerate() {
+                if i > 0 {
+                    md.next_line(line.is_empty());
+                }
+                md.out
+                    .push_str(if blank_ends { line.trim_end() } else { line });
+            }
+            md.sep(2);
+        }
+        Some(false)
+    }
+
+    fn word(md: &mut Markdown<'a, Self>, word: &str) {
+        let Some(width) = md.hooks.options.wrap else {
+            return;
+        };
+        // Only where a space goes, in a paragraph (not a heading or a table
+        // cell), and not in a link's text once it has started (its footer
+        // entry is one line, and Minimal reads it).
+        let link = md
+            .wraps
+            .iter()
+            .any(|w| matches!(w.mark, Mark::Link(_)) && w.used);
+        if !md.space || md.breaks > 0 || md.inline_only > 0 || md.line.is_empty() || link {
+            return;
+        }
+        let prefix = md
+            .prefixes
+            .iter()
+            .map(|p| match p {
+                Prefix::Quote(_) => 2,
+                Prefix::Item { width, .. } => (*width).max(2),
+            })
+            .sum();
+        // The closing markers held back go on this line.
+        md.settle();
+        let col = md.hooks.column(&md.line, prefix);
+        if col + 1 + word.chars().count() > width {
+            md.line.push('\n');
+            md.space = false;
+        }
+    }
+}
+
+/// What [`MarkdownOptions::minimal`] leaves out (see [`Styled`]).
 struct Minimal {
     /// The page's URL and its base URL, without their fragments: a link to
     /// either with a fragment is a link within the page (a relative `#id`
@@ -449,7 +828,7 @@ impl Minimal {
     }
 }
 
-impl Prune for Minimal {
+impl Minimal {
     fn link(&self, a: NodeRef<'_>, href: &str, heading: bool) -> LinkUse {
         let on_page = href.starts_with('#')
             || self.pages.iter().flatten().any(|page| {
@@ -677,7 +1056,7 @@ struct References {
     index: BTreeMap<String, usize>,
 }
 
-struct Markdown<'a> {
+struct Markdown<'a, H> {
     out: String,
     /// Separation owed before the next block: 1 = new line, 2 = blank line.
     sep: u8,
@@ -715,13 +1094,17 @@ struct Markdown<'a> {
     options: &'a MarkdownOptions,
     base: Option<String>,
     references: References,
-    /// What [`MarkdownOptions::minimal`] leaves out.
-    prune: &'a dyn Prune,
+    /// What the options change.
+    hooks: H,
 }
 
-impl<'a> Default for Markdown<'a> {
-    fn default() -> Self {
-        Self {
+impl<'a, H: Hooks<'a>> Markdown<'a, H> {
+    fn new(dom: &Dom, options: &'a MarkdownOptions, hooks: H, root: Option<NodeId>) -> Self {
+        let base = options
+            .base_url
+            .as_deref()
+            .and_then(|b| dom.base_url(Some(b)));
+        Markdown {
             out: String::new(),
             sep: 0,
             prefixes: Vec::new(),
@@ -739,34 +1122,12 @@ impl<'a> Default for Markdown<'a> {
             code: None,
             table: None,
             cell_span: (1, 1),
-            root: None,
-            noscript: false,
-            options: &DEFAULT_OPTIONS,
-            base: None,
-            references: References::default(),
-            prune: &NoPrune,
-        }
-    }
-}
-
-impl<'a> Markdown<'a> {
-    fn new(
-        dom: &Dom,
-        options: &'a MarkdownOptions,
-        prune: &'a dyn Prune,
-        root: Option<NodeId>,
-    ) -> Self {
-        let base = options
-            .base_url
-            .as_deref()
-            .and_then(|b| dom.base_url(Some(b)));
-        Markdown {
-            options,
-            base,
             root,
             noscript: dom.noscript_is_content(),
-            prune,
-            ..Markdown::default()
+            options,
+            base,
+            references: References::default(),
+            hooks,
         }
     }
 
@@ -783,6 +1144,9 @@ impl<'a> Markdown<'a> {
     fn open(&mut self, node: NodeRef<'a>, tag: &'a str) -> bool {
         if self.root != Some(node.id()) && node.hides_itself() {
             return false;
+        }
+        if let Some(descend) = H::open(self, node, tag) {
+            return descend;
         }
         let mut display = match tag {
             "noscript" if self.noscript => Display::Block,
@@ -844,7 +1208,7 @@ impl<'a> Markdown<'a> {
             "del" | "s" | "strike" => f.mark = self.push_mark(Mark::Strike),
             "a" if node.attr("href").is_some_and(|h| !h.trim().is_empty()) => {
                 let href = node.attr("href").unwrap_or("").trim();
-                match self.prune.link(node, href, self.heading > 0) {
+                match self.hooks.link(node, href, self.heading > 0) {
                     LinkUse::Skip => return false,
                     LinkUse::Keep if !(self.options.drop_data_uris && is_data_uri(href)) => {
                         f.mark = self.push_mark(Mark::Link(node));
@@ -1067,6 +1431,7 @@ impl<'a> Markdown<'a> {
                 self.space = true;
             }
             if !word.is_empty() {
+                H::word(self, word);
                 self.inline();
                 let line_start =
                     self.inline_only == 0 && (self.line.is_empty() || self.line.ends_with('\n'));
@@ -1092,12 +1457,13 @@ impl<'a> Markdown<'a> {
         self.breaks = 0;
         self.space = false;
         let footer = self.options.link_style == LinkStyle::Footer;
+        let syntax = self.hooks.syntax();
         for w in self.wraps.iter_mut().filter(|w| w.pending()) {
             w.open = true;
             w.used = true;
             self.line.push_str(match w.mark {
-                Mark::Strong => "**",
-                Mark::Emphasis => "*",
+                Mark::Strong => syntax.strong,
+                Mark::Emphasis => syntax.emphasis,
                 Mark::Strike => "~~",
                 // A footer link is `text [1]`: no brackets round the text.
                 Mark::Link(_) if footer => "",
@@ -1122,7 +1488,7 @@ impl<'a> Markdown<'a> {
                 self.options,
                 self.base.as_deref(),
                 &mut self.references,
-                self.prune,
+                &self.hooks,
             );
         }
     }
@@ -1210,7 +1576,7 @@ impl<'a> Markdown<'a> {
             Some(base) => crate::url::resolve_url(base, raw_src),
             None => raw_src.to_string(),
         };
-        if self.prune.alt_only(&mut src) {
+        if self.hooks.alt_only(&mut src) {
             self.text(alt);
             return;
         }
@@ -1281,19 +1647,48 @@ impl<'a> Markdown<'a> {
         }
         let line = mem::take(&mut self.line);
         self.begin_block();
-        if self.heading > 0 {
+        // A setext heading (levels 1 and 2), unless a `|` could make its
+        // underline a table's delimiter row.
+        let setext = self.hooks.syntax().setext
+            && matches!(self.heading, 1 | 2)
+            && !line.contains(['|', '\n']);
+        if self.heading > 0 && !setext {
             push_n(&mut self.out, '#', usize::from(self.heading));
             self.out.push(' ');
         }
+        let start = self.out.len();
         for (i, part) in line.split('\n').enumerate() {
             if i > 0 {
                 self.next_line(false);
             }
-            if self.heading > 0 && i == 0 {
+            if self.heading > 0 && i == 0 && !setext {
                 self.out.push_str(part);
             } else {
+                if setext {
+                    // Its text starts the line, where it must not read as a
+                    // quote, a bullet or a thematic break.
+                    let word = part.split(' ').next().unwrap_or("");
+                    let marker = |c: u8| word.bytes().all(|b| b == c);
+                    if part.starts_with('>') || b"-+=".iter().any(|&c| marker(c)) {
+                        self.out.push('\\');
+                    }
+                }
                 push_line_start_escaped(&mut self.out, part, i > 0);
             }
+        }
+        if setext {
+            // As wide as the text written (an underline of any width works).
+            let width = self
+                .out
+                .get(start..)
+                .map_or(0, |t| t.chars().count())
+                .max(3);
+            self.next_line(false);
+            push_n(
+                &mut self.out,
+                if self.heading == 1 { '=' } else { '-' },
+                width,
+            );
         }
         self.line = line;
         self.line.clear();
@@ -1314,7 +1709,7 @@ impl<'a> Markdown<'a> {
                     self.options,
                     self.base.as_deref(),
                     &mut self.references,
-                    self.prune,
+                    &self.hooks,
                 );
             }
         }
@@ -1343,6 +1738,7 @@ impl<'a> Markdown<'a> {
     /// first container that has not written a line yet (the blank line comes
     /// before it), and carries no trailing spaces.
     fn write_prefix(&mut self, blank: bool) {
+        let bullets = self.hooks.syntax().bullets;
         let Markdown {
             out,
             prefixes,
@@ -1377,10 +1773,10 @@ impl<'a> Markdown<'a> {
                             l.written = true;
                         }
                         Some(l) => {
-                            out.push_str(if l.alt { "* " } else { "- " });
+                            out.push_str(bullets[usize::from(l.alt)]);
                             l.written = true;
                         }
-                        None => out.push_str("- "),
+                        None => out.push_str(bullets[0]),
                     }
                     *width = out.len() - at;
                 }
@@ -1420,16 +1816,17 @@ impl<'a> Markdown<'a> {
         if body.trim_start().is_empty() {
             return;
         }
-        let fence = longest_run(body, '`').max(2) + 1;
+        let mark = self.hooks.syntax().fence;
+        let fence = longest_run(body, mark).max(2) + 1;
         self.begin_block();
-        push_n(&mut self.out, '`', fence);
+        push_n(&mut self.out, mark, fence);
         self.out.push_str(lang);
         for line in body.split('\n') {
             self.next_line(line.is_empty());
             self.out.push_str(line);
         }
         self.next_line(false);
-        push_n(&mut self.out, '`', fence);
+        push_n(&mut self.out, mark, fence);
     }
 
     fn take_cell(&mut self) -> String {
@@ -1824,18 +2221,19 @@ fn record_reference(
 }
 
 /// Close `mark`, whose content starts at byte `from` of the line `out`.
-fn push_close(
+fn push_close<'a, H: Hooks<'a>>(
     out: &mut String,
     mark: Mark<'_>,
     from: usize,
     options: &MarkdownOptions,
     base: Option<&str>,
     references: &mut References,
-    prune: &dyn Prune,
+    hooks: &H,
 ) {
+    let syntax = hooks.syntax();
     match mark {
-        Mark::Strong => out.push_str("**"),
-        Mark::Emphasis => out.push('*'),
+        Mark::Strong => out.push_str(syntax.strong),
+        Mark::Emphasis => out.push_str(syntax.emphasis),
         Mark::Strike => out.push_str("~~"),
         Mark::Link(a) => {
             let raw_href = a.attr("href").unwrap_or("").trim();
@@ -1843,7 +2241,7 @@ fn push_close(
                 Some(b) => crate::url::resolve_url(b, raw_href),
                 None => raw_href.to_string(),
             };
-            if prune.unlink(out, from, &mut url) {
+            if hooks.unlink(out, from, &mut url) {
                 return;
             }
             let title = a.attr("title").map(str::trim).filter(|t| !t.is_empty());

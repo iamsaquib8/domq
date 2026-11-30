@@ -25,12 +25,12 @@ The WASI build works too: `"command": "wasmtime", "args": ["domq.wasm", "mcp"]`.
 
 | Tool | Arguments (besides `html` or `path`) | Returns |
 |---|---|---|
-| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `frontmatter`, `max_chars` (40000), `offset` | the page, or each match, as Markdown; with `frontmatter: true`, behind the page's metadata as YAML frontmatter. Also `{markdown, estimated_tokens, truncated, next_offset, total_chars}` |
+| `markdown` | `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `skip_tags`, `keep_tags`, `preset`, `frontmatter`, `max_chars` (40000), `offset` | the page, or each match, as Markdown; with `frontmatter: true`, behind the page's metadata as YAML frontmatter. Also `{markdown, estimated_tokens, truncated, next_offset, total_chars}` |
 | `text` | `selector`, `main`, `max_chars` (40000), `offset` | readable text. Also `{text, estimated_tokens, truncated, next_offset, total_chars}` |
 | `outline` | `selector`, `limit` (200), `cursor` | `{count, next_cursor, outline: [{ref, role, name, level, selector, href, tag, depth, source_range}]}` |
 | `select` | `selector`, `limit` (50), `cursor`, `include_html`, `max_chars` (1000) | `{count, next_cursor, truncated, matches: [{tag, attrs, text, html?}]}` |
 | `extract` | `fields` (name → spec, as in `domq -e`), `selector`, `base_url`, `limit` (100), `cursor` | `{count, next_cursor, results: [{…}]}`, one object per match of `selector` |
-| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `preset`, `limit` (20), `cursor` | `{count, next_cursor, chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
+| `chunks` | `max_chars` (2000), `selector`, `main`, `base_url`, `links`, `images`, `drop_data_uris`, `skip_tags`, `keep_tags`, `preset`, `limit` (20), `cursor` | `{count, next_cursor, chunks: [{context, heading_path, markdown, estimated_tokens}]}` |
 | `links` | `selector`, `region` (`content`, `navigation`, `header`, `footer`, `sidebar`, `pagination`, `other`), `base_url`, `limit` (200), `cursor` | `{count, next_cursor, links: [{url, text}]}` |
 | `forms` | `selector`, `base_url`, `limit` (20), `cursor` | `{count, next_cursor, forms: [{action, method, enctype, id, name, fields: [{name, type, label, value, required, disabled, readonly, checked?, options?}], submit_buttons: [{name, value, label, action, method, disabled}]}]}` |
 | `metadata` | `base_url` | title, description, canonical, OpenGraph, JSON-LD, feeds, … |
@@ -43,6 +43,8 @@ one submits to `base_url` itself). `preset: "llm"` writes Markdown
 for a prompt: no empty, in-page or redundant links, heading permalinks,
 tracking parameters, SVG images or `data:` URIs, and images as their alt text
 (`links`, `images` and `drop_data_uris`, when given, apply on top).
+`skip_tags` leaves elements out with their content (`["nav", "aside"]`),
+and `keep_tags` writes them as raw HTML (`["sup", "sub"]`).
 `estimated_tokens` is a heuristic (about four characters a token), not a
 tokenizer count: see [the method](cookbook/reader-mode.md#for-a-prompt-the-llm-preset-and-a-token-estimate). A worked example, from `outline` to
 `extract`, is in [Give an agent a page](cookbook/agent-page.md).

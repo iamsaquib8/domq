@@ -329,7 +329,7 @@ pub use tree::{Descendants, Dom, NodeIterExt, NodeRef};
 pub use url::{resolve_srcset, resolve_url};
 
 #[cfg(feature = "markdown")]
-pub use serialize::{Chunk, ImageStyle, LinkStyle, MarkdownOptions};
+pub use serialize::{Chunk, HeadingStyle, ImageStyle, LinkStyle, MarkdownOptions};
 
 #[cfg(feature = "query")]
 pub use query::{AsSelector, Selector, SelectorError};

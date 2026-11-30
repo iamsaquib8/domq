@@ -57,8 +57,9 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 (with --links, links without text)
         --exit-status           Exit 1 when nothing matches (with -e, when no
                                 field has a value: every one is null or [])
-        --wrap <N>              Wrap -t/--text lines at N columns (0: no
-                                wrapping); <pre> text and tables are kept
+        --wrap <N>              Wrap -t/--text and -m/--markdown lines at N
+                                columns (0: no wrapping); <pre> text, code,
+                                headings and tables are kept
         --align-tables          Lay tables out as aligned columns in
                                 -t/--text output, not tab-separated cells
         --markdown-links <STYLE>
@@ -69,6 +70,22 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 alt or drop
         --markdown-drop-data-uris
                                 Strip data: URIs in Markdown links and images
+        --markdown-headings <STYLE>
+                                Heading style for -m/--markdown: atx (# Title,
+                                default) or setext (Title over ===, levels 1-2)
+        --markdown-bullet <STYLE>
+                                List bullet for -m/--markdown: dash (-, default),
+                                star (*) or plus (+)
+        --markdown-emphasis <STYLE>
+                                Emphasis for -m/--markdown: star (*em*,
+                                **strong**, default) or underscore (_em_)
+        --markdown-fence <STYLE>
+                                Code block fence for -m/--markdown: backtick
+                                (default) or tilde (~~~)
+        --markdown-keep <TAGS>  Write these elements as raw HTML in Markdown
+                                (comma-separated tag names; repeatable)
+        --markdown-skip <TAGS>  Leave these elements out of Markdown, with their
+                                content (comma-separated tag names; repeatable)
         --frontmatter           Start the Markdown with the page's metadata as
                                 YAML frontmatter (title, canonical, author,
                                 published, description, ..., word_count)
@@ -189,8 +206,9 @@ TOOLS (all read-only):
     lint        accessibility and markup problems, with positions
 
     markdown and chunks also take links (inline, reference, footer), images
-    (keep, alt, drop) and drop_data_uris, like the --markdown-* flags. Chunks
-    always write links inline: each chunk must stand alone. Both take preset
+    (keep, alt, drop), drop_data_uris, skip_tags and keep_tags (lists of tag
+    names), like the --markdown-* flags. Chunks always write links inline:
+    each chunk must stand alone. Both take preset
     \"llm\", like --llm, and report estimated_tokens (like --tokens) in their
     structured result. markdown takes frontmatter too, like --frontmatter.
 
@@ -594,6 +612,15 @@ pub struct Options {
     pub markdown_links: Option<String>,
     pub markdown_images: Option<String>,
     pub markdown_drop_data_uris: bool,
+    pub markdown_headings: Option<domq::HeadingStyle>,
+    /// `--markdown-bullet`, `--markdown-emphasis`, `--markdown-fence`: the
+    /// character.
+    pub markdown_bullet: Option<char>,
+    pub markdown_emphasis: Option<char>,
+    pub markdown_fence: Option<char>,
+    /// `--markdown-keep` and `--markdown-skip`: tag names.
+    pub markdown_keep: Vec<String>,
+    pub markdown_skip: Vec<String>,
     /// The subcommand the first argument looks like a misspelling of (it is
     /// read as a selector), to suggest when that leaves nothing to read.
     pub command_typo: Option<&'static str>,
@@ -635,6 +662,21 @@ impl Options {
             };
         }
         mo.drop_data_uris |= self.markdown_drop_data_uris;
+        if let Some(style) = self.markdown_headings {
+            mo.heading_style = style;
+        }
+        if let Some(c) = self.markdown_bullet {
+            mo.bullet = c;
+        }
+        if let Some(c) = self.markdown_emphasis {
+            mo.emphasis = c;
+        }
+        if let Some(c) = self.markdown_fence {
+            mo.fence = c;
+        }
+        mo.keep_tags.clone_from(&self.markdown_keep);
+        mo.skip_tags.clone_from(&self.markdown_skip);
+        mo.wrap = self.wrap.filter(|&w| w > 0);
         if let Some(base) = &self.base {
             mo.base_url = Some(base.clone());
         }
@@ -1349,10 +1391,28 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
                 .into(),
         );
     }
+    let chunk_syntax = [
+        (opts.markdown_headings.is_some(), "--markdown-headings"),
+        (opts.markdown_fence.is_some(), "--markdown-fence"),
+    ]
+    .into_iter()
+    .find_map(|(set, flag)| set.then_some(flag));
+    if let Some(flag) = chunk_syntax.filter(|_| opts.chunks) {
+        return err(format!(
+            "{flag} cannot be combined with --chunks (chunks are split at # headings \
+             and keep ``` code fences)"
+        ));
+    }
     let markdown_option = [
         (opts.markdown_links.is_some(), "--markdown-links"),
         (opts.markdown_images.is_some(), "--markdown-images"),
         (opts.markdown_drop_data_uris, "--markdown-drop-data-uris"),
+        (opts.markdown_headings.is_some(), "--markdown-headings"),
+        (opts.markdown_bullet.is_some(), "--markdown-bullet"),
+        (opts.markdown_emphasis.is_some(), "--markdown-emphasis"),
+        (opts.markdown_fence.is_some(), "--markdown-fence"),
+        (!opts.markdown_keep.is_empty(), "--markdown-keep"),
+        (!opts.markdown_skip.is_empty(), "--markdown-skip"),
         (opts.frontmatter, "--frontmatter"),
         (opts.llm, "--llm"),
     ]
@@ -1375,20 +1435,38 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
             mode => return err(format!("{flag} needs -m/--markdown (got {})", mode.flag())),
         }
     }
-    // Text options imply -t, like Markdown options imply -m.
+    // Text options imply -t, like Markdown options imply -m. --wrap is one
+    // of both (and shapes the chunks' Markdown).
+    if opts.align_tables {
+        match opts.mode {
+            Mode::Html => opts.mode = Mode::Text,
+            Mode::Text => {}
+            mode => {
+                return err(format!(
+                    "--align-tables needs -t/--text (got {})",
+                    mode.flag()
+                ));
+            }
+        }
+    }
+    if opts.wrap.is_some() && !opts.chunks {
+        match opts.mode {
+            Mode::Html => opts.mode = Mode::Text,
+            Mode::Text | Mode::Markdown => {}
+            mode => {
+                return err(format!(
+                    "--wrap needs -t/--text or -m/--markdown (got {})",
+                    mode.flag()
+                ));
+            }
+        }
+    }
     let text_option = [
-        (opts.wrap.is_some(), "--wrap"),
+        (opts.wrap.is_some() && !opts.chunks, "--wrap"),
         (opts.align_tables, "--align-tables"),
     ]
     .into_iter()
     .find_map(|(set, flag)| set.then_some(flag));
-    if let Some(flag) = text_option {
-        match opts.mode {
-            Mode::Html => opts.mode = Mode::Text,
-            Mode::Text => {}
-            mode => return err(format!("{flag} needs -t/--text (got {})", mode.flag())),
-        }
-    }
     if opts.tokens && opts.mode == Mode::Count {
         return err("--tokens and --count cannot be combined".into());
     }
@@ -1559,6 +1637,30 @@ const FLAGS: &[(Flag, Opt)] = &[
     (
         Flag::MarkdownDropDataUris,
         switch("markdown-drop-data-uris", None),
+    ),
+    (
+        Flag::MarkdownHeadings,
+        choice("markdown-headings", "STYLE", &["atx", "setext"]),
+    ),
+    (
+        Flag::MarkdownBullet,
+        choice("markdown-bullet", "STYLE", &["dash", "star", "plus"]),
+    ),
+    (
+        Flag::MarkdownEmphasis,
+        choice("markdown-emphasis", "STYLE", &["star", "underscore"]),
+    ),
+    (
+        Flag::MarkdownFence,
+        choice("markdown-fence", "STYLE", &["backtick", "tilde"]),
+    ),
+    (
+        Flag::MarkdownKeep,
+        valued("markdown-keep", None, "TAGS").repeatable(),
+    ),
+    (
+        Flag::MarkdownSkip,
+        valued("markdown-skip", None, "TAGS").repeatable(),
     ),
     (Flag::Frontmatter, switch("frontmatter", None)),
     (Flag::Llm, switch("llm", None)),
@@ -1815,6 +1917,12 @@ enum Flag {
     MarkdownLinks,
     MarkdownImages,
     MarkdownDropDataUris,
+    MarkdownHeadings,
+    MarkdownBullet,
+    MarkdownEmphasis,
+    MarkdownFence,
+    MarkdownKeep,
+    MarkdownSkip,
     Frontmatter,
     Llm,
     Tokens,
@@ -1947,6 +2055,59 @@ fn apply_value(opts: &mut Options, flag: Flag, value: String) -> Result<(), ArgE
                 )));
             }
             opts.markdown_images = Some(val);
+        }
+        Flag::MarkdownHeadings => {
+            opts.markdown_headings = Some(match value.to_ascii_lowercase().as_str() {
+                "atx" => domq::HeadingStyle::Atx,
+                "setext" => domq::HeadingStyle::Setext,
+                _ => {
+                    return Err(ArgError::new(format!(
+                        "invalid --markdown-headings: {value:?} (expected atx or setext)"
+                    )));
+                }
+            });
+        }
+        Flag::MarkdownBullet | Flag::MarkdownEmphasis | Flag::MarkdownFence => {
+            let (name, choices): (&str, &[(&str, char)]) = match flag {
+                Flag::MarkdownBullet => (
+                    "--markdown-bullet",
+                    &[("dash", '-'), ("star", '*'), ("plus", '+')],
+                ),
+                Flag::MarkdownEmphasis => {
+                    ("--markdown-emphasis", &[("star", '*'), ("underscore", '_')])
+                }
+                _ => ("--markdown-fence", &[("backtick", '`'), ("tilde", '~')]),
+            };
+            // The name, or the character itself.
+            let val = value.to_ascii_lowercase();
+            let Some(&(_, c)) = choices
+                .iter()
+                .find(|&&(n, c)| n == val || val.chars().eq([c]))
+            else {
+                let names: Vec<&str> = choices.iter().map(|&(n, _)| n).collect();
+                return Err(ArgError::new(format!(
+                    "invalid {name}: {value:?} (expected {})",
+                    names.join(", ")
+                )));
+            };
+            let slot = match flag {
+                Flag::MarkdownBullet => &mut opts.markdown_bullet,
+                Flag::MarkdownEmphasis => &mut opts.markdown_emphasis,
+                _ => &mut opts.markdown_fence,
+            };
+            *slot = Some(c);
+        }
+        Flag::MarkdownKeep | Flag::MarkdownSkip => {
+            let tags = value
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_ascii_lowercase);
+            if flag == Flag::MarkdownKeep {
+                opts.markdown_keep.extend(tags);
+            } else {
+                opts.markdown_skip.extend(tags);
+            }
         }
         _ => {}
     }
