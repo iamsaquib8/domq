@@ -15,7 +15,7 @@ libfuzzer-sys = "0.4"
 domq = { path = "..", features = ["json", "query", "markdown"] }
 # The reference parser for the `differential` target.
 html5ever = "0.39"
-markup5ever_rcdom = "0.39"
+markup5ever_rcdom = "0.40"
 
 [[bin]]
 name = "parse"
