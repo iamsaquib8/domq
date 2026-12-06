@@ -351,3 +351,103 @@ fn nested_elements_without_ids_take_time_in_proportion_to_their_selectors() {
     let sections = "<section><header>h ".repeat(n);
     scales("nested section/header", &sections, 2 * n);
 }
+
+#[test]
+fn issue_89_all_selectors_are_unique() {
+    let cases = [
+        // Landmark / nested landmark path collision
+        "<body><header><nav><a href=/1>Home</a></nav></header><article><header><nav><a href=/2>Sub</a></nav></header></article></body>",
+        // Top-level sibling wrappers without body
+        "<div><a href=/a>A</a></div><div><a href=/b>B</a></div>",
+        // Duplicate ids
+        "<a id=x href=/1>one</a><a id=x href=/2>two</a>",
+        // Template content alongside real content
+        "<template><a href=/t>tpl</a></template><a href=/x>real</a>",
+        "<template><body><header><nav><a href=/t>tpl</a></nav></header></body></template><body><header><nav><a href=/x>real</a></nav></header></body>",
+        // Multiple sibling links with images
+        "<a href=/a><img alt=Logo></a><a href=/b><img alt=Logo></a><a href=/c><img alt=Logo></a>",
+        // Top-level sections
+        "<section aria-label=One></section><section aria-label=Two></section>",
+        // Whitespace-padded attribute vs trimmed
+        "<div role=button id=' x '>A</div><div role=button id='x'>B</div>",
+        "<input name=' q '><input name='q'>",
+        // Case-insensitive enumerated `type` attribute
+        "<button type=submit>One</button><button type=SUBMIT>Two</button>",
+        // Non-ident tag name and newline in id
+        "<div$x role=button id='a\nb'>Escaped</div><div$x role=button>Second</div$x>",
+    ];
+
+    for html in cases {
+        let dom = parse(html);
+        let outline = dom.outline();
+        assert!(!outline.is_empty(), "{html}");
+        #[cfg(feature = "query")]
+        for node in outline.nodes() {
+            assert!(
+                !node.selector.contains(['\n', '\r']),
+                "newline in selector {:?} for {html}",
+                node.selector
+            );
+            let hits: Vec<_> = dom.select(&node.selector).collect();
+            assert_eq!(
+                hits.len(),
+                1,
+                "selector {:?} for ref {} ({}) matched {} elements in {html}",
+                node.selector,
+                node.ref_id,
+                node.role,
+                hits.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn outline_selectors_work_after_dom_edits() {
+    let mut dom = parse("<div><a href=/1>One</a></div>");
+    let first_div = dom.find_by_tag("div").next().unwrap().id();
+    let inserted = dom.insert_html_after(first_div, "<div></div>");
+    let extra = inserted[0];
+    let link = dom.create_element("a").unwrap();
+    dom.set_attr(link, "href", "/2");
+    let txt = dom.create_text("Two");
+    dom.append_child(link, txt);
+    dom.append_child(extra, link);
+
+    let outline = dom.outline();
+    assert_eq!(outline.len(), 2);
+    #[cfg(feature = "query")]
+    for node in outline.nodes() {
+        assert_eq!(
+            dom.select(&node.selector).count(),
+            1,
+            "selector {:?} should match 1 element",
+            node.selector
+        );
+    }
+}
+
+#[test]
+fn deep_wrapper_output_stays_linear() {
+    let n = 4_000;
+    let html_many = format!("{}{}", "<div>".repeat(n), "<a href=x>t</a>".repeat(n));
+    let outline = scales("deep wrapper many links", &html_many, n);
+    let text = outline.to_text();
+    assert!(
+        text.len() < 250_000,
+        "expected linear output, got {} bytes",
+        text.len()
+    );
+    assert_eq!(outline.nodes()[0].selector, "a:nth-of-type(1)");
+    assert_eq!(outline.nodes()[n - 1].selector, "a:nth-of-type(4000)");
+    #[cfg(feature = "query")]
+    {
+        let dom = parse(&html_many);
+        assert_eq!(dom.select(&outline.nodes()[0].selector).count(), 1);
+        assert_eq!(dom.select(&outline.nodes()[n - 1].selector).count(), 1);
+    }
+
+    let html_one = format!("{}<a href=x>t</a>", "<div>".repeat(n));
+    let one = scales("deep wrapper single link", &html_one, 1);
+    assert_eq!(one.nodes()[0].selector, "a");
+}
