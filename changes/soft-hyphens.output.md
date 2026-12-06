@@ -1,0 +1,1 @@
+Readable text and Markdown omit discretionary soft hyphens inside words, including link labels. Preformatted and inline code content retain their original characters ([#108](https://github.com/iamsaquib8/domq/issues/108)).

@@ -8,7 +8,7 @@
 
 use alloc::string::String;
 
-use super::{is_space, push_verbatim, skip_newline, walk};
+use super::{is_space, push_verbatim, skip_newline, walk, without_soft_hyphens};
 use crate::node::{NodeId, NodeKind};
 use crate::tags::{self, Display};
 use crate::tree::{Dom, NodeRef};
@@ -120,6 +120,8 @@ struct Text {
     space: bool,
     /// Depth of `<pre>`/`<textarea>`, inside which whitespace is kept.
     pre: u32,
+    /// Depth of `<code>`, inside which soft hyphens are preserved.
+    code: u32,
     /// The next verbatim text opens a `<pre>`: drop one leading newline.
     fresh: bool,
     /// Depth of lists; a nested list has no blank lines around it.
@@ -190,6 +192,8 @@ impl Text {
                 self.out.push('\n');
             }
             "br" if enter => self.breaks = (self.breaks + 1).min(2),
+            "code" if enter => self.code += 1,
+            "code" => self.code = self.code.saturating_sub(1),
             "pre" | "textarea" if enter => {
                 self.pre += 1;
                 self.fresh = true;
@@ -229,6 +233,13 @@ impl Text {
     }
 
     fn collapse(&mut self, text: &str) {
+        let filtered;
+        let text = if self.code > 0 {
+            text
+        } else {
+            filtered = without_soft_hyphens(text);
+            &filtered
+        };
         for (i, word) in text.split(is_space).enumerate() {
             if i > 0 {
                 self.space = true;

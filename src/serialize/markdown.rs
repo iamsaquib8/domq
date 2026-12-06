@@ -25,7 +25,7 @@ use alloc::string::{String, ToString as _};
 use alloc::vec::Vec;
 use core::mem;
 
-use super::{is_space, push_verbatim, skip_newline, walk};
+use super::{is_space, push_verbatim, skip_newline, walk, without_soft_hyphens};
 use crate::extract::table::{MAX_SPAN, SPAN_CELLS, SPAN_FACTOR, span};
 use crate::node::{NodeId, NodeKind};
 use crate::tags::{self, Display};
@@ -780,12 +780,14 @@ impl<'a> Markdown<'a> {
             code.push(text);
             return;
         }
+        let text = without_soft_hyphens(text);
         for (i, word) in text.split(is_space).enumerate() {
             if i > 0 {
                 self.space = true;
             }
             if !word.is_empty() {
                 self.inline();
+                escape_trailing_opener(&mut self.line, word);
                 let line_start =
                     self.inline_only == 0 && (self.line.is_empty() || self.line.ends_with('\n'));
                 escape(&mut self.line, word, line_start);
@@ -928,6 +930,7 @@ impl<'a> Markdown<'a> {
         };
         self.inline();
         self.line.push_str("![");
+        let alt = without_soft_hyphens(alt);
         for (i, word) in alt.split(is_space).filter(|w| !w.is_empty()).enumerate() {
             if i > 0 {
                 self.line.push(' ');
@@ -1428,6 +1431,35 @@ fn push_line_start_escaped(out: &mut String, line: &str, later: bool) {
         }
     } else {
         out.push_str(line);
+    }
+}
+
+/// Escape a trailing `&` or `<` left unescaped on `line` when `next_word`
+/// begins with a character that would turn it into a character reference or
+/// HTML tag across text-node boundaries.
+fn escape_trailing_opener(line: &mut String, next_word: &str) {
+    let Some(next) = next_word.chars().next() else {
+        return;
+    };
+    let needs_escape = match line.as_bytes().last() {
+        Some(b'&') => next.is_ascii_alphanumeric() || next == '#',
+        Some(b'<') => next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'),
+        _ => false,
+    };
+    if !needs_escape {
+        return;
+    }
+    let backslashes = line
+        .bytes()
+        .rev()
+        .skip(1)
+        .take_while(|&b| b == b'\\')
+        .count();
+    if backslashes % 2 == 0
+        && let Some(ch) = line.pop()
+    {
+        line.push('\\');
+        line.push(ch);
     }
 }
 
