@@ -1,0 +1,1 @@
+`Dom::has_main_content()` tells apart the two reasons `Dom::main_content()` returns `None`: the document itself holds the content (paragraphs at the top level, so use the whole document), or there is nothing to read (an empty, links-only or garbage page) ([#30](https://github.com/iamsaquib8/domq/issues/30)).

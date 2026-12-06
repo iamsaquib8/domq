@@ -22,7 +22,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-use domq::{Dom, NodeRef, Selector};
+use domq::{Dom, NodeId, NodeRef, Selector};
 
 use args::{Command, Mode, Options};
 
@@ -36,7 +36,8 @@ pub(crate) fn emit_warn(args: std::fmt::Arguments<'_>) {
         .and_then(|()| stderr.flush());
 }
 
-/// Attributes holding a single URL, rewritten by `--base`.
+/// Attributes holding a single URL, rewritten by `--base`, plus `data` on
+/// `<object>` (see [`absolutize`]).
 const URL_ATTRS: &[&str] = &["href", "src", "action", "cite", "poster", "formaction"];
 
 struct Output {
@@ -109,24 +110,54 @@ fn run(opts: &Options) -> Result<Output, String> {
             matched: true,
         });
     }
-    if opts.main
-        && let Some(main) = dom.main_content().map(|m| m.to_html())
-    {
-        dom = domq::parse(&main);
-    }
+    let has_main = !opts.main || narrow_to_main(&mut dom);
+    let mut out = query(&dom, base.as_deref(), opts)?;
+    // Without main content, nothing matches: the output is that of an empty
+    // document.
+    out.matched &= has_main;
+    Ok(out)
+}
 
+/// `--main`: make the main content element the document's only top-level
+/// node. In place, rather than re-parsing its HTML, so nothing is parsed
+/// twice and `source_range`s still point into the input. When the document
+/// itself holds the content (paragraphs at the top level, with no element
+/// around them), it is kept whole. Without main content (a links-only or
+/// empty page), the document is emptied. Returns whether there was any.
+fn narrow_to_main(dom: &mut Dom) -> bool {
+    let main = dom.main_content().map(|m| m.id());
+    if main.is_none() && dom.has_main_content() {
+        return true;
+    }
+    if let (Some(main), Some(first)) = (main, dom.root().map(|r| r.id())) {
+        // Out of its parent, to the top level (a no-op if it is `first`).
+        dom.insert_before(first, main);
+    }
+    let others: Vec<NodeId> = dom
+        .roots()
+        .map(|n| n.id())
+        .filter(|&id| Some(id) != main)
+        .collect();
+    for id in others {
+        dom.remove(id);
+    }
+    main.is_some()
+}
+
+/// The output for the selector and output flags, over `dom` as `run` left it.
+fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String> {
     let scope = match opts.selector.as_str() {
         "" => None,
         s => Some(compile(s)?),
     };
     if !opts.extract.is_empty() {
-        return extract_output(&dom, scope.as_ref(), opts);
+        return extract_output(dom, scope.as_ref(), opts);
     }
     if opts.links {
-        return Ok(links_output(&dom, scope.as_ref(), base.as_deref(), opts));
+        return Ok(links_output(dom, scope.as_ref(), base, opts));
     }
     if opts.outline {
-        return Ok(outline_output(&dom, scope.as_ref(), opts));
+        return Ok(outline_output(dom, scope.as_ref(), opts));
     }
 
     let selector = match (scope, &opts.attribute, opts.mode) {
@@ -138,7 +169,7 @@ fn run(opts: &Options) -> Result<Output, String> {
 
     let Some(selector) = selector else {
         return Ok(Output {
-            text: document_output(&dom, opts),
+            text: document_output(dom, opts),
             matched: true,
         });
     };
@@ -154,9 +185,7 @@ fn document_output(dom: &Dom, opts: &Options) -> String {
     let out = match opts.mode {
         Mode::Html if opts.pretty => {
             let mut out = String::new();
-            for root in dom.roots() {
-                pretty::write(root, &mut out);
-            }
+            pretty::write(dom.roots(), &mut out);
             return out;
         }
         Mode::Html => dom.to_html(),
@@ -236,7 +265,7 @@ fn match_output(matches: &[NodeRef<'_>], opts: &Options) -> Output {
                 Mode::Html if opts.pretty => {
                     let mut out = String::new();
                     for m in selected {
-                        pretty::write(*m, &mut out);
+                        pretty::write([*m], &mut out);
                     }
                     out
                 }
@@ -303,28 +332,31 @@ fn outermost_tables<'a>(node: NodeRef<'a>) -> Vec<NodeRef<'a>> {
     tables
 }
 
-/// `-e`: one object, or one per match of the scope selector.
+/// `-e`: one object, or one per match of the scope selector. It matched when
+/// some field (of some object) has a value: one that is not `null` or `[]`.
 fn extract_output(dom: &Dom, scope: Option<&Selector>, opts: &Options) -> Result<Output, String> {
     let fields = extract::compile(&opts.extract)?;
     let ws = opts.ignore_whitespace;
     let Some(scope) = scope else {
+        let (object, matched) = extract::object(dom, &fields, ws);
         return Ok(Output {
-            text: format!("{}\n", extract::object(dom, &fields, ws)),
-            matched: true,
+            text: format!("{object}\n"),
+            matched,
         });
     };
     let mut scopes: Vec<NodeRef<'_>> = dom.select(scope).collect();
     if opts.first {
         scopes.truncate(1);
     }
-    let objects = extract::scoped_objects(dom, &scopes, &fields, ws).into_iter();
+    let (objects, matched) = extract::scoped_objects(dom, &scopes, &fields, ws);
+    let objects = objects.into_iter();
     Ok(Output {
         text: if opts.mode == Mode::Jsonl {
             lines(objects, "\n")
         } else {
             format!("{}\n", json::array(objects))
         },
-        matched: !scopes.is_empty(),
+        matched,
     })
 }
 
@@ -568,7 +600,9 @@ fn absolutize(dom: &mut Dom, base: &str, document_url: Option<&str>) {
             },
             _ => base,
         };
-        for &name in URL_ATTRS.iter().chain(&["srcset"]) {
+        // `data` holds a URL only on `<object>`, as in `Dom::resources`.
+        let object_data = (node.tag_name() == Some("object")).then_some(&"data");
+        for &name in URL_ATTRS.iter().chain(object_data).chain(&["srcset"]) {
             let Some(value) = node.attr(name) else {
                 continue;
             };

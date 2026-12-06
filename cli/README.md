@@ -72,7 +72,7 @@ domq -j 'table tr:nth-child(3)' -f report.html
 | `--outline` | semantic page outline (landmarks, headings, controls) with selectors |
 | `--meta` | page metadata (title, description, canonical, OpenGraph, JSON-LD, …) as JSON |
 | `-r, --remove-nodes <SEL>` | remove matching nodes first (repeatable) |
-| `--main` | keep only the main content (the article, without navigation, sidebars, footer) |
+| `--main` | keep only the main content (the article, without navigation, sidebars, footer); on a page with nothing to read (only links, say), nothing matches |
 | `-b, --base <URL>` | make relative `href`/`src`/`srcset`/… URLs absolute |
 | `-B, --detect-base` | use the document's `<base href>` (itself resolved against `-b`) |
 | `--encoding <LABEL>` | decode the input as `utf-8`, `utf-16le`, `utf-16be` or `windows-1252` |

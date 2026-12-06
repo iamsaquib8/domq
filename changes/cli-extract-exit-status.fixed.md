@@ -1,0 +1,1 @@
+CLI: with `--exit-status`, `-e` exits 1 when no field has a value (every one is `null` or `[]`), instead of always exiting 0 without a scope selector. With a scope selector the same rule applies across every object, so matches whose fields are all empty now exit 1 as well as no matches ([#161](https://github.com/iamsaquib8/domq/issues/161)).

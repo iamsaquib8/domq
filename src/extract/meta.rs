@@ -49,8 +49,10 @@ pub struct Metadata {
     pub image: Option<String>,
     /// The `author` of the page's JSON-LD article (a name, an object with a
     /// `name`, or a list of those joined with `, `), else `<meta
-    /// name=author>`, else `article:author` unless it is a URL, else the text
-    /// of the first `<a rel=author>`, else the `article:author` URL.
+    /// name=author>`, else `article:author` unless it is a URL (absolute,
+    /// protocol-relative like `//example.com/alice` or relative like
+    /// `/author/alice`), else the text of the first `<a rel=author>`, else the
+    /// `article:author` URL.
     pub author: Option<String>,
     /// The publication date as written (usually ISO 8601): the
     /// `datePublished` of the page's JSON-LD article, else
@@ -343,13 +345,12 @@ impl<'a> Scan<'a> {
         .or(ld.image);
         // `article:author` is often a profile URL: prefer a name.
         let og_author = self.og("article:author").map(String::from);
-        let is_url = |a: &String| a.contains("://");
         let author = ld
             .author
             .or_else(|| text(self.name("author")))
-            .or_else(|| text(og_author.as_deref().filter(|a| !a.contains("://"))))
+            .or_else(|| text(og_author.as_deref().filter(|a| !is_link(a))))
             .or_else(|| self.author_link.take())
-            .or_else(|| og_author.filter(is_url));
+            .or_else(|| og_author.filter(|a| is_link(a)));
         let published = ld.published.or_else(|| {
             url(self
                 .og("article:published_time")
@@ -390,6 +391,25 @@ impl<'a> Scan<'a> {
             ..self.meta
         }
     }
+}
+
+/// Whether an `article:author` value links to the author's page rather than
+/// naming them: an absolute URL (`https://…`), a protocol-relative or
+/// relative one (`//…`, `/…`, `./…`, `../…`, `?…`, `#…`), or an address
+/// without a scheme (`www.example.com`, `example.com/author/alice`).
+fn is_link(value: &str) -> bool {
+    let b = value.as_bytes();
+    value.contains("://")
+        || matches!(
+            b,
+            [b'/' | b'?' | b'#', ..] | [b'.', b'/', ..] | [b'.', b'.', b'/', ..]
+        )
+        || (!b.iter().any(u8::is_ascii_whitespace)
+            && (b.starts_with(b"www.")
+                || b.iter()
+                    .position(|&c| c == b'/')
+                    .and_then(|slash| b.get(..slash))
+                    .is_some_and(|host| host.contains(&b'.'))))
 }
 
 fn find<'v>(pairs: &'v [(String, String)], key: &str) -> Option<&'v str> {

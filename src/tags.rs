@@ -29,6 +29,7 @@ pub(crate) fn is_raw_text(name: &str) -> bool {
 /// Elements the tokenizer reads as text up to their end tag: the raw-text
 /// ones plus `title` and `textarea` (whose text is still entity-decoded).
 /// Whatever is serialized inside one must not contain that end tag.
+/// (`plaintext` has none: its text runs to the end of the input.)
 pub(crate) fn ends_only_at_end_tag(name: &str) -> bool {
     exact(name).is_rawish()
 }

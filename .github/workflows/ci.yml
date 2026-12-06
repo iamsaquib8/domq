@@ -132,7 +132,7 @@ jobs:
       - name: Smoke-test the packed npm package in Node
         working-directory: wasm
         run: sh npm/smoke-test.sh
-      - name: Gzipped size gates (core < 60,000 bytes, extract < 80,000 bytes)
+      - name: Gzipped size gates (core < 60,000 bytes, extract < 81,000 bytes)
         working-directory: wasm
         run: |
           # Core (`domq-wasm`): parser, selectors, text/Markdown/JSON/HTML.
@@ -142,14 +142,17 @@ jobs:
           # ~40,800 (0.4) as extraction, bytes-in, encoding detection and the
           # script-data tokenizer states landed in the one module. #111 split
           # the module in two so that parsing alone is no longer 80 KB. The
-          # extract budget stays at the temporary 80,000. Raise either on
+          # extract budget stays temporary: raised from 80,000 to 81,000 in
+          # the 0.7.1 bug batch (URL normalization +342, relative
+          # article:author +180, <plaintext> round trip +71 bytes; leaner
+          # helpers and wasm-opt --converge took back ~90). Raise either on
           # purpose, never by accident.
           CORE=$(gzip -9 -c pkg/domq_wasm_bg.wasm | wc -c)
           EXTRACT=$(gzip -9 -c pkg/extract/domq_wasm_bg.wasm | wc -c)
           echo "gzipped wasm, core:    $CORE bytes (budget 60000)"
-          echo "gzipped wasm, extract: $EXTRACT bytes (budget 80000)"
+          echo "gzipped wasm, extract: $EXTRACT bytes (budget 81000)"
           test "$CORE" -lt 60000
-          test "$EXTRACT" -lt 80000
+          test "$EXTRACT" -lt 81000
 
   conformance:
     name: conformance (html5lib tests, Readability, AEB, WCXB)
