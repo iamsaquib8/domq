@@ -787,6 +787,7 @@ impl<'a> Markdown<'a> {
             }
             if !word.is_empty() {
                 self.inline();
+                escape_trailing_opener(&mut self.line, word);
                 let line_start =
                     self.inline_only == 0 && (self.line.is_empty() || self.line.ends_with('\n'));
                 escape(&mut self.line, word, line_start);
@@ -929,6 +930,7 @@ impl<'a> Markdown<'a> {
         };
         self.inline();
         self.line.push_str("![");
+        let alt = without_soft_hyphens(alt);
         for (i, word) in alt.split(is_space).filter(|w| !w.is_empty()).enumerate() {
             if i > 0 {
                 self.line.push(' ');
@@ -1432,6 +1434,35 @@ fn push_line_start_escaped(out: &mut String, line: &str, later: bool) {
     }
 }
 
+/// Escape a trailing `&` or `<` left unescaped on `line` when `next_word`
+/// begins with a character that would turn it into a character reference or
+/// HTML tag across text-node boundaries.
+fn escape_trailing_opener(line: &mut String, next_word: &str) {
+    let Some(next) = next_word.chars().next() else {
+        return;
+    };
+    let needs_escape = match line.as_bytes().last() {
+        Some(b'&') => next.is_ascii_alphanumeric() || next == '#',
+        Some(b'<') => next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'),
+        _ => false,
+    };
+    if !needs_escape {
+        return;
+    }
+    let backslashes = line
+        .bytes()
+        .rev()
+        .skip(1)
+        .take_while(|&b| b == b'\\')
+        .count();
+    if backslashes % 2 == 0
+        && let Some(ch) = line.pop()
+    {
+        line.push('\\');
+        line.push(ch);
+    }
+}
+
 /// Append one word (no whitespace) of text, escaping what Markdown would
 /// otherwise interpret. `line_start` adds the checks for block syntax (`#`,
 /// `>`, list markers, …) that only matters at the start of a line.
@@ -1519,7 +1550,6 @@ fn record_reference(
     }
     let id = references.defs.len() + 1;
     let mut clean_text = String::new();
-    let text = without_soft_hyphens(text);
     for word in text.split(is_space).filter(|w| !w.is_empty()) {
         if !clean_text.is_empty() {
             clean_text.push(' ');

@@ -11,14 +11,50 @@ use super::oracle;
 use crate::{Dom, parse};
 
 fn assert_same(dom: &Dom, what: &str) {
-    assert_eq!(dom.outline(), oracle::outline(dom), "{what}");
+    let actual = dom.outline();
+    let (expected, expected_ids) = oracle::outline_with_ids(dom);
+    assert_eq!(actual, expected, "{what}");
+    #[cfg(feature = "query")]
+    verify_unique_selectors(dom, &actual, &expected_ids, what);
     // From any element: its ancestors still count.
     for node in dom.nodes().filter(|n| n.is_element()).take(12) {
+        let actual_sub = node.outline();
+        let (expected_sub, expected_sub_ids) = oracle::node_outline_with_ids(node);
         assert_eq!(
-            node.outline(),
-            oracle::node_outline(node),
+            actual_sub,
+            expected_sub,
             "{what}: from <{}>",
             node.tag_name().unwrap_or("")
+        );
+        #[cfg(feature = "query")]
+        verify_unique_selectors(dom, &actual_sub, &expected_sub_ids, what);
+    }
+}
+
+#[cfg(feature = "query")]
+fn verify_unique_selectors(
+    dom: &Dom,
+    outline: &super::PageOutline,
+    expected_ids: &[crate::NodeId],
+    what: &str,
+) {
+    assert_eq!(outline.nodes().len(), expected_ids.len(), "{what}");
+    for (node, &expected_id) in outline.nodes().iter().zip(expected_ids) {
+        assert!(
+            !node.selector.contains(['\n', '\r']),
+            "selector contains newline: {:?} in {what}",
+            node.selector
+        );
+        let hits: Vec<_> = dom.select(&node.selector).map(|n| n.id()).collect();
+        assert_eq!(
+            hits,
+            alloc::vec![expected_id],
+            "selector {:?} for ref {} ({}) matched {:?}, expected {:?} in {what}",
+            node.selector,
+            node.ref_id,
+            node.role,
+            hits,
+            expected_id
         );
     }
 }
@@ -160,7 +196,14 @@ fn soup() -> impl Strategy<Value = String> {
         "<h4 id=dup>",
         "<h3 id='1bad'>",
         "<div id=' x '>",
+        "<div id='x'>",
         "<div id='a b'>",
+        "<div id='a\nb'>",
+        "<div$x role=button>",
+        "</div$x>",
+        "<div><a href=/a>A</a></div>",
+        "<button type=SUBMIT>",
+        "<input name=' q '>",
         "<ul>",
         "</ul>",
         "<li>",
@@ -190,6 +233,9 @@ fn soup() -> impl Strategy<Value = String> {
         "<details><summary>S",
         "</details>",
         "<template>",
+        "</template>",
+        "<a href=/t>",
+        "<section aria-label=s>",
         "<noscript>",
         "<b>\u{2003}</b>",
         long.as_str(),

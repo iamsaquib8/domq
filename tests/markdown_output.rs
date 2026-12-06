@@ -1140,3 +1140,26 @@ fn preserves_soft_hyphens_in_preformatted_text_and_zero_width_spaces() {
     assert!(dom.to_markdown().contains("re\u{ad}cord"));
     assert!(dom.to_text().contains("keep\u{200b}this"));
 }
+
+#[test]
+fn preserves_soft_hyphens_in_inline_code_and_escapes_across_removed_spans() {
+    let code = parse("<p><code>  re&shy;cord   ok  </code></p>");
+    assert_eq!(code.to_text(), "re\u{ad}cord ok");
+    assert_eq!(code.to_markdown(), "`re\u{ad}cord ok`");
+
+    let amp = parse("<p>&amp;<span>&shy;</span>amp; and &lt;<span>&shy;</span>div&gt;</p>");
+    assert_eq!(amp.to_markdown(), r"\&amp; and \<div>");
+
+    let img_link =
+        parse("<a href='/x'><code>re&shy;cord</code> <img src='/im&shy;g' alt='re&shy;ports'></a>");
+    assert_eq!(
+        img_link.to_markdown(),
+        "[`re\u{ad}cord` ![reports](/im\u{ad}g)](/x)"
+    );
+    let footer =
+        img_link.to_markdown_with(&MarkdownOptions::default().link_style(LinkStyle::Footer));
+    assert_eq!(
+        footer,
+        "`re\u{ad}cord` ![reports](/im\u{ad}g) [1]\n\n### Links\n\n1. [`re\u{ad}cord` ![reports](/im\u{ad}g)](/x)"
+    );
+}
