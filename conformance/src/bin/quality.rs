@@ -23,6 +23,12 @@
 //! nothing). A whole-page row shows what reader mode adds. Tune only against
 //! the AEB pages and WCXB's dev split; the test split is for reporting.
 //!
+//! On WCXB, the report also shows how well `Dom::article()`'s confidence
+//! separates good extractions from bad ones: the mean F1 by confidence band,
+//! and the ROC AUC of good (F1 ≥ 0.8) against bad (F1 < 0.5) pages; and
+//! what `Dom::comments()` adds on forum and article pages: the F1 of
+//! `main_content()` followed by the text of the comments outside it.
+//!
 //! ```text
 //! sh conformance/fetch.sh aeb wcxb
 //! cargo run --release --manifest-path conformance/Cargo.toml --bin quality
@@ -268,6 +274,12 @@ struct Run {
     main: Vec<String>,
     /// The whole page as text.
     whole: Vec<String>,
+    /// `article()`'s confidence (`None`: nothing to read).
+    confidence: Vec<Option<f64>>,
+    /// How many comments `comments()` found, and the text of `main` followed
+    /// by those of them that are not inside it (or around it).
+    comments: Vec<usize>,
+    with_comments: Vec<String>,
     fallbacks: usize,
     ms_per_page: f64,
 }
@@ -286,12 +298,37 @@ fn run(pages: &[Page]) -> Run {
         }
     }
     let ms_per_page = start.elapsed().as_secs_f64() * 1000.0 / pages.len().max(1) as f64;
-    for page in pages {
-        whole.push(domq::parse(&page.html).to_text());
+    let (mut confidence, mut comments, mut with_comments) = (Vec::new(), Vec::new(), Vec::new());
+    for (page, main_text) in pages.iter().zip(&main) {
+        let dom = domq::parse(&page.html);
+        whole.push(dom.to_text());
+        confidence.push(dom.article().map(|a| a.confidence));
+        let found = dom.comments();
+        let main_node = dom.main_content();
+        let mut text = main_text.clone();
+        for comment in &found {
+            // Inside the main content, or around it (a forum post that is
+            // the main content): already in `main`.
+            let related = main_node.is_some_and(|m| {
+                let c = comment.node;
+                c.id() == m.id()
+                    || c.ancestors().any(|a| a.id() == m.id())
+                    || m.ancestors().any(|a| a.id() == c.id())
+            });
+            if !related {
+                text.push_str("\n\n");
+                text.push_str(&comment.text);
+            }
+        }
+        comments.push(found.len());
+        with_comments.push(text);
     }
     Run {
         main,
         whole,
+        confidence,
+        comments,
+        with_comments,
         fallbacks,
         ms_per_page,
     }
@@ -518,6 +555,59 @@ struct WcxbReport {
     overall: WcxbScore,
     by_type: Vec<(String, WcxbScore)>,
     fallbacks: usize,
+    /// Per [`BANDS`] entry: pages, and the mean F1 of their extraction.
+    bands: Vec<(usize, f64)>,
+    /// The pages `is_probably_readable()` keeps and drops: (pages, mean F1).
+    kept: (usize, f64),
+    dropped: (usize, f64),
+    /// How well the confidence ranks good extractions (F1 ≥ 0.8) above bad
+    /// ones (F1 < 0.5): the area under the ROC curve.
+    auc: f64,
+    /// Per [`COMMENT_TYPES`] entry: pages, pages with comments, mean F1 of
+    /// `main_content()` and of it with the comments outside it.
+    comments: Vec<(usize, usize, f64, f64)>,
+}
+
+/// The page types the comments table reports on.
+const COMMENT_TYPES: &[&str] = &["forum", "article"];
+
+/// Confidence bands for the report: label and range (`None`: `article()`
+/// found nothing to read).
+const BANDS: &[(&str, Option<(f64, f64)>)] = &[
+    ("nothing to read (`None`)", None),
+    ("below 0.25", Some((0.0, 0.25))),
+    ("0.25 to 0.5", Some((0.25, 0.5))),
+    ("0.5 to 0.75", Some((0.5, 0.75))),
+    ("0.75 and up", Some((0.75, f64::INFINITY))),
+];
+
+/// The probability that a random good page scores above a random bad one
+/// (ties count half): the Mann-Whitney form of the ROC AUC. Pages with
+/// nothing to read score -1.
+fn auc(scores: &[(f64, f64)]) -> f64 {
+    let mut bad: Vec<f64> = scores
+        .iter()
+        .filter(|(_, f1)| *f1 < 0.5)
+        .map(|(s, _)| *s)
+        .collect();
+    bad.sort_by(f64::total_cmp);
+    let good: Vec<f64> = scores
+        .iter()
+        .filter(|(_, f1)| *f1 >= 0.8)
+        .map(|(s, _)| *s)
+        .collect();
+    if good.is_empty() || bad.is_empty() {
+        return 0.5;
+    }
+    let wins: f64 = good
+        .iter()
+        .map(|g| {
+            let below = bad.partition_point(|b| b < g);
+            let ties = bad.partition_point(|b| b <= g) - below;
+            below as f64 + ties as f64 / 2.0
+        })
+        .sum();
+    wins / (good.len() * bad.len()) as f64
 }
 
 const TYPES: &[&str] = &[
@@ -571,10 +661,51 @@ fn score_wcxb(pages: &[Page], run: &Run) -> WcxbReport {
         })
         .filter(|(_, s)| s.pages > 0)
         .collect();
+    // (confidence, F1) per page; -1 for nothing to read.
+    let scored: Vec<(f64, f64)> = per_page
+        .iter()
+        .zip(&run.confidence)
+        .map(|(p, c)| (c.unwrap_or(-1.0), p.prf.2))
+        .collect();
+    let group = |keep: &dyn Fn(f64) -> bool| {
+        let f1s: Vec<f64> = scored
+            .iter()
+            .filter(|(c, _)| keep(*c))
+            .map(|(_, f)| *f)
+            .collect();
+        (f1s.len(), mean(f1s.iter().copied()))
+    };
+    let bands = BANDS
+        .iter()
+        .map(|(_, range)| match range {
+            None => group(&|c| c < 0.0),
+            Some((lo, hi)) => group(&|c| c >= *lo && c < *hi),
+        })
+        .collect();
+    let comments = COMMENT_TYPES
+        .iter()
+        .map(|t| {
+            let rows: Vec<usize> = (0..pages.len())
+                .filter(|&i| pages[i].page_type == *t)
+                .collect();
+            let with = rows.iter().filter(|&&i| run.comments[i] > 0).count();
+            let main = mean(rows.iter().map(|&i| per_page[i].prf.2));
+            let both = mean(
+                rows.iter()
+                    .map(|&i| word_prf(&run.with_comments[i], &pages[i].reference).2),
+            );
+            (rows.len(), with, main, both)
+        })
+        .collect();
     WcxbReport {
         overall: summarize(&all),
         by_type,
         fallbacks: run.fallbacks,
+        bands,
+        kept: group(&|c| c >= 0.5),
+        dropped: group(&|c| c < 0.5),
+        auc: auc(&scored),
+        comments,
     }
 }
 
@@ -806,6 +937,70 @@ on {dfb} dev and {tfb} test pages.
                 "| {name} | {} | {:.3} | {:.3} | {published} |",
                 s.pages, s.f1, s.whole_f1
             );
+        }
+        out.push_str(
+            "
+### Confidence
+
+`Dom::article()` (`domq --article`) scores how much each extraction looks
+like an article's body: `confidence`, 0 to 1, a heuristic over what
+`main_content()` measured (the content's length, its share of paragraphs,
+links and boilerplate, its share of the page). Its weights were chosen on
+the dev split. The pages by confidence band, with the mean F1 of their
+`main_content()` extraction:
+
+| Confidence | Dev pages | Dev F1 | Test pages | Test F1 |
+|---|---:|---:|---:|---:|
+",
+        );
+        for (i, (label, _)) in BANDS.iter().enumerate() {
+            let (dn, df) = self.dev.bands.get(i).copied().unwrap_or_default();
+            let (tn, tf) = self.test.bands.get(i).copied().unwrap_or_default();
+            let _ = writeln!(out, "| {label} | {dn} | {df:.3} | {tn} | {tf:.3} |");
+        }
+        let _ = write!(
+            out,
+            "
+`Article::is_probably_readable()` (a confidence of 0.5 or more) keeps {dk}
+dev pages, extracted with a mean F1 of {dkf:.3}, and turns down {dd}, with
+{ddf:.3} (test: {tk} pages at {tkf:.3}, {td} at {tdf:.3}). Ranking good
+extractions (F1 of 0.8 or more) above bad ones (below 0.5), the confidence
+has an AUC of {dauc:.3} on the dev split and {tauc:.3} on the test split.
+",
+            dk = self.dev.kept.0,
+            dkf = self.dev.kept.1,
+            dd = self.dev.dropped.0,
+            ddf = self.dev.dropped.1,
+            tk = self.test.kept.0,
+            tkf = self.test.kept.1,
+            td = self.test.dropped.0,
+            tdf = self.test.dropped.1,
+            dauc = self.dev.auc,
+            tauc = self.test.auc,
+        );
+        out.push_str(
+            "
+### Comments
+
+`Dom::comments()` returns a page's comments, replies and forum posts apart
+from its article, each with author, date, text and depth. `main_content()`
+leaves comment sections out (and on a forum thread often picks one post), so
+the text of the comments outside it is the rest of the discussion. WCXB's
+forum pages count the posts as main content and its article pages do not,
+so appending them is a gain on the first and a loss on the second:
+
+| Page type | Split | Pages | With comments | `main_content()` F1 | with `comments()` F1 |
+|---|---|---:|---:|---:|---:|
+",
+        );
+        for (i, page_type) in COMMENT_TYPES.iter().enumerate() {
+            for (split, report) in [("dev", &self.dev), ("test", &self.test)] {
+                let (n, with, main, both) = report.comments.get(i).copied().unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "| {page_type} | {split} | {n} | {with} | {main:.3} | {both:.3} |"
+                );
+            }
         }
         let _ = write!(
             out,

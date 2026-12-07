@@ -525,6 +525,31 @@ fn elements_hidden_by_attribute_or_inline_style_are_skipped() {
 }
 
 #[test]
+fn select_is_the_option_it_shows() {
+    // #107: not a paragraph per option.
+    assert_eq!(
+        md(
+            "<select><option>Afghanistan</option><option>Albania</option><option>Algeria</option></select>"
+        ),
+        "Afghanistan"
+    );
+    assert_eq!(
+        md("<p><b>Size</b><select><option>S<option selected>*M*</select></p><h2>Next</h2>"),
+        "**Size** \\*M\\*\n\n## Next"
+    );
+    assert_eq!(
+        md("<h3>Pick <select><option>one<option>two</select></h3>"),
+        "### Pick one"
+    );
+    assert_eq!(
+        md("<table><tr><th>Qty<tr><td><select><option>1<option>2</select></table>"),
+        "| Qty |\n| --- |\n| 1 |"
+    );
+    assert_eq!(md("<p>a<select hidden><option>x</select>b</p>"), "ab");
+    assert_eq!(md("<ul><li><select><option>x</select></ul>"), "- x");
+}
+
+#[test]
 fn hidden_elements_are_skipped() {
     assert_eq!(
         md("<head><title>T</title></head><p>a<script>x</script><style>s</style>b</p>"),
@@ -1162,4 +1187,288 @@ fn preserves_soft_hyphens_in_inline_code_and_escapes_across_removed_spans() {
         footer,
         "`re\u{ad}cord` ![reports](/im\u{ad}g) [1]\n\n### Links\n\n1. [`re\u{ad}cord` ![reports](/im\u{ad}g)](/x)"
     );
+}
+
+// --- style options (#191) -------------------------------------------------------
+//
+// Each style was also checked with a CommonMark parser (pulldown-cmark, outside
+// this repository): on the page fixtures, the corpus and 20,000 random soups,
+// bullets, fences, setext headings and wrapping render to the same HTML as the
+// default Markdown, except where the default Markdown itself misparses.
+
+mod style {
+    use domq::{HeadingStyle, MarkdownOptions, parse};
+
+    fn with(html: &str, opts: &MarkdownOptions) -> String {
+        parse(html).to_markdown_with(opts)
+    }
+
+    #[test]
+    fn defaults_are_to_markdown() {
+        let opts = MarkdownOptions::new();
+        for html in [
+            include_str!("pages/blog.html"),
+            include_str!("pages/docs.html"),
+            include_str!("pages/messy.html"),
+        ] {
+            let dom = parse(html);
+            assert_eq!(dom.to_markdown_with(&opts), dom.to_markdown());
+            for node in dom.nodes() {
+                assert_eq!(node.to_markdown_with(&opts), node.to_markdown());
+            }
+        }
+    }
+
+    #[test]
+    fn setext_headings() {
+        let opts = MarkdownOptions::new().heading_style(HeadingStyle::Setext);
+        assert_eq!(
+            with(
+                "<h1>One</h1><h2>Two <a href=/x>x</a></h2><h3>Three</h3><h6>Six</h6>",
+                &opts
+            ),
+            "One\n===\n\nTwo [x](/x)\n-----------\n\n### Three\n\n###### Six"
+        );
+        // The text starts a line: what would read as block syntax is escaped.
+        assert_eq!(
+            with(
+                "<h1>- note</h1><h2>&gt; quote</h2><h1>1. first</h1><h2>+</h2><h1>===</h1><h2>#</h2>",
+                &opts
+            ),
+            "\\- note\n=======\n\n\\> quote\n--------\n\n1\\. first\n=========\n\n\
+             \\+\n---\n\n\\===\n====\n\n\\#\n---"
+        );
+        // A `|` could make the underline a table's delimiter row: ATX.
+        assert_eq!(with("<h2>a | b</h2>", &opts), "## a | b");
+        // In containers, the underline is indented like the text.
+        assert_eq!(
+            with(
+                "<ul><li><h2>In a list</h2>text</ul><blockquote><h1>Q</h1></blockquote>",
+                &opts
+            ),
+            "- In a list\n  ---------\n\n  text\n\n> Q\n> ===",
+        );
+        // An empty heading is nothing, as in ATX.
+        assert_eq!(with("<h1></h1><p>x</p>", &opts), "x");
+        assert_eq!(with("<h1>é</h1>", &opts), "é\n===");
+    }
+
+    #[test]
+    fn bullets() {
+        let html = "<ul><li>a<ul><li>b</ul></ul><ul><li>c</ul><ol><li>d</ol>";
+        assert_eq!(
+            with(html, &MarkdownOptions::new()),
+            "- a\n  - b\n\n* c\n\n1. d"
+        );
+        assert_eq!(
+            with(html, &MarkdownOptions::new().bullet('*')),
+            "* a\n  * b\n\n- c\n\n1. d"
+        );
+        assert_eq!(
+            with(html, &MarkdownOptions::new().bullet('+')),
+            "+ a\n  + b\n\n- c\n\n1. d"
+        );
+        // Anything else is `-`.
+        assert_eq!(
+            with(html, &MarkdownOptions::new().bullet('x')),
+            with(html, &MarkdownOptions::new())
+        );
+        // A thematic break first in an item stays in the item.
+        assert_eq!(
+            with("<ul><li><hr>x</ul>", &MarkdownOptions::new().bullet('*')),
+            "* ---\n\n  x"
+        );
+    }
+
+    #[test]
+    fn emphasis() {
+        let opts = MarkdownOptions::new().emphasis('_');
+        assert_eq!(
+            with(
+                "<p><i>a</i> <b>b</b> <b><i>c</i></b> <b>d</b><b>e</b> x_y</p>",
+                &opts
+            ),
+            "_a_ __b__ ___c___ __de__ x_y"
+        );
+        // Text underscores are still escaped where they could mark emphasis.
+        assert_eq!(with("<p><i>_a_</i></p>", &opts), "_\\_a\\__");
+        assert_eq!(
+            with("<p><i>a</i></p>", &MarkdownOptions::new().emphasis('?')),
+            "*a*"
+        );
+    }
+
+    #[test]
+    fn fences() {
+        let opts = MarkdownOptions::new().fence('~');
+        assert_eq!(
+            with("<pre><code class=language-py>x = 1\n</code></pre>", &opts),
+            "~~~py\nx = 1\n~~~"
+        );
+        assert_eq!(
+            with("<pre>~~~~\n```</pre>", &opts),
+            "~~~~~\n~~~~\n```\n~~~~~"
+        );
+        // Code spans are always backticks.
+        assert_eq!(with("<p><code>a</code></p>", &opts), "`a`");
+        assert_eq!(
+            with("<pre>x</pre>", &MarkdownOptions::new().fence('"')),
+            "```\nx\n```"
+        );
+    }
+
+    #[test]
+    fn skip_tags() {
+        let opts = MarkdownOptions::new().skip_tags(["NAV", "aside", "figure"]);
+        assert_eq!(
+            with(
+                "<nav><a href=/>Home</a></nav><h1>T</h1><div>a<aside>ad</aside>b</div>\
+                 <figure><img src=x.png alt=x><figcaption>c</figcaption></figure>",
+                &opts
+            ),
+            "# T\n\nab"
+        );
+        // Skipping wins over keeping, and works inside code too.
+        let both = MarkdownOptions::new().skip_tags(["sup"]).keep_tags(["sup"]);
+        assert_eq!(
+            with("<p>x<sup>2</sup></p><pre>a<sup>b</sup></pre>", &both),
+            "x\n\n```\na\n```"
+        );
+    }
+
+    #[test]
+    fn keep_tags() {
+        let opts = MarkdownOptions::new().keep_tags(["sup", "kbd", "div", "iframe", "pre"]);
+        // Inline: in the line, line breaks as spaces.
+        assert_eq!(
+            with("<p>x<sup>2</sup> and <kbd>Ctrl\n+ C</kbd></p>", &opts),
+            "x<sup>2</sup> and <kbd>Ctrl + C</kbd>"
+        );
+        // A block: an HTML block of its own, without blank lines, under its
+        // container's prefixes.
+        assert_eq!(
+            with(
+                "<p>a</p><div class=x>\n\n<p>in</p>\n\n</div><blockquote><div>q\n\nr</div></blockquote>",
+                &opts
+            ),
+            "a\n\n<div class=\"x\">\n<p>in</p>\n</div>\n\n> <div>q\n> r</div>"
+        );
+        // Hidden by default but kept; hidden by an attribute is still hidden.
+        assert_eq!(
+            with("<iframe src=v></iframe><div hidden>no</div>", &opts),
+            "<iframe src=\"v\"></iframe>"
+        );
+        // A `<pre>` ends at its end tag, so it keeps its blank lines.
+        assert_eq!(with("<pre>a\n\nb</pre>", &opts), "<pre>a\n\nb</pre>");
+        // In a heading or a table cell: inline.
+        assert_eq!(
+            with(
+                "<h2>H<div>d</div></h2><table><tr><td><div>c|d</div></table>",
+                &opts
+            ),
+            "## H <div>d</div>\n\n| <div>c\\|d</div> |\n| --- |"
+        );
+        // Inside code, elements are its text.
+        assert_eq!(
+            with("<pre>a<sup>2</sup></pre>", &opts),
+            "<pre>a<sup>2</sup></pre>"
+        );
+        assert_eq!(with("<p><code>a<sup>2</sup></code></p>", &opts), "`a2`");
+    }
+
+    #[test]
+    fn wrap() {
+        let opts = MarkdownOptions::new().wrap(10);
+        assert_eq!(
+            with("<p>aaa bbb ccc ddd eee</p><p>f</p>", &opts),
+            "aaa bbb\nccc ddd\neee\n\nf"
+        );
+        // Continuation lines are escaped where a word would start a block.
+        assert_eq!(
+            with(
+                "<p>aaaaaaaaa - bbbbbbbbb 1. ccccccccc # ddddddddd &gt; eeeeeeeee ===</p>",
+                &opts
+            ),
+            "aaaaaaaaa\n\\-\nbbbbbbbbb\n1\\.\nccccccccc\n\\#\nddddddddd\n\\>\neeeeeeeee\n\\==="
+        );
+        // Markers stay with their words; a link's text is not broken; a long
+        // word has a line of its own.
+        assert_eq!(
+            with(
+                "<p>xx <b>bold words</b> <a href=/l>a long link text</a> https://example.com/long/path z</p>",
+                &opts
+            ),
+            "xx **bold\nwords** [a long link text](/l)\nhttps://example.com/long/path\nz"
+        );
+        // Lists and quotes count their indentation; a hard break restarts
+        // the count.
+        assert_eq!(
+            with(
+                "<ul><li>aaa bbb ccc</ul><blockquote>ddd eee fff</blockquote>",
+                &opts
+            ),
+            "- aaa bbb\n  ccc\n\n> ddd eee\n> fff"
+        );
+        assert_eq!(
+            with("<p>aaaaaaaa<br>bb cc dd ee</p>", &opts),
+            "aaaaaaaa\\\nbb cc dd\nee"
+        );
+        // Headings, tables and code are never wrapped.
+        let kept = "<h2>one two three four</h2><table><tr><td>one two three four</table>\
+                    <pre>one two three four</pre>";
+        assert_eq!(with(kept, &opts), parse(kept).to_markdown());
+        // 0 does not wrap.
+        assert_eq!(MarkdownOptions::new().wrap(0).wrap, None);
+    }
+
+    #[test]
+    fn wrap_with_link_styles_and_minimal() {
+        use domq::LinkStyle;
+        let html =
+            "<p>See the <a href=/a>first link</a> and the <a href=/b>second one</a> here.</p>";
+        let footer = MarkdownOptions::new()
+            .wrap(12)
+            .link_style(LinkStyle::Footer);
+        assert_eq!(
+            with(html, &footer),
+            "See the\nfirst link [1]\nand the\nsecond one [2]\nhere.\n\n### Links\n\n1. [first link](/a)\n2. [second one](/b)"
+        );
+        let llm = MarkdownOptions::llm().wrap(12);
+        assert_eq!(
+            with(
+                "<p>Read <a href='https://x.io'>https://x.io</a> now and then</p>",
+                &llm
+            ),
+            "Read\nhttps://x.io\nnow and then"
+        );
+    }
+
+    #[test]
+    fn chunks_use_atx_headings_and_backtick_fences() {
+        let opts = MarkdownOptions::new()
+            .heading_style(HeadingStyle::Setext)
+            .fence('~')
+            .bullet('+');
+        let dom = parse("<h1>Guide</h1><ul><li>a</ul><pre>x</pre>");
+        let chunks = dom.to_markdown_chunks_with(1000, &opts);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].heading_path, ["Guide"]);
+        assert_eq!(chunks[0].markdown, "# Guide\n\n+ a\n\n```\nx\n```");
+    }
+
+    #[test]
+    fn wrap_stays_linear() {
+        // One long paragraph, wrapped wide and narrow.
+        let html = format!("<p>{}</p>", "word ".repeat(200_000));
+        for width in [usize::MAX, 80, 1] {
+            let start = std::time::Instant::now();
+            let md = with(&html, &MarkdownOptions::new().wrap(width));
+            assert!(
+                start.elapsed().as_secs() < 5,
+                "{width}: {:?}",
+                start.elapsed()
+            );
+            assert_eq!(md.matches("word").count(), 200_000);
+        }
+    }
 }

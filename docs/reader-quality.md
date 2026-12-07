@@ -29,8 +29,8 @@ the share of pages extracted word for word.
 
 | Extractor | Version | F1 | Precision | Recall |
 |---|---|---:|---:|---:|
-| **domq `main_content()`** | this commit | **0.900 ± 0.009** | 0.827 ± 0.014 | 0.987 ± 0.006 |
-| domq, whole page `to_text()` | this commit | 0.685 | 0.522 | 0.993 |
+| **domq `main_content()`** | this commit | **0.900 ± 0.009** | 0.828 ± 0.014 | 0.987 ± 0.006 |
+| domq, whole page `to_text()` | this commit | 0.687 | 0.525 | 0.993 |
 | rs_trafilatura | 9261e08 | 0.970 | 0.951 | 0.990 |
 | go_trafilatura | ae7ea06 | 0.960 | 0.940 | 0.980 |
 | trafilatura (Python) | 2.0.0 | 0.958 | 0.938 | 0.978 |
@@ -64,8 +64,8 @@ on the dev set only; the test set is for reporting.
 
 | Extractor | Dev F1 | Dev precision | Dev recall | Test F1 |
 |---|---:|---:|---:|---:|
-| **domq `main_content()`** | **0.792** | 0.782 | 0.886 | **0.830** |
-| domq, whole page `to_text()` | 0.701 | | | 0.724 |
+| **domq `main_content()`** | **0.793** | 0.785 | 0.885 | **0.832** |
+| domq, whole page `to_text()` | 0.703 | | | 0.727 |
 | rs-trafilatura | 0.859 | 0.863 | 0.890 | 0.893 |
 | MinerU-HTML (0.6B model) | 0.827 | 0.845 | 0.840 | — |
 | Trafilatura | 0.791 | 0.852 | 0.793 | 0.833 |
@@ -78,26 +78,65 @@ on the dev set only; the test set is for reporting.
 | Readability | 0.675 | 0.685 | 0.713 | 0.726 |
 | Goose3 | 0.652 | 0.845 | 0.593 | — |
 
-domq's snippet checks: must include 77.5% (dev) / 84.3% (test), must
-exclude 19.9% (dev) / 20.4% (test). `main_content()` found no container
+domq's snippet checks: must include 77.4% (dev) / 84.3% (test), must
+exclude 19.8% (dev) / 20.1% (test). `main_content()` found no container
 on 23 dev and 5 test pages.
 
 ### By page type (dev)
 
 | Page type | Pages | domq F1 | domq whole page | rs-trafilatura | Trafilatura | dom-smoothie | Readability |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| article | 793 | 0.910 | 0.800 | 0.932 | 0.926 | 0.908 | 0.825 |
-| forum | 113 | 0.577 | 0.606 | 0.808 | 0.585 | 0.530 | 0.466 |
-| product | 119 | 0.523 | 0.401 | 0.641 | 0.567 | 0.502 | 0.407 |
-| collection | 117 | 0.600 | 0.462 | 0.716 | 0.553 | 0.504 | 0.445 |
-| listing | 99 | 0.632 | 0.598 | 0.707 | 0.589 | 0.596 | 0.496 |
-| documentation | 91 | 0.907 | 0.805 | 0.932 | 0.888 | 0.868 | 0.736 |
-| service | 165 | 0.733 | 0.676 | 0.844 | 0.763 | 0.714 | 0.604 |
+| article | 793 | 0.911 | 0.803 | 0.932 | 0.926 | 0.908 | 0.825 |
+| forum | 113 | 0.578 | 0.612 | 0.808 | 0.585 | 0.530 | 0.466 |
+| product | 119 | 0.527 | 0.405 | 0.641 | 0.567 | 0.502 | 0.407 |
+| collection | 117 | 0.604 | 0.466 | 0.716 | 0.553 | 0.504 | 0.445 |
+| listing | 99 | 0.627 | 0.595 | 0.707 | 0.589 | 0.596 | 0.496 |
+| documentation | 91 | 0.907 | 0.806 | 0.932 | 0.888 | 0.868 | 0.736 |
+| service | 165 | 0.737 | 0.681 | 0.844 | 0.763 | 0.714 | 0.604 |
+
+### Confidence
+
+`Dom::article()` (`domq --article`) scores how much each extraction looks
+like an article's body: `confidence`, 0 to 1, a heuristic over what
+`main_content()` measured (the content's length, its share of paragraphs,
+links and boilerplate, its share of the page). Its weights were chosen on
+the dev split. The pages by confidence band, with the mean F1 of their
+`main_content()` extraction:
+
+| Confidence | Dev pages | Dev F1 | Test pages | Test F1 |
+|---|---:|---:|---:|---:|
+| nothing to read (`None`) | 23 | 0.238 | 5 | 0.400 |
+| below 0.25 | 42 | 0.195 | 12 | 0.322 |
+| 0.25 to 0.5 | 96 | 0.509 | 38 | 0.530 |
+| 0.5 to 0.75 | 316 | 0.713 | 97 | 0.757 |
+| 0.75 and up | 1020 | 0.882 | 359 | 0.907 |
+
+`Article::is_probably_readable()` (a confidence of 0.5 or more) keeps 1336
+dev pages, extracted with a mean F1 of 0.842, and turns down 161, with
+0.388 (test: 456 pages at 0.875, 55 at 0.473). Ranking good
+extractions (F1 of 0.8 or more) above bad ones (below 0.5), the confidence
+has an AUC of 0.863 on the dev split and 0.896 on the test split.
+
+### Comments
+
+`Dom::comments()` returns a page's comments, replies and forum posts apart
+from its article, each with author, date, text and depth. `main_content()`
+leaves comment sections out (and on a forum thread often picks one post), so
+the text of the comments outside it is the rest of the discussion. WCXB's
+forum pages count the posts as main content and its article pages do not,
+so appending them is a gain on the first and a loss on the second:
+
+| Page type | Split | Pages | With comments | `main_content()` F1 | with `comments()` F1 |
+|---|---|---:|---:|---:|---:|
+| forum | dev | 113 | 75 | 0.578 | 0.676 |
+| forum | test | 51 | 33 | 0.696 | 0.806 |
+| article | dev | 793 | 47 | 0.911 | 0.905 |
+| article | test | 257 | 38 | 0.924 | 0.904 |
 
 ## Speed
 
 <!-- timing: not checked by CI -->
-Measured when this report was last written, on the machine that wrote it (extraction only, release build, single thread): AEB 0.4 ms/page, WCXB dev 0.8 ms/page, WCXB test 0.6 ms/page.
+Measured when this report was last written, on the machine that wrote it (extraction only, release build, single thread): AEB 0.3 ms/page, WCXB dev 0.6 ms/page, WCXB test 0.4 ms/page.
 <!-- /timing -->
 
 ## Reproduce

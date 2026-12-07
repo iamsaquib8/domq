@@ -77,6 +77,21 @@ pub(crate) fn is_cjk(c: char) -> bool {
     )
 }
 
+/// The number of words in `text`: runs between whitespace that hold a letter
+/// or a digit, where each CJK character counts as a word of its own, as word
+/// processors count them (the `word_count` of
+/// [`Metadata::to_markdown_document`](crate::Metadata) and of
+/// [`Article`](crate::Article)).
+pub(crate) fn word_count(text: &str) -> usize {
+    text.split(char::is_whitespace)
+        .map(|run| {
+            let cjk = run.chars().filter(|&c| is_cjk(c)).count();
+            let other = run.chars().any(|c| c.is_alphanumeric() && !is_cjk(c));
+            cjk + usize::from(other)
+        })
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

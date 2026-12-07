@@ -19,12 +19,34 @@ domq=./target/debug/domq
     "$domq" lint --help
     echo '```'
     echo
+    echo '## `domq diff`'
+    echo
+    echo '```text'
+    "$domq" diff --help
+    echo '```'
+    echo
+    echo '## `domq llms-txt`'
+    echo
+    echo 'See also [llms.txt for a docs site](cookbook/llms-txt.md).'
+    echo
+    echo '```text'
+    "$domq" llms-txt --help
+    echo '```'
+    echo
     echo '## `domq mcp`'
     echo
     echo 'See also [AI agents (MCP)](mcp.md).'
     echo
     echo '```text'
     "$domq" mcp --help
+    echo '```'
+    echo
+    echo '## `domq serve`'
+    echo
+    echo 'See also [AI agents (MCP)](mcp.md#over-http).'
+    echo
+    echo '```text'
+    "$domq" serve --help
     echo '```'
 } > book/src/cli.md.new
 mv book/src/cli.md.new book/src/cli.md

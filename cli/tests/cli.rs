@@ -246,6 +246,43 @@ fn base_rewrites_the_attribute_that_counts() {
 }
 
 #[test]
+fn base_covers_every_url_attribute() {
+    // The library's one list of URL attributes, beyond href/src/srcset.
+    let html = r#"<link rel=preload as=image imagesrcset="a.png 1x, b.png 2x"><svg><use xlink:href="s.svg#i"></use><image href="i.png"></image></svg><a href="x" ping="/p1 p2">x</a><table background="bg.png"><tr><td style="background:url(d.png)" data-src="lazy.png">c</td></tr></table><meta http-equiv=refresh content="0; url=next.html">"#;
+    assert_eq!(
+        ok(&["-b", "https://e.com/d/"], html),
+        r#"<link rel="preload" as="image" imagesrcset="https://e.com/d/a.png 1x, https://e.com/d/b.png 2x"><svg><use xlink:href="https://e.com/d/s.svg#i"></use><image href="https://e.com/d/i.png"></image></svg><a href="https://e.com/d/x" ping="https://e.com/p1 https://e.com/d/p2">x</a><table background="https://e.com/d/bg.png"><tr><td style="background:url(https://e.com/d/d.png)" data-src="https://e.com/d/lazy.png">c</td></tr></table><meta http-equiv="refresh" content="0; url=https://e.com/d/next.html">
+"#
+    );
+    // `-B` reads the same list.
+    let detected = r#"<base href="https://e.com/b/"><td background="bg.png"></td>"#;
+    assert_eq!(
+        ok(&["-B", "-a", "background", "td"], detected),
+        "https://e.com/b/bg.png\n"
+    );
+}
+
+#[test]
+fn strip_tracking_cleans_every_url() {
+    let html = r#"<a href="/x?id=1&amp;utm_source=a&amp;GCLID=2#t">a</a><img srcset="i.png?fbclid=1 1x, j.png 2x"><form action="/f?utm_medium=m"></form>"#;
+    assert_eq!(
+        ok(&["--strip-tracking"], html),
+        "<a href=\"/x?id=1#t\">a</a><img srcset=\"i.png 1x, j.png 2x\"><form action=\"/f\"></form>\n"
+    );
+    // After `-b`, and before the output: --links, -a, Markdown.
+    assert_eq!(
+        ok(
+            &["--strip-tracking", "-b", "https://e.com/", "--links"],
+            html
+        ),
+        "https://e.com/x?id=1#t\ta\n"
+    );
+    assert_eq!(ok(&["--strip-tracking", "-m"], html), "[a](/x?id=1#t)\n");
+    // Without the flag, URLs are kept as written.
+    assert!(ok(&["-a", "href", "a"], html).contains("utm_source=a"));
+}
+
+#[test]
 fn base_url_must_be_absolute() {
     for bad in ["/relative/", "not a url", "htps://", "https://"] {
         let (out, err, code) = domq(&["-b", bad, "-a", "href", "a"], "<a href=\"b\">B</a>");
@@ -327,6 +364,12 @@ fn markdown_options_reject_other_modes_in_either_order() {
         &["--markdown-links", "reference"],
         &["--markdown-images", "drop"],
         &["--markdown-drop-data-uris"],
+        &["--markdown-headings", "setext"],
+        &["--markdown-bullet", "star"],
+        &["--markdown-emphasis", "_"],
+        &["--markdown-fence", "tilde"],
+        &["--markdown-keep", "sup"],
+        &["--markdown-skip", "nav"],
         &["--frontmatter"],
         &["--llm"],
     ];
@@ -361,6 +404,12 @@ fn markdown_options_still_imply_markdown() {
         &["--markdown-links", "reference"],
         &["--markdown-images", "drop"],
         &["--markdown-drop-data-uris"],
+        &["--markdown-headings", "setext"],
+        &["--markdown-bullet", "star"],
+        &["--markdown-emphasis", "_"],
+        &["--markdown-fence", "tilde"],
+        &["--markdown-keep", "sup"],
+        &["--markdown-skip", "nav"],
         &["--frontmatter"],
         &["--llm"],
     ];
@@ -370,6 +419,117 @@ fn markdown_options_still_imply_markdown() {
         explicit.push("-m");
         assert_eq!(implied, ok(&explicit, PAGE), "{option:?}");
         assert_ne!(implied, ok(&[], PAGE), "{option:?}");
+    }
+}
+
+#[test]
+fn text_layout_flags() {
+    let html = "<p>one two three four five six</p>\
+                <table><tr><th>Name<th>Qty<tr><td>Apples<td>3</table>";
+    assert_eq!(
+        ok(&["-t", "--wrap", "10"], html),
+        "one two\nthree four\nfive six\n\nName\tQty\nApples\t3\n"
+    );
+    assert_eq!(
+        ok(&["--align-tables", "-t"], html),
+        "one two three four five six\n\nName    Qty\nApples  3\n"
+    );
+    // They imply -t, apply to each match, and --wrap 0 does not wrap.
+    assert_eq!(
+        ok(&["--wrap", "7", "--align-tables", "p, table"], html),
+        "one two\nthree\nfour\nfive\nsix\nName    Qty\nApples  3\n"
+    );
+    assert_eq!(ok(&["--wrap", "0"], html), ok(&["-t"], html));
+    for (args, expected) in [
+        (
+            &["--wrap", "-1"][..],
+            "--wrap must be a whole number of columns, not '-1'",
+        ),
+        (
+            &["-j", "--wrap", "9"],
+            "--wrap needs -t/--text or -m/--markdown (got --json)",
+        ),
+        (
+            &["--align-tables", "-j"],
+            "--align-tables needs -t/--text (got --json)",
+        ),
+        (
+            &["--links", "--align-tables"],
+            "--align-tables cannot be combined with --links",
+        ),
+        (
+            &["-a", "href", "--wrap", "9"],
+            "--wrap cannot be combined with --attribute",
+        ),
+    ] {
+        let err = usage_error(args, html);
+        assert!(err.contains(expected), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn markdown_style_flags() {
+    let html = "<nav>Menu</nav><h1>Title</h1><p><em>One</em> two three four five, x<sup>2</sup></p>\
+                <ul><li>a<li>b</ul><pre><code>code</code></pre>";
+    assert_eq!(
+        ok(
+            &[
+                "--markdown-headings",
+                "setext",
+                "--markdown-bullet",
+                "+",
+                "--markdown-emphasis",
+                "underscore",
+                "--markdown-fence",
+                "~",
+                "--markdown-skip",
+                "nav",
+                "--markdown-keep",
+                "SUP,kbd",
+                "--wrap",
+                "16",
+            ],
+            html,
+        ),
+        "Title\n=====\n\n_One_ two three\nfour five, x<sup>2</sup>\n\n+ a\n+ b\n\n~~~\ncode\n~~~\n"
+    );
+    // Repeated lists add up; --wrap shapes the chunks' Markdown too.
+    let chunks = ok(
+        &[
+            "--chunks",
+            "--markdown-skip",
+            "nav",
+            "--markdown-skip",
+            "pre,ul",
+            "--wrap",
+            "16",
+        ],
+        html,
+    );
+    assert!(
+        chunks.contains(r##""markdown":"# Title\n\n*One* two three\nfour five, x2""##),
+        "{chunks}"
+    );
+    for (args, expected) in [
+        (
+            &["--markdown-bullet", "x"][..],
+            "invalid --markdown-bullet: \"x\" (expected dash, star, plus)",
+        ),
+        (
+            &["--markdown-headings", "h1"],
+            "invalid --markdown-headings: \"h1\" (expected atx or setext)",
+        ),
+        (
+            &["--chunks", "--markdown-headings", "setext"],
+            "--markdown-headings cannot be combined with --chunks",
+        ),
+        (
+            &["--chunks", "--markdown-fence", "tilde"],
+            "--markdown-fence cannot be combined with --chunks",
+        ),
+    ] {
+        let err = usage_error(args, html);
+        assert!(err.contains(expected), "{args:?}: {err}");
     }
 }
 
@@ -1209,6 +1369,178 @@ fn main_applies_after_base_and_remove() {
     assert_eq!(ok(&["-r", "a", "--main", "-c", "a"], ARTICLE), "0\n");
 }
 
+// --- --article / --min-confidence --------------------------------------------
+
+/// A blog post long enough for reader mode to be confident about it.
+fn long_article() -> String {
+    format!(
+        r#"<html lang="en"><head><title>Arena trees | Field Notes</title>
+        <meta property="og:site_name" content="Field Notes"></head><body>
+        <nav><a href="/">Home</a> <a href="/blog">Blog</a></nav>
+        <article><h1>Arena trees</h1><p class="byline">By Maya Lindqvist</p>{}</article>
+        <footer><a href="/about">About</a></footer></body></html>"#,
+        "<p>An arena stores every node in one vector, and links them by index, so the \
+         whole tree is two allocations.</p>"
+            .repeat(12)
+    )
+}
+
+#[test]
+fn article_prints_reader_mode_as_json() {
+    let out = ok(&["--article"], &long_article());
+    assert!(out.ends_with("}\n") && out.lines().count() == 1, "{out}");
+    for field in [
+        r#""title":"Arena trees""#,
+        r#""byline":"Maya Lindqvist""#,
+        r#""published":null"#,
+        r#""lang":"en""#,
+        r#""site_name":"Field Notes""#,
+        r#""word_count":245,"reading_minutes":2"#,
+        r#""readable":true"#,
+        r#""reasons":["article-element"]"#,
+        r##""markdown":"# Arena trees\n\nBy Maya Lindqvist\n\nAn arena"##,
+    ] {
+        assert!(out.contains(field), "{field} in {out}");
+    }
+    // Page-level: `--main` changes nothing; markdown options shape it.
+    assert_eq!(ok(&["--article", "--main"], &long_article()), out);
+    let html =
+        "<article><p>See <a href=/docs>the docs</a> for more on arenas and trees.</p></article>";
+    let reference = ok(
+        &[
+            "--article",
+            "--markdown-links",
+            "reference",
+            "-b",
+            "https://e.com/",
+        ],
+        html,
+    );
+    assert!(
+        reference.contains(r#""markdown":"See [the docs][1] for more on arenas and trees.\n\n[1]: https://e.com/docs""#),
+        "{reference}"
+    );
+    let inline = ok(&["--article", "-b", "https://e.com/"], html);
+    assert!(
+        inline.contains("[the docs](https://e.com/docs)"),
+        "{inline}"
+    );
+}
+
+#[test]
+fn article_on_a_page_with_nothing_to_read() {
+    let nav = "<nav><a href=/>Home</a></nav>";
+    assert_eq!(
+        domq(&["--article"], nav),
+        ("null\n".into(), String::new(), 0)
+    );
+    assert_eq!(domq(&["--article", "--exit-status"], nav).2, 1);
+    // Several files: one object per file, with its name.
+    let dir = std::env::temp_dir().join(format!("domq-article-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.html"), dir.join("b.html"));
+    std::fs::write(&a, long_article()).unwrap();
+    std::fs::write(&b, nav).unwrap();
+    let out = ok(
+        &[
+            "--article",
+            "-f",
+            a.to_str().unwrap(),
+            "-f",
+            b.to_str().unwrap(),
+        ],
+        "",
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert!(lines[0].starts_with("{\"file\":") && lines[0].contains("\"title\":\"Arena trees\""));
+    assert!(lines[1].ends_with(",\"value\":null}"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn min_confidence_fails_doubtful_pages() {
+    // A listing: links and a cookie notice, not an article.
+    let listing = format!(
+        "<body><ul>{}</ul><p>We use cookies to improve your experience here.</p></body>",
+        "<li><a href=/p>A product name</a> <a href=/c>Add to cart</a></li>".repeat(30)
+    );
+    let (out, err, code) = domq(&["--main", "-t", "--min-confidence", "0.5"], &listing);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("Add to cart"),
+        "the output is still printed: {out}"
+    );
+    assert!(
+        err.starts_with("domq: <stdin>: reader mode's confidence 0.")
+            && err.contains("is below --min-confidence 0.5"),
+        "{err}"
+    );
+    let (_, _, code) = domq(&["--article", "--min-confidence", "0.5"], &listing);
+    assert_eq!(code, 1);
+    // A good article passes; so does a low bar.
+    assert_eq!(
+        domq(
+            &["--main", "-t", "--min-confidence", "0.5"],
+            &long_article()
+        )
+        .2,
+        0
+    );
+    assert_eq!(
+        domq(&["--main", "-t", "--min-confidence", "0"], &listing).2,
+        0
+    );
+    // Nothing to read is a confidence of 0.
+    let (_, err, code) = domq(
+        &["--main", "--min-confidence", "0.1"],
+        "<nav><a href=/>x</a></nav>",
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("confidence 0.00"), "{err}");
+}
+
+#[test]
+fn article_and_min_confidence_usage_errors() {
+    for (args, message) in [
+        (
+            &["--min-confidence", "0.5"][..],
+            "--min-confidence needs --main or --article",
+        ),
+        (
+            &["--main", "--min-confidence", "2"],
+            "--min-confidence must be a number from 0 to 1, not '2'",
+        ),
+        (
+            &["--main", "--min-confidence", "x"],
+            "--min-confidence must be a number from 0 to 1, not 'x'",
+        ),
+        (
+            &["--article", "p"],
+            "--article takes no SELECTOR (it reads the whole page)",
+        ),
+        (
+            &["--article", "--meta"],
+            "--meta and --article cannot be combined",
+        ),
+        (
+            &["--article", "-t"],
+            "--article cannot be combined with --text",
+        ),
+        (
+            &["--article", "--frontmatter"],
+            "--frontmatter cannot be combined with --article (its JSON has the metadata)",
+        ),
+    ] {
+        let (out, err, code) = domq(args, "<p>x</p>");
+        assert_eq!((out.as_str(), code), ("", 2), "{args:?}");
+        assert!(
+            err.starts_with(&format!("domq: {message}\n")),
+            "{args:?}: {err}"
+        );
+    }
+}
+
 // --- --links / --meta --------------------------------------------------------
 
 #[test]
@@ -1237,6 +1569,49 @@ fn links_output() {
     );
     assert!(usage_error(&["--links", "--meta"], PAGE).contains("cannot be combined"));
     assert!(usage_error(&["--links", "-m"], PAGE).contains("--markdown"));
+}
+
+#[test]
+fn links_by_region() {
+    let html = r#"<header><a href="/">Shop</a></header><nav><a href="/packs">Packs</a></nav>
+      <main><h1>Packs</h1>
+        <p>Daypacks and trekking packs, each tested for a season on real trails. Read the <a href="guide">fitting guide</a> first.</p>
+        <p>Every pack comes with a two-year warranty and free repairs for life.</p>
+        <ul class=pagination><li><a href="?page=2">2</a><li><a href="?page=2">Next ›</a></ul></main>
+      <footer><a href="/privacy">Privacy</a></footer>"#;
+    assert_eq!(
+        ok(&["--links", "--region", "content"], html),
+        "guide\tfitting guide\n"
+    );
+    assert_eq!(
+        ok(
+            &[
+                "--links",
+                "--region=pagination",
+                "-b",
+                "https://shop.example/packs",
+                "-j"
+            ],
+            html
+        ),
+        concat!(
+            r#"[{"url":"https://shop.example/packs?page=2","text":"2"},"#,
+            r#"{"url":"https://shop.example/packs?page=2","text":"Next ›"}]"#,
+            "\n"
+        )
+    );
+    assert_eq!(ok(&["--links", "--region", "Footer", "-c"], html), "1\n");
+    assert_eq!(ok(&["--links", "--region", "header", "main"], html), "");
+    assert_eq!(
+        ok(&["--links", "--region", "navigation"], html),
+        "/packs\tPacks\n"
+    );
+    assert!(usage_error(&["--region", "content"], html).contains("--region needs --links"));
+    assert!(
+        usage_error(&["--links", "--region", "body"], html).contains("invalid --region"),
+        "{}",
+        usage_error(&["--links", "--region", "body"], html)
+    );
 }
 
 #[test]
@@ -1340,6 +1715,123 @@ fn outline_output() {
     assert!(usage_error(&["--outline", "--links"], html).contains("cannot be combined"));
     assert!(usage_error(&["--outline", "-m"], html).contains("--markdown"));
     assert!(usage_error(&["--outline", "-a", "href"], html).contains("--attribute"));
+}
+
+#[test]
+fn forms_output() {
+    let html = r#"<base href="https://example.com/app/">
+      <form id=search action="find"><input type=search name=q aria-label="Search"></form>
+      <main><form action="/login" method=post>
+        <label>Email <input type=email name=email required></label>
+        <button formaction="sso">SSO</button>
+      </form>
+      <form><input name=note></form></main>"#;
+    let out = ok(&["--forms"], html);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3);
+    // Without --base or -B, actions print as written.
+    assert!(
+        lines[0].starts_with(r#"{"action":"find","method":"get","#),
+        "{out}"
+    );
+    assert_eq!(
+        lines[1],
+        concat!(
+            r#"{"action":"/login","method":"post","enctype":"application/x-www-form-urlencoded","id":null,"name":null,"#,
+            r#""fields":[{"name":"email","type":"email","label":"Email","value":"","required":true,"disabled":false,"readonly":false}],"#,
+            r#""submit_buttons":[{"name":null,"value":null,"label":"SSO","action":"sso","method":null,"disabled":false}]}"#
+        )
+    );
+    assert!(lines[2].starts_with(r#"{"action":"","#), "{out}");
+
+    // -B: the <base href>; an empty action is the page (--base) itself.
+    let based = ok(
+        &["--forms", "-B", "-b", "https://example.com/page", "main"],
+        html,
+    );
+    let lines: Vec<&str> = based.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(
+        lines[0].starts_with(r#"{"action":"https://example.com/login","#),
+        "{based}"
+    );
+    assert!(
+        lines[0].contains(r#""action":"https://example.com/app/sso""#),
+        "{based}"
+    );
+    assert!(
+        lines[1].starts_with(r#"{"action":"https://example.com/page","#),
+        "{based}"
+    );
+
+    assert_eq!(ok(&["--forms", "-c"], html), "3\n");
+    assert_eq!(ok(&["--forms", "-c", "#search"], html), "1\n");
+    assert_eq!(ok(&["--forms", "-1"], html).lines().count(), 1);
+    let array = ok(&["--forms", "-j"], html);
+    assert!(
+        array.starts_with("[{\"action\":") && array.ends_with("}]\n"),
+        "{array}"
+    );
+    assert_eq!(ok(&["--forms", "--jsonl"], html), out);
+    assert_eq!(ok(&["--forms"], "<input name=q>"), "");
+    let (_, _, code) = domq(&["--forms", "--exit-status"], "<input name=q>");
+    assert_eq!(code, 1);
+
+    assert!(usage_error(&["--forms", "--links"], html).contains("cannot be combined"));
+    assert!(usage_error(&["--forms", "-t"], html).contains("--text"));
+    assert!(usage_error(&["--forms", "-a", "action"], html).contains("--attribute"));
+}
+
+#[test]
+fn fingerprint_output() {
+    let article = "<article><h1>Arena trees</h1><p>An arena stores every node in one vector \
+        and links them by index, so traversal is cheap and removal is a flag. Nothing is \
+        reference-counted, and a whole tree is freed at once.</p></article>";
+    let page = format!("<nav><a href=/>Home</a></nav>{article}<footer>(c) 2026</footer>");
+    let out = ok(&["--fingerprint"], &page);
+    assert_eq!(out.len(), 17, "{out:?}");
+    assert!(
+        out.trim_end().chars().all(|c| c.is_ascii_hexdigit()),
+        "{out}"
+    );
+    // The navigation and footer do not count.
+    assert_eq!(ok(&["--fingerprint"], article), out);
+    assert_eq!(ok(&["--fingerprint", "-t"], article), out);
+    assert_eq!(
+        ok(&["--fingerprint", "-j"], &page),
+        format!("[\"{}\"]\n", out.trim_end())
+    );
+    assert_eq!(
+        ok(&["--fingerprint", "--jsonl"], &page),
+        format!("\"{}\"\n", out.trim_end())
+    );
+    // A SELECTOR: one per match, of its text.
+    let two = "<p>first paragraph here</p><p>second one is different</p>";
+    assert_eq!(ok(&["--fingerprint", "p"], two).lines().count(), 2);
+    assert_eq!(ok(&["--fingerprint", "-c", "p"], two), "2\n");
+    assert_eq!(ok(&["--fingerprint", "-1", "p"], two).lines().count(), 1);
+    assert_eq!(ok(&["--fingerprint", "h1"], two), "");
+    // No words at all: zero.
+    assert_eq!(ok(&["--fingerprint"], ""), "0000000000000000\n");
+    assert!(usage_error(&["--fingerprint", "--links"], &page).contains("cannot be combined"));
+    assert!(usage_error(&["--fingerprint", "-m"], &page).contains("--markdown"));
+}
+
+#[test]
+fn forms_of_several_files() {
+    let dir = scratch("forms");
+    let a = dir.join("a.html");
+    let b = dir.join("b.html");
+    std::fs::write(&a, "<form action=/a><input name=x></form>").expect("write");
+    std::fs::write(&b, "<p>no form</p>").expect("write");
+    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+    let out = ok(&["--forms", "-f", &a, "-f", &b], "");
+    assert!(
+        out.starts_with(&format!("{{\"file\":{},\"action\":\"/a\"", json(&a))),
+        "{out}"
+    );
+    assert_eq!(out.lines().count(), 1);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 // --- encoding ----------------------------------------------------------------
@@ -1554,7 +2046,7 @@ fn closed_stderr_pipe_does_not_panic_on_usage_error() {
 const LINTED: &str = "<h1 id=top>Shop</h1>
 <ul><li>a<li>b</ul>
 <h3 id=top>Deals</h3>
-<a href=/cart><img src=cart.png></a>
+<a href=/cart><img src=cart.png width=32 height=32></a>
 <button></button>
 <p>ok</p></div>
 ";
@@ -1593,14 +2085,14 @@ fn lint_quiet_and_notes() {
 #[test]
 fn lint_clean_input() {
     let html = "<!doctype html><html lang=en><head><title>x</title></head>\
-                <body><h1>Hi</h1><img src=a.png alt=''><a href=/>Home</a></body></html>";
+                <body><h1>Hi</h1><img src=a.png alt='' width=9 height=9><a href=/>Home</a></body></html>";
     let (out, err, code) = domq(&["lint"], html);
     assert_eq!((out.as_str(), err.as_str(), code), ("", "", 0));
 }
 
 #[test]
 fn lint_json() {
-    let (out, _, code) = domq(&["lint", "--format=json"], "<div>\n<img>");
+    let (out, _, code) = domq(&["lint", "--format=json"], "<div>\n<img width=1 height=1>");
     assert_eq!(code, 1);
     assert_eq!(
         out,
@@ -1622,7 +2114,7 @@ fn lint_files() {
     let bad = dir.join("bad.html");
     std::fs::write(&good, "<p>fine</p>").expect("write");
     // Windows-1252: columns count characters of the decoded text.
-    std::fs::write(&bad, b"<p>caf\xe9</p><img>").expect("write");
+    std::fs::write(&bad, b"<p>caf\xe9</p><img width=1 height=1>").expect("write");
     let (good, bad) = (good.to_str().expect("path"), bad.to_str().expect("path"));
     let missing = dir.join("missing.html");
     let missing = missing.to_str().expect("path");
@@ -1642,7 +2134,7 @@ fn lint_files() {
     assert!(err.contains("missing.html"), "{err}");
     assert!(out.contains("[img-alt]"), "{out}");
     // `-` is stdin.
-    let (out, _, _) = domq(&["lint", "-"], "<img>");
+    let (out, _, _) = domq(&["lint", "-"], "<img width=1 height=1>");
     assert!(out.starts_with("<stdin>:1:1: error:"), "{out}");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1651,7 +2143,7 @@ fn lint_files() {
 fn lint_sarif() {
     let dir = std::env::temp_dir().join(format!("domq-lint-sarif-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("site")).expect("mkdir");
-    std::fs::write(dir.join("site/a.html"), "<p>ok\n  <img>").expect("write");
+    std::fs::write(dir.join("site/a.html"), "<p>ok\n  <img width=1 height=1>").expect("write");
     let out = Command::new(env!("CARGO_BIN_EXE_domq"))
         .args([
             "lint",
@@ -1684,10 +2176,10 @@ fn lint_sarif() {
             r#""message":{"text":"<img> has no alt attribute (use alt=\"\" for a decorative image)"},"#,
             r#""locations":[{"physicalLocation":{"artifactLocation":{"uri":"site/a.html"},"#,
             r#""region":{"startLine":2,"startColumn":3}}}]},"#,
-            r#"{"ruleId":"implicitly-closed","ruleIndex":17,"level":"error","#,
+            r#"{"ruleId":"implicitly-closed","ruleIndex":28,"level":"error","#,
             r#""message":{"text":"<p> implicitly closed by the end of input"},"#,
             r#""locations":[{"physicalLocation":{"artifactLocation":{"uri":"site/a.html"},"#,
-            r#""region":{"startLine":2,"startColumn":8}}}]}]}]}"#,
+            r#""region":{"startLine":2,"startColumn":25}}}]}]}]}"#,
             "\n"
         )),
         "{stdout}"
@@ -1705,7 +2197,7 @@ fn lint_directories_and_globs() {
     let dir = std::env::temp_dir().join(format!("domq-lint-dirs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for (file, html) in [
-        ("index.html", "<img>"),
+        ("index.html", "<img width=1 height=1>"),
         ("docs/b.html", "<a href=/></a>"),
         ("docs/a.htm", "<button></button>"),
         ("docs/notes.md", "<img>"),
@@ -1737,7 +2229,7 @@ fn lint_directories_and_globs() {
     );
     // A pattern that matches nothing: exit 2, the other inputs still checked.
     let pattern = format!("{d}{sep}**{sep}*.xml");
-    let (out, err, code) = domq(&["lint", &pattern, "-"], "<img>");
+    let (out, err, code) = domq(&["lint", &pattern, "-"], "<img width=1 height=1>");
     assert_eq!(code, 2);
     assert!(
         err.contains(&format!("domq: no files match '{pattern}'")),
@@ -1789,6 +2281,305 @@ fn lint_missing_id_references() {
     let html = "<a href=#main>Skip</a><label for=q>Search</label><input id=q>\
                 <main id=main><button aria-labelledby=t></button><h1 id=t>Go</h1></main>";
     assert_eq!(domq(&["lint"], html), (String::new(), String::new(), 0));
+}
+
+#[test]
+fn lint_document_form_and_aria_rules() {
+    let html = "<!doctype html>\n<html><head></head><body>\n\
+                <form><input name=q><button>Go</button></form>\n\
+                <a href=/><button type=button>x</button></a><iframe src=/map></iframe>\n\
+                <div role=buton tabindex=2 aria-labeledby=t>t</div><center>c</center>\n\
+                <img src=a.png alt=''><a href=https://example.com/ target=_blank>e</a>\n\
+                <table><tr><td>1<td>2<tr><td>3<td>4</table>";
+    let (out, err, code) = domq(&["lint", "-q"], html);
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "<stdin>:2:1: error: <html> has no lang attribute [html-lang]
+<stdin>:2:7: error: document has no <title> [missing-title]
+<stdin>:3:7: error: <input> has no label [form-label]
+<stdin>:4:11: error: <button> is inside another interactive element (<a> at 4:1) [nested-interactive]
+<stdin>:4:45: error: <iframe> has no title [iframe-title]
+<stdin>:5:1: error: role \"buton\" is not an ARIA role (did you mean \"button\"?) [invalid-role]
+<stdin>:5:1: error: aria-labeledby is not an ARIA attribute (did you mean aria-labelledby?) [invalid-aria-attr]
+<stdin>:5:1: warning: tabindex=2 moves this element ahead in the focus order (use 0 or -1) [positive-tabindex]
+<stdin>:5:52: warning: <center> is obsolete: use CSS [deprecated-element]
+<stdin>:7:1: warning: <table> of 2 rows and 2 columns has no header cells (<th>); a layout table takes role=presentation [table-header]
+"
+    );
+    assert_eq!(err, "7 errors, 3 warnings in 1 file\n");
+    // The notes, and --allow / --deny on the new rules.
+    let (out, _, code) = domq(
+        &[
+            "lint",
+            "--allow=html-lang,missing-title,form-label,nested-interactive,iframe-title",
+            "--allow=invalid-role,invalid-aria-attr,positive-tabindex,deprecated-element",
+            "--allow=table-header,implicitly-closed",
+            "--deny=target-blank",
+        ],
+        html,
+    );
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "<stdin>:3:21: note: <button> in a form has no type, so it submits the form (add type=submit or type=button) [button-type]
+<stdin>:6:1: note: <img> has no width and height, so the page shifts when it loads [img-dimensions]
+<stdin>:6:23: error: target=_blank without rel=noopener: in older browsers the page it opens can navigate this one [target-blank]
+"
+    );
+    // SARIF lists every rule, the new ones too.
+    let (out, _, _) = domq(&["lint", "--format=sarif"], "<p>ok</p>");
+    for rule in [
+        "html-lang",
+        "missing-title",
+        "form-label",
+        "iframe-title",
+        "nested-interactive",
+        "invalid-role",
+        "invalid-aria-attr",
+        "positive-tabindex",
+        "table-header",
+        "deprecated-element",
+        "img-dimensions",
+        "button-type",
+        "target-blank",
+    ] {
+        assert!(out.contains(&format!(r#"{{"id":"{rule}","#)), "{rule}");
+    }
+}
+
+/// `domq` with `args` and `stdin`, run in `dir`.
+fn domq_in(dir: &std::path::Path, args: &[&str], stdin: &str) -> (String, String, i32) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_domq"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn domq");
+    if let Err(e) = child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+    {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "write stdin: {e}");
+    }
+    let out = child.wait_with_output().expect("wait");
+    (
+        String::from_utf8(out.stdout).expect("utf8 stdout"),
+        String::from_utf8(out.stderr).expect("utf8 stderr"),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+#[test]
+fn lint_inline_suppressions() {
+    let html = "<!-- domq-disable-next-line img-alt -- the CMS writes these -->\n\
+                <img src=a.png width=1 height=1>\n\
+                <!-- domq-disable empty-link, heading-order -->\n\
+                <a href=/></a><h1>a</h1><h3>b</h3>\n\
+                <!-- domq-enable -->\n\
+                <a href=/x></a>\n\
+                <!-- domq-disable-next-line empty-button -->\n\
+                <p>x</p>";
+    let (out, err, code) = domq(&["lint"], html);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        out,
+        "<stdin>:6:1: error: <a> link has no text or accessible name [empty-link]
+<stdin>:7:1: note: domq-disable-next-line empty-button suppresses nothing [unused-suppression]
+"
+    );
+    // Unused suppressions are notes: -q hides them, --allow turns them off,
+    // --deny makes them fail the run.
+    let html = "<!-- domq-disable img-alts -->\n<p>x</p>";
+    let (out, _, code) = domq(&["lint"], html);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "<stdin>:1:1: note: domq-disable names unknown rule \"img-alts\" (did you mean \"img-alt\"?) [unused-suppression]\n",
+            0
+        )
+    );
+    assert_eq!(domq(&["lint", "-q"], html).0, "");
+    assert_eq!(domq(&["lint", "--allow=unused-suppression"], html).0, "");
+    assert_eq!(domq(&["lint", "--deny=unused-suppression"], html).2, 1);
+    // --deny cannot bring a suppressed finding back.
+    let (out, _, code) = domq(
+        &["lint", "--deny", "img-alt"],
+        "<!-- domq-disable-next-line img-alt -->\n<img src=a width=1 height=1>",
+    );
+    assert_eq!((out.as_str(), code), ("", 0));
+}
+
+#[test]
+fn lint_config_file() {
+    let dir = std::env::temp_dir().join(format!("domq-lint-config-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let sub = dir.join("site").join("docs");
+    std::fs::create_dir_all(&sub).expect("mkdir");
+    std::fs::write(
+        dir.join(".domqlint"),
+        "# levels for this site\nheading-order = error   # strict\nimg-alt = warning\n\
+         img-dimensions = off\n",
+    )
+    .expect("write");
+    let html = "<h1>a</h1><h3>b</h3><img src=a>";
+    let strict = "<stdin>:1:11: error: heading level skipped: <h3> after <h1> [heading-order]
+<stdin>:1:21: warning: <img> has no alt attribute (use alt=\"\" for a decorative image) [img-alt]
+";
+    // Found in the current directory, or the nearest parent with one.
+    for cwd in [&dir, &sub] {
+        let (out, err, code) = domq_in(cwd, &["lint"], html);
+        assert_eq!((out.as_str(), code), (strict, 1), "{err}");
+        assert_eq!(err, "1 error, 1 warning, 0 notes in 1 file\n");
+    }
+    // --allow / --deny override it.
+    let (out, _, _) = domq_in(
+        &sub,
+        &["lint", "--allow=heading-order", "--deny", "img-alt"],
+        html,
+    );
+    assert_eq!(
+        out,
+        "<stdin>:1:21: error: <img> has no alt attribute (use alt=\"\" for a decorative image) [img-alt]\n"
+    );
+    // --no-config: the default levels.
+    let (out, _, _) = domq_in(&sub, &["lint", "--no-config"], html);
+    assert!(
+        out.contains("warning: heading level skipped")
+            && out.contains("error: <img> has no alt")
+            && out.contains("[img-dimensions]"),
+        "{out}"
+    );
+    // --config names another file, relative to the current directory.
+    std::fs::write(
+        sub.join("ci.domqlint"),
+        "img-alt = off\nimg-dimensions = off\n",
+    )
+    .expect("write");
+    let (out, _, code) = domq_in(&sub, &["lint", "--config", "ci.domqlint"], html);
+    assert_eq!(
+        (out.as_str(), code),
+        (
+            "<stdin>:1:11: warning: heading level skipped: <h3> after <h1> [heading-order]\n",
+            1
+        )
+    );
+    // A bad file is a usage error: exit 2, nothing checked.
+    std::fs::write(sub.join(".domqlint"), "img-alt = off\nimg-alts = off\n").expect("write");
+    let (out, err, code) = domq_in(&sub, &["lint"], html);
+    assert_eq!(
+        (out.as_str(), err.as_str(), code),
+        (
+            "",
+            "domq: .domqlint:2: unknown lint rule 'img-alts' (did you mean 'img-alt'?)\n",
+            2
+        )
+    );
+    let (_, err, code) = domq_in(&sub, &["lint", "--config", "missing.domqlint"], html);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("domq: reading missing.domqlint: "), "{err}");
+    let err = usage_error(&["lint", "--config=a", "--no-config"], "");
+    assert!(err.contains("cannot be combined"), "{err}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn lint_links_in_a_static_site() {
+    let dir = std::env::temp_dir().join(format!("domq-lint-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let page = |title: &str, body: &str| {
+        format!("<!doctype html><html lang=en><title>{title}</title>{body}</html>")
+    };
+    for (file, content) in [
+        ("public/css/site.css", "x".to_string()),
+        ("public/img/logo one.png", "x".to_string()),
+        ("public/img/a.png", "x".to_string()),
+        ("public/about.html", page("About", "")),
+        (
+            "public/guide.html",
+            page(
+                "Guide",
+                "<h1 id=install>I</h1><a name=old></a><h2 id=café>C</h2>",
+            ),
+        ),
+        (
+            "public/docs/index.html",
+            page(
+                "Docs",
+                "<a href=../index.html>h</a><a href=./>s</a><a href=../guide#old>g</a>",
+            ),
+        ),
+        (
+            "public/index.html",
+            page(
+                "Home",
+                "\n<link rel=stylesheet href=/css/site.css><link rel=stylesheet href=/css/gone.css>\
+                 \n<a href=about>a</a><a href=docs/>d</a><a href=docs>d</a><a href=blog/>b</a>\
+                 \n<img src='img/logo%20one.png' alt=''><img src=img/nope.png alt=''>\
+                 \n<img srcset='img/a.png 1x, img/gone@2x.png 2x' src=img/a.png alt=''>\
+                 \n<a href='guide.html?x=1#install'>g</a><a href=guide.html#nope>g</a>\
+                 <a href='guide#caf%C3%A9'>g</a>\
+                 \n<a href=https://example.com/>x</a><a href=mailto:a@b.c>m</a><a href=#top>t</a>\
+                 <a href='{{ url }}'>t</a><a href=?page=2>p</a><a href=/../../about.html>a</a>\
+                 \n<a href=missing>m</a>\
+                 \n<!-- domq-disable-next-line broken-link -->\n<a href=also-missing.html>m</a>",
+            ),
+        ),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, content).expect("write");
+    }
+    let sep = std::path::MAIN_SEPARATOR;
+    let p = |path: &str| path.replace('/', &sep.to_string());
+    let relative = format!(
+        "{index}:3:57: error: href=\"blog/\" is a broken link (no {blog}) [broken-link]
+{index}:4:38: error: src=\"img/nope.png\" is a broken link (no {nope}) [broken-link]
+{index}:5:1: error: srcset=\"img/gone@2x.png\" is a broken link (no {gone}) [broken-link]
+{index}:6:39: warning: link to \"guide.html#nope\" has no target ({guide} has no such id or <a name>) [missing-anchor]
+{index}:8:1: error: href=\"missing\" is a broken link (no {missing} or {missing}.html) [broken-link]
+",
+        index = p("public/index.html"),
+        blog = p("public/blog/index.html"),
+        nope = p("public/img/nope.png"),
+        gone = p("public/img/gone@2x.png"),
+        guide = p("public/guide.html"),
+        missing = p("public/missing"),
+    );
+    // Without --root, paths starting with / are not checked.
+    let (out, err, code) = domq_in(&dir, &["lint", "-q", "public"], "");
+    assert_eq!((out.as_str(), code), (relative.as_str(), 1), "{err}");
+    // With it, they are (and `..` stops at the root).
+    let (out, _, _) = domq_in(&dir, &["lint", "-q", "--root", "public", "public"], "");
+    assert_eq!(
+        out,
+        format!(
+            "{}:2:41: error: href=\"/css/gone.css\" is a broken link (no {}) [broken-link]\n{relative}",
+            p("public/index.html"),
+            p("public/css/gone.css")
+        )
+    );
+    // A rule like the others: --allow turns it off; stdin has no links to
+    // check; a --root that is no directory is a usage error.
+    let (out, _, code) = domq_in(
+        &dir,
+        &["lint", "-q", "--allow=broken-link,missing-anchor", "public"],
+        "",
+    );
+    assert_eq!((out.as_str(), code), ("", 0));
+    let html = std::fs::read_to_string(dir.join("public/index.html")).expect("read");
+    let (out, _, code) = domq_in(&dir, &["lint", "-q"], &html);
+    assert_eq!((out.as_str(), code), ("", 0));
+    let (_, err, code) = domq_in(&dir, &["lint", "--root", "nope", "public"], "");
+    assert_eq!(
+        (err.as_str(), code),
+        ("domq: --root: no directory 'nope'\n", 2)
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -1871,11 +2662,17 @@ fn lint_summary() {
     // JSON keeps stdout machine-readable, and stderr quiet unless asked.
     let (out, err, _) = domq(&["lint", "--format=json"], LINTED);
     assert!(out.starts_with('[') && err.is_empty(), "{err}");
-    let (out, err, _) = domq(&["lint", "--format=json", "--summary"], "<img>");
+    let (out, err, _) = domq(
+        &["lint", "--format=json", "--summary"],
+        "<img width=1 height=1>",
+    );
     assert!(out.starts_with('['), "{out}");
     assert_eq!(err, "1 error, 0 warnings, 0 notes in 1 file\n");
     // Unreadable files are counted.
-    let (_, err, code) = domq(&["lint", "no-such-file.html", "-"], "<img>");
+    let (_, err, code) = domq(
+        &["lint", "no-such-file.html", "-"],
+        "<img width=1 height=1>",
+    );
     assert_eq!(code, 2);
     assert!(
         err.ends_with("1 error, 0 warnings, 0 notes in 1 file; 1 input could not be checked\n"),
@@ -2009,7 +2806,7 @@ fn chunks_for_rag() {
             json(page)
         );
         let response = ok(&["mcp"], &(request + "\n"));
-        let expected = format!("\"structuredContent\":{{\"chunks\":{}}}", array.trim_end());
+        let expected = format!("\"next_cursor\":null,\"chunks\":{}}}", array.trim_end());
         assert!(
             response.contains(&expected),
             "{cli:?}:\n{response}\n{expected}"
@@ -2023,7 +2820,7 @@ fn mcp_help_and_usage() {
     let (_, err, code) = domq(&["mcp", "--port", "1"], "");
     assert_eq!(code, 2);
     assert!(
-        err.contains("domq mcp takes no options") && err.contains("domq mcp --help"),
+        err.contains("unknown mcp option '--port'") && err.contains("domq mcp --help"),
         "{err}"
     );
     // An element named <mcp> is still reachable.
@@ -2038,7 +2835,14 @@ fn book_cli_page_matches_help() {
     let Ok(page) = std::fs::read_to_string(path) else {
         return;
     };
-    for args in [&["--help"][..], &["lint", "--help"], &["mcp", "--help"]] {
+    for args in [
+        &["--help"][..],
+        &["lint", "--help"],
+        &["diff", "--help"],
+        &["llms-txt", "--help"],
+        &["mcp", "--help"],
+        &["serve", "--help"],
+    ] {
         let help = ok(args, "");
         assert!(
             page.contains(&help),
@@ -2046,6 +2850,451 @@ fn book_cli_page_matches_help() {
             args.join(" ")
         );
     }
+}
+
+// --- domq diff ---------------------------------------------------------------
+
+/// Write `files` (name, contents) into a fresh scratch directory.
+fn files_in(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = scratch(name);
+    for (file, contents) in files {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, contents).expect("write");
+    }
+    dir
+}
+
+const BEFORE: &str = "<!doctype html>
+<html>
+<head><title>Shop</title></head>
+<body>
+  <main>
+    <h1>Hello</h1>
+    <p class=\"intro big\" id=lead>Welcome  to the shop.</p>
+    <ul>
+      <li>Tea</li>
+      <li>Coffee</li>
+    </ul>
+  </main>
+  <footer><p>(c) 2025</p></footer>
+</body>
+</html>
+";
+
+/// The same page re-rendered: other indentation, attribute and class
+/// order, a comment, and three real changes.
+const AFTER: &str = "<!doctype html>
+<html><head><title>Shop</title></head><body>
+<!-- rendered at 12:00 -->
+<main>
+<h1>Hello, world</h1>
+<p id=\"lead\" class=\"big intro\">Welcome to the shop.</p>
+<ul><li>Tea</li><li>Coffee</li><li>Cocoa</li></ul>
+</main>
+<footer><p>(c) 2026</p></footer>
+</body></html>
+";
+
+#[test]
+fn diff_reports_structural_changes() {
+    let dir = files_in("diff", &[("a.html", BEFORE), ("b.html", AFTER)]);
+    let (a, b) = (dir.join("a.html"), dir.join("b.html"));
+    let (a, b) = (a.to_str().expect("utf-8"), b.to_str().expect("utf-8"));
+    let (out, err, code) = domq(&["diff", a, b], "");
+    assert_eq!((code, err.as_str()), (1, ""));
+    assert_eq!(
+        out,
+        format!(
+            "--- {a}\n+++ {b}\n\
+             @@ -6 +5 @@ body > main > h1: text\n- Hello\n+ Hello, world\n\
+             @@ +7 @@ body > main > ul > li:nth-of-type(3): added\n+ <li>Cocoa</li>\n\
+             @@ -13 +9 @@ body > footer > p: text\n- (c) 2025\n+ (c) 2026\n"
+        )
+    );
+    // The same document, however it is formatted, is no change.
+    let (out, _, code) = domq(&["diff", a, a], "");
+    assert_eq!((out.as_str(), code), ("", 0));
+    // stdin is '-'.
+    let (out, _, code) = domq(&["diff", "-q", a, "-"], AFTER);
+    assert_eq!((out, code), (format!("Files {a} and <stdin> differ\n"), 1));
+    assert_eq!(domq(&["diff", "--brief", "-", b], AFTER).2, 0);
+    // Comments count with --comments.
+    assert_eq!(
+        domq(
+            &["diff", "--comments", "-", b],
+            &AFTER.replace("12:00", "13:00")
+        )
+        .0,
+        format!(
+            "--- <stdin>\n+++ {b}\n@@ -3 +3 @@ body: comment\n- rendered at 13:00\n+ rendered at 12:00\n"
+        )
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn diff_json_and_attributes() {
+    let a = "<p class=a hidden>x</p><img src=a.png>";
+    let dir = files_in("diff-json", &[("a.html", a)]);
+    let path = dir.join("a.html");
+    let path = path.to_str().expect("utf-8");
+    let (out, _, code) = domq(&["diff", "--json", path, "-"], "<p class=b title=t>x</p>");
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        "[{\"change\":\"attribute\",\"path\":\"p\",\"line_a\":1,\"line_b\":1,\"name\":\"class\",\"old\":\"a\",\"new\":\"b\"},\
+         {\"change\":\"attribute\",\"path\":\"p\",\"line_a\":1,\"line_b\":1,\"name\":\"hidden\",\"old\":\"\",\"new\":null},\
+         {\"change\":\"attribute\",\"path\":\"p\",\"line_a\":1,\"line_b\":1,\"name\":\"title\",\"old\":null,\"new\":\"t\"},\
+         {\"change\":\"removed\",\"path\":\"img\",\"line_a\":1,\"line_b\":null,\"html\":\"<img src=\\\"a.png\\\">\"}]\n"
+    );
+    let (out, _, code) = domq(&["diff", "-j", path, "-"], a);
+    assert_eq!((out.as_str(), code), ("[]\n", 0));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn diff_usage_and_read_errors() {
+    for (args, message) in [
+        (
+            &["diff", "a.html"][..],
+            "domq diff compares two documents, A and B (got 1)",
+        ),
+        (
+            &["diff", "-", "-"],
+            "only one of A and B can be '-' (stdin)",
+        ),
+        (
+            &["diff", "--colour", "a", "b"],
+            "unknown diff option '--colour'",
+        ),
+    ] {
+        let (_, err, code) = domq(args, "");
+        assert_eq!(code, 2, "{args:?}");
+        assert!(
+            err.contains(message) && err.contains("domq diff --help"),
+            "{err}"
+        );
+    }
+    let (out, err, code) = domq(&["diff", "/no/such/a.html", "-"], "<p>x</p>");
+    assert_eq!((out.as_str(), code), ("", 2));
+    assert!(err.starts_with("domq: reading /no/such/a.html:"), "{err}");
+}
+
+// --- domq llms-txt -----------------------------------------------------------
+
+/// A page of a Docusaurus build (classic theme, simplified).
+fn docusaurus_page(title: &str, description: Option<&str>, body: &str, head: &str) -> String {
+    let description = description
+        .map(|d| format!("<meta name=\"description\" content=\"{d}\">"))
+        .unwrap_or_default();
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title>\
+         {description}{head}<meta property=\"og:title\" content=\"{title}\"></head>\
+         <body><div id=\"__docusaurus\"><nav class=\"navbar\"><a href=\"/\">My Site</a> \
+         <a href=\"/docs/intro/\">Docs</a> <a href=\"/blog/\">Blog</a></nav>\
+         <div class=\"main-wrapper\"><aside class=\"theme-doc-sidebar-container\"><ul>\
+         <li><a href=\"/docs/intro/\">Intro</a></li></ul></aside>\
+         <main class=\"docMainContainer\"><article><div class=\"theme-doc-markdown markdown\">{body}\
+         </div></article></main></div><footer class=\"footer\">Copyright 2026 My Site.</footer>\
+         </div></body></html>"
+    )
+}
+
+/// A page of an MkDocs build (default theme, simplified).
+fn mkdocs_page(title: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"description\" content=\"Project documentation with Markdown.\">\
+         <title>{title}</title></head><body><div class=\"navbar\"><a class=\"navbar-brand\" \
+         href=\"..\">MkDocs</a><ul class=\"nav\"><li><a href=\"..\">Home</a></li>\
+         <li><a href=\"../user-guide/writing-your-docs/\">Writing</a></li></ul></div>\
+         <div class=\"container\"><div class=\"col-md-3\"><div class=\"bs-sidebar\">\
+         <ul><li><a href=\"#\">Contents</a></li></ul></div></div>\
+         <div class=\"col-md-9\" role=\"main\">{body}</div></div>\
+         <footer><p>Documentation built with MkDocs.</p></footer></body></html>"
+    )
+}
+
+/// Check `text` against the llms.txt format: an H1, an optional
+/// blockquote, then H2 sections of `- [name](url)` or `- [name](url): notes`
+/// list items. Returns the (section, name, url) entries.
+fn llms_txt_entries(text: &str) -> Vec<(String, String, String)> {
+    let mut lines = text.lines();
+    assert!(
+        lines
+            .next()
+            .is_some_and(|l| l.starts_with("# ") && l.len() > 2),
+        "{text}"
+    );
+    let (mut section, mut entries) = (String::new(), Vec::new());
+    for line in lines {
+        if line.is_empty() || (section.is_empty() && line.starts_with("> ")) {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("## ") {
+            section = name.to_string();
+            continue;
+        }
+        assert!(!section.is_empty(), "a list before any section: {line}");
+        let item = line.strip_prefix("- [").expect("a list item");
+        let (name, rest) = item.split_once("](").expect("a link");
+        let (url, notes) = rest.split_once(')').expect("a closed link");
+        assert!(!url.contains([' ', '<', '>']), "{url}");
+        assert!(notes.is_empty() || notes.starts_with(": "), "{line}");
+        entries.push((section.clone(), name.to_string(), url.to_string()));
+    }
+    entries
+}
+
+#[test]
+fn llms_txt_for_a_docusaurus_build() {
+    let intro = r##"<header><h1>Tutorial Intro<a href="#" class="hash-link">#</a></h1></header><p>Let's discover <strong>Docusaurus in less than 5 minutes</strong>, then <a href="../tutorial/create-a-page/">create a page</a> or read <a href="#start">below</a>.</p><h2 id="start">Getting Started</h2><p>Run <code>npm init docusaurus</code> to create a new site from a template.</p>"##;
+    let page = docusaurus_page(
+        "Create a Page | My Site",
+        Some("Add Markdown or React files to src/pages."),
+        "<header><h1>Create a Page</h1></header><p>Add <strong>Markdown or React</strong> files to <code>src/pages</code> to create a standalone page, and the site picks it up without any configuration.</p>",
+        "",
+    );
+    let post = |t: &str| {
+        docusaurus_page(
+            &format!("{t} | My Site"),
+            None,
+            &format!(
+                "<header><h1>{t}</h1></header><p>Docusaurus blogging features are powered by the blog plugin; add Markdown files to the blog directory.</p>"
+            ),
+            "",
+        )
+    };
+    let dir = files_in(
+        "llms-docusaurus",
+        &[
+            (
+                "index.html",
+                &docusaurus_page(
+                    "Hello from My Site | My Site",
+                    Some("Dinosaurs are cool"),
+                    "<header><h1>My Site</h1><p>Dinosaurs are cool</p></header><section><h2>Easy to use</h2><p>Docusaurus was designed from the ground up to be easily installed and used to get a website running quickly.</p></section>",
+                    "",
+                ),
+            ),
+            (
+                "docs/intro/index.html",
+                &docusaurus_page(
+                    "Tutorial Intro | My Site",
+                    Some("Let's discover Docusaurus in less than 5 minutes."),
+                    intro,
+                    "",
+                ),
+            ),
+            ("docs/tutorial/create-a-page/index.html", &page),
+            ("blog/welcome/index.html", &post("Welcome")),
+            ("blog/first-post/index.html", &post("First Blog Post")),
+            ("blog/tags/index.html", &post("Tags")),
+            ("404.html", &post("Page Not Found")),
+            (
+                "search/index.html",
+                &docusaurus_page(
+                    "Search | My Site",
+                    None,
+                    "<h1>Search the documentation</h1><p>Type a query to search this site and see the results listed here as you type.</p>",
+                    "<meta name=\"robots\" content=\"noindex, nofollow\">",
+                ),
+            ),
+            (
+                "old/index.html",
+                &docusaurus_page(
+                    "Redirecting",
+                    None,
+                    "<p>This page has moved to another place in the documentation of this site, follow the link.</p>",
+                    "<meta http-equiv=\"refresh\" content=\"0; url=/docs/intro/\">",
+                ),
+            ),
+            ("assets/style.css", "body {}"),
+        ],
+    );
+    let site = dir.to_str().expect("utf-8");
+    let (out, err, code) = domq(
+        &[
+            "llms-txt",
+            site,
+            "--base-url",
+            "https://example.com/my-site",
+            "--exclude",
+            "blog/tags",
+        ],
+        "",
+    );
+    assert_eq!((out.as_str(), code), ("", 0), "{err}");
+    assert!(
+        err.contains("llms.txt") && err.contains("(5 pages)"),
+        "{err}"
+    );
+    let index = std::fs::read_to_string(dir.join("llms.txt")).expect("llms.txt");
+    assert_eq!(
+        index,
+        "# My Site\n\n\
+         > Dinosaurs are cool\n\n\
+         ## Pages\n\n\
+         - [Hello from My Site](https://example.com/my-site/)\n\n\
+         ## Blog\n\n\
+         - [First Blog Post](https://example.com/my-site/blog/first-post/)\n\
+         - [Welcome](https://example.com/my-site/blog/welcome/)\n\n\
+         ## Docs\n\n\
+         - [Tutorial Intro](https://example.com/my-site/docs/intro/): Let's discover Docusaurus in less than 5 minutes.\n\
+         - [Create a Page](https://example.com/my-site/docs/tutorial/create-a-page/): Add Markdown or React files to src/pages.\n"
+    );
+    assert_eq!(llms_txt_entries(&index).len(), 5);
+    let full = std::fs::read_to_string(dir.join("llms-full.txt")).expect("llms-full.txt");
+    assert!(full.starts_with("# My Site\n\n> Dinosaurs are cool\n\n# My Site\n\nSource: https://example.com/my-site/\n\n"), "{full}");
+    // The main content only, links absolute, in-page links and permalinks
+    // as text.
+    assert!(
+        full.contains(
+            "# Tutorial Intro\n\nSource: https://example.com/my-site/docs/intro/\n\n\
+             Let's discover **Docusaurus in less than 5 minutes**, then \
+             [create a page](https://example.com/my-site/docs/tutorial/create-a-page/) or read below.\n\n\
+             ## Getting Started\n\n"
+        ),
+        "{full}"
+    );
+    for absent in [
+        "Copyright",
+        "Intro\n- ",
+        "Page Not Found",
+        "Search the",
+        "has moved",
+        "Tags",
+    ] {
+        assert!(!full.contains(absent), "{absent}: {full}");
+    }
+
+    // PAGE arguments choose and order the pages; --optional pages go last.
+    let out_dir = dir.join("out");
+    let (_, err, code) = domq(
+        &[
+            "llms-txt",
+            site,
+            "-o",
+            out_dir.to_str().expect("utf-8"),
+            "--title",
+            "Dinos",
+            "--description",
+            "All about them",
+            "--optional",
+            "blog/**",
+            "docs",
+            "blog/welcome/index.html",
+            "index.html",
+        ],
+        "",
+    );
+    assert_eq!(code, 0, "{err}");
+    let index = std::fs::read_to_string(out_dir.join("llms.txt")).expect("llms.txt");
+    assert_eq!(
+        index,
+        "# Dinos\n\n> All about them\n\n\
+         ## Docs\n\n\
+         - [Tutorial Intro](/docs/intro/): Let's discover Docusaurus in less than 5 minutes.\n\
+         - [Create a Page](/docs/tutorial/create-a-page/): Add Markdown or React files to src/pages.\n\n\
+         ## Pages\n\n\
+         - [Hello from My Site](/): Dinosaurs are cool\n\n\
+         ## Optional\n\n\
+         - [Welcome](/blog/welcome/)\n"
+    );
+    // Without --base-url, links in the Markdown start with /.
+    let full = std::fs::read_to_string(out_dir.join("llms-full.txt")).expect("llms-full.txt");
+    assert!(
+        full.contains("[create a page](/docs/tutorial/create-a-page/)"),
+        "{full}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn llms_txt_for_an_mkdocs_build() {
+    let dir = files_in(
+        "llms-mkdocs",
+        &[
+            (
+                "index.html",
+                &mkdocs_page(
+                    "MkDocs",
+                    "<h1 id=\"welcome\">Welcome to MkDocs</h1><p>MkDocs is a fast, simple static site generator geared towards building project documentation from Markdown files.</p>",
+                ),
+            ),
+            (
+                "getting-started/index.html",
+                &mkdocs_page(
+                    "Getting Started - MkDocs",
+                    "<h1 id=\"getting-started\">Getting Started with MkDocs<a class=\"headerlink\" href=\"#getting-started\">&para;</a></h1><p>An introductory tutorial: install MkDocs with pip, create a project and serve it while you write.</p>",
+                ),
+            ),
+            (
+                "user-guide/writing-your-docs/index.html",
+                &mkdocs_page(
+                    "Writing Your Docs - MkDocs",
+                    "<h1>Writing your docs</h1><p>How to lay out and write your Markdown source files, with the configuration options that control the navigation.</p>",
+                ),
+            ),
+            (
+                "user-guide/configuration/index.html",
+                &mkdocs_page(
+                    "Configuration - MkDocs",
+                    "<h1>Configuration</h1><p>A guide to all of the configuration options available in the mkdocs.yml file, with their defaults.</p>",
+                ),
+            ),
+            (
+                "404.html",
+                &mkdocs_page("MkDocs", "<h1>404</h1><p>Page not found</p>"),
+            ),
+            ("sitemap.xml", "<urlset></urlset>"),
+        ],
+    );
+    let site = dir.to_str().expect("utf-8");
+    let (_, err, code) = domq(&["llms-txt", site, "-b", "https://www.mkdocs.org/"], "");
+    assert_eq!(code, 0, "{err}");
+    let index = std::fs::read_to_string(dir.join("llms.txt")).expect("llms.txt");
+    // The same description on every page is the site's, not repeated.
+    assert_eq!(
+        index,
+        "# MkDocs\n\n> Project documentation with Markdown.\n\n\
+         ## Pages\n\n\
+         - [Welcome to MkDocs](https://www.mkdocs.org/)\n\
+         - [Getting Started](https://www.mkdocs.org/getting-started/)\n\n\
+         ## User guide\n\n\
+         - [Configuration](https://www.mkdocs.org/user-guide/configuration/)\n\
+         - [Writing Your Docs](https://www.mkdocs.org/user-guide/writing-your-docs/)\n"
+    );
+    assert_eq!(llms_txt_entries(&index).len(), 4);
+    let full = std::fs::read_to_string(dir.join("llms-full.txt")).expect("llms-full.txt");
+    assert!(
+        full.contains(
+            "# Getting Started with MkDocs\n\nSource: https://www.mkdocs.org/getting-started/\n\nAn introductory"
+        ),
+        "{full}"
+    );
+    assert!(
+        !full.contains("built with MkDocs") && !full.contains('¶'),
+        "{full}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn llms_txt_errors() {
+    let (_, err, code) = domq(&["llms-txt", "/no/such/site"], "");
+    assert_eq!(code, 2);
+    assert!(err.contains("/no/such/site: not a directory"), "{err}");
+    let dir = files_in("llms-empty", &[("notes.txt", "x")]);
+    let (_, err, code) = domq(&["llms-txt", dir.to_str().expect("utf-8")], "");
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("no .html or .htm files in") && err.contains("no pages to list"),
+        "{err}"
+    );
+    assert!(!dir.join("llms.txt").exists());
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 // --- completions and man page ------------------------------------------------
@@ -2073,10 +3322,28 @@ fn scratch(name: &str) -> std::path::PathBuf {
 fn completions_cover_every_flag_in_the_help() {
     let main = long_flags(&ok(&["--help"], ""));
     let lint = long_flags(&ok(&["lint", "--help"], ""));
+    let diff = long_flags(&ok(&["diff", "--help"], ""));
+    let llms = long_flags(&ok(&["llms-txt", "--help"], ""));
     assert!(main.len() > 20 && lint.len() >= 4, "{main:?} {lint:?}");
+    assert_eq!(
+        llms,
+        [
+            "--base-url",
+            "--description",
+            "--exclude",
+            "--help",
+            "--optional",
+            "--output",
+            "--title"
+        ]
+    );
+    assert_eq!(
+        diff,
+        ["--brief", "--comments", "--encoding", "--help", "--json"]
+    );
     for shell in ["bash", "zsh", "fish", "powershell"] {
         let script = ok(&["completions", shell], "");
-        for flag in main.iter().chain(&lint) {
+        for flag in main.iter().chain(&lint).chain(&diff).chain(&llms) {
             let spelled = match shell {
                 "fish" => format!("-l {}", &flag[2..]),
                 _ => flag.clone(),
@@ -2085,6 +3352,8 @@ fn completions_cover_every_flag_in_the_help() {
         }
         for word in [
             "lint",
+            "diff",
+            "llms-txt",
             "mcp",
             "completions",
             "man",
@@ -2128,8 +3397,11 @@ c domq l
 c domq -t --markdown-links r
 c domq lint --fo
 c domq lint --format j
+c domq diff --b
 c domq completions z
 c domq mcp --h
+c domq mcp --max-input-bytes 1M --max-d
+c domq serve 8808 --allow
 c domq -a h
 "#;
     let out = Command::new("bash")
@@ -2142,15 +3414,20 @@ c domq -a h
     };
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "--markdown --markdown-links --markdown-images --markdown-drop-data-uris\n\
+        "--markdown --markdown-links --markdown-images --markdown-drop-data-uris \
+         --markdown-headings --markdown-bullet --markdown-emphasis --markdown-fence \
+         --markdown-keep --markdown-skip\n\
          utf-8 utf-16le utf-16be\n\
          utf-16le utf-16be\n\
-         lint\n\
+         lint llms-txt\n\
          reference\n\
          --format\n\
          json\n\
+         --brief\n\
          zsh\n\
-         --help\n\
+         --http --help\n\
+         --max-depth\n\
+         --allow-read\n\
          \n",
         "{}",
         String::from_utf8_lossy(&out.stderr)
@@ -2202,6 +3479,8 @@ fn man_page_is_the_help_in_roff() {
     for flag in long_flags(&ok(&["--help"], ""))
         .into_iter()
         .chain(long_flags(&ok(&["lint", "--help"], "")))
+        .chain(long_flags(&ok(&["diff", "--help"], "")))
+        .chain(long_flags(&ok(&["llms-txt", "--help"], "")))
     {
         let roff = flag.replace('-', "\\-");
         assert!(page.contains(&roff), "{roff}");
@@ -2211,6 +3490,8 @@ fn man_page_is_the_help_in_roff() {
         "EXAMPLES",
         "EXIT CODES",
         "DOMQ LINT",
+        "DOMQ DIFF",
+        "DOMQ LLMS\\-TXT",
         "DOMQ MCP",
     ] {
         assert!(page.contains(&format!(".SH \"{section}\"")), "{section}");

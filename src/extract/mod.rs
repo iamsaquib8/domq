@@ -11,16 +11,26 @@ use alloc::string::String;
 use crate::serialize::is_space;
 use crate::tree::{Dom, NodeRef};
 
+mod article;
+mod comments;
+mod fingerprint;
+mod forms;
 mod json_ld;
 mod links;
 mod meta;
 mod outline;
 mod readable;
+mod regions;
 pub(crate) mod table;
 
+pub use article::Article;
+pub use comments::Comment;
+pub use fingerprint::{hamming, simhash};
+pub use forms::{Form, FormField, SelectOption, SubmitButton};
 pub use links::{Link, Resource};
 pub use meta::Metadata;
 pub use outline::{OutlineNode, PageOutline};
+pub use regions::LinkRegion;
 pub use table::to_csv;
 
 /// Every node of the document in document (pre-order) order, following the

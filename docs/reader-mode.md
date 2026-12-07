@@ -1,7 +1,7 @@
 # Reader mode: agreement with Readability
 
 How closely `Dom::main_content()` (`domq --main`, the `main` option of the MCP
-tools) and `Dom::metadata()` agree with
+tools), `Dom::metadata()` and `Dom::article()` (`domq --article`) agree with
 [Mozilla Readability](https://github.com/mozilla/readability) (Firefox's
 reader view) on Readability's 130 test pages at commit
 [`ab4027a`](https://github.com/mozilla/readability/tree/ab4027a8b37669745016869a37a504727992b2ba/test/test-pages).
@@ -24,7 +24,7 @@ Means over the pages.
 | Extraction | Precision | Recall | F1 |
 |---|---:|---:|---:|
 | `main_content()` | 93.2% | 98.9% | 95.0% |
-| Whole page (no reader mode) | 74.7% | 99.9% | 81.9% |
+| Whole page (no reader mode) | 74.9% | 99.9% | 82.2% |
 
 | Pages where reader mode's F1 is… | Pages |
 |---|---:|
@@ -37,25 +37,33 @@ was used.
 
 ## Metadata
 
-`Dom::metadata()` against Readability's metadata, on the pages where
-Readability found a value; equal after collapsing whitespace.
+`Dom::metadata()` and `Dom::article()` against Readability's metadata, on
+the pages where Readability found a value; equal after collapsing
+whitespace.
 
-| Field | Pages | Same |
-|---|---:|---:|
-| title | 127 | 59.1% |
-| author (byline) | 76 | 52.6% |
-| site name | 62 | 85.5% |
-| language | 73 | 100.0% |
-| published time | 33 | 97.0% |
+| Field | Pages | `metadata()` | Same | `article()` | Same |
+|---|---:|---|---:|---|---:|
+| title | 127 | `title` | 59.1% | `title` | 85.0% |
+| author (byline) | 76 | `author` | 52.6% | `byline` | 64.5% |
+| site name | 62 | `site_name` | 85.5% | — | — |
+| language | 73 | `lang` | 100.0% | `lang` | 100.0% |
+| published time | 33 | `published` | 97.0% | `published` | 97.0% |
+| excerpt | 128 | `description` | 49.2% | `excerpt` | 68.0% |
+
+`Article::is_probably_readable()` (a confidence of at least 0.5) agrees with
+Readability's `isProbablyReaderable` on 125 of 130 pages: 122 of the
+122 it calls readable, and 3 of the 8 it does not.
 
 `Metadata::json_ld` holds the page's JSON-LD blocks for a JSON parser: on 25 pages, 34 blocks, of which 33 parse with `serde_json` as returned.
 
-domq reads the title, author and published time from the page's JSON-LD
-article first (`headline`, `author`, `datePublished`), then from meta tags and
-other markup. Readability's byline also comes from the page text ("By Jane
-Doe"), and its title drops a trailing site name ("Article | Site"); domq
-reads both from markup only, so those two rows count differences of convention
-too.
+`metadata()` reads the title, author and published time from the page's
+JSON-LD article first (`headline`, `author`, `datePublished`), then from meta
+tags and other markup. `article()` builds on it as Readability does: its
+title prefers `og:title` to the `<title>` and drops a trailing site name
+("Article | Site"), its byline also comes from the page (a `byline` element,
+"By Jane Doe"), and its excerpt falls back to the first paragraph. Where the
+two disagree on convention (domq drops a leading "By" and a site name that
+Readability keeps in an `og:title`), the rows count that as a difference.
 
 ## Hardest pages
 
@@ -63,7 +71,7 @@ The 15 pages with the lowest reader-mode F1, for tuning the heuristic:
 
 | Page | Precision | Recall | F1 |
 |---|---:|---:|---:|
-| `bug-1255978` | 17.4% | 100.0% | 29.7% |
+| `bug-1255978` | 17.7% | 100.0% | 30.1% |
 | `yahoo-3` | 21.5% | 100.0% | 35.4% |
 | `nytimes-5` | 23.3% | 100.0% | 37.8% |
 | `yahoo-4` | 40.9% | 100.0% | 58.0% |

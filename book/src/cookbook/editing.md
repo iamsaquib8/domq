@@ -55,6 +55,30 @@ assert_eq!(dom.to_html(), "<h2>Big sale!</h2>");
 For anything else (`set_attr` on every link, say), collect the ids:
 `let ids: Vec<_> = dom.select("a").map(|n| n.id()).collect();`.
 
+Every URL in a document — `href`, `src`, `srcset`, `action`, `ping`, CSS
+`url()` in `style`, a meta refresh and the rest — is edited in one pass:
+`absolutize_urls(base)` resolves them against the page URL (and its `<base
+href>`), `strip_tracking_params()` drops `utm_*`, `gclid`, `fbclid` and the
+like, and `rewrite_urls` hands each URL to a closure. Each returns how many
+attribute values changed:
+
+```rust
+# extern crate domq;
+let mut dom = domq::parse(
+    r#"<a href="/pricing?utm_source=news">Pricing</a> <img src="hero.png" srcset="hero@2x.png 2x">"#,
+);
+dom.absolutize_urls(Some("https://example.com/blog/"));
+dom.strip_tracking_params();
+// Ask for WebP images instead; `None` leaves a URL as it is.
+dom.rewrite_urls(|url| {
+    url.strip_suffix(".png").map(|stem| format!("{stem}.webp"))
+});
+assert_eq!(
+    dom.to_html(),
+    r#"<a href="https://example.com/pricing">Pricing</a> <img src="https://example.com/blog/hero.webp" srcset="https://example.com/blog/hero@2x.webp 2x">"#
+);
+```
+
 Nodes move with `append_child`, `prepend_child`, `insert_before`,
 `insert_after`, `append_root` (to the end of the top level) and
 `replace_with`. The node may come from anywhere: a created node, a removed

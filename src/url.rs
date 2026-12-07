@@ -213,8 +213,48 @@ impl<'a> Iterator for Srcset<'a> {
     }
 }
 
-fn is_ascii_space(c: char) -> bool {
+pub(crate) fn is_ascii_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')
+}
+
+/// The click IDs of Google, Meta and Microsoft ads, which (with `utm_*`
+/// campaign tags) [`strip_tracking`] removes.
+const CLICK_IDS: &[&str] = &["gclid", "dclid", "gbraid", "wbraid", "fbclid", "msclkid"];
+
+/// Whether a query parameter (`key=value`, or a bare `key`) is a tracking
+/// parameter: `utm_*` or one of [`CLICK_IDS`], ASCII case-insensitively.
+fn is_tracking(param: &str) -> bool {
+    let key = param.split('=').next().unwrap_or("");
+    key.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("utm_"))
+        || CLICK_IDS.iter().any(|id| key.eq_ignore_ascii_case(id))
+}
+
+/// `url` without its tracking parameters (`utm_*` and [`CLICK_IDS`]), or
+/// `None` when it has none. Empty parameters (`a=1&&b=2`) go with them, and
+/// the `?` too when nothing is left; the fragment is kept.
+pub(crate) fn strip_tracking(url: &str) -> Option<String> {
+    let (rest, fragment) = match url.split_once('#') {
+        Some((rest, fragment)) => (rest, Some(fragment)),
+        None => (url, None),
+    };
+    let (path, query) = rest.split_once('?')?;
+    if !query.split('&').any(is_tracking) {
+        return None;
+    }
+    let mut out = String::with_capacity(url.len());
+    out.push_str(path);
+    let kept = query
+        .split('&')
+        .filter(|p| !p.is_empty() && !is_tracking(p));
+    for (i, param) in kept.enumerate() {
+        out.push(if i == 0 { '?' } else { '&' });
+        out.push_str(param);
+    }
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    Some(out)
 }
 
 /// Whether a URL is a `javascript:` URL (scheme compared ASCII

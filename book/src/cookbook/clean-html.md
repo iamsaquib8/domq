@@ -62,17 +62,13 @@ let mut dom = domq::parse(html);
 // 1. Remove what is not content.
 dom.remove_matching("style, header, footer, #comments, .share, [style*='display:none']");
 
-// 2. Make every link and image absolute. Collect ids first: `select` borrows
-// the tree.
-let urls: Vec<_> = dom.select("a[href], img[src]").map(|n| n.id()).collect();
-for id in urls {
-    let node = dom.get(id).unwrap();
-    let attr = if node.tag_name() == Some("a") { "href" } else { "src" };
-    let absolute = domq::resolve_url(base, node.attr(attr).unwrap());
-    dom.set_attr(id, attr, &absolute);
-}
+// 2. Make every URL absolute (links, images, `srcset`, form actions, CSS
+// `url()`s, ...) and drop tracking parameters such as `utm_source`.
+dom.absolutize_urls(Some(base));
+dom.strip_tracking_params();
 
-// 3. Strip presentational attributes.
+// 3. Strip presentational attributes. Collect ids first: `select` borrows
+// the tree.
 let styled: Vec<_> = dom.select("[style], [class]").map(|n| n.id()).collect();
 for id in styled {
     dom.remove_attrs(id, &["style", "class"]);
@@ -114,14 +110,14 @@ Removing a node detaches it; the `NodeId`s of the other nodes stay valid after
 other edits, so you can collect ids first and then apply edits in the order
 needed for the intended result.
 
-## The same two steps from the shell
+## The same steps from the shell
 
-Removing nodes and resolving URLs are flags (`-r`, `-b`), so a shell pipeline
-needs no program:
+Removing nodes, resolving URLs and dropping tracking parameters are flags
+(`-r`, `-b`, `--strip-tracking`), so a shell pipeline needs no program:
 
 ```sh
 domq -r 'style, header, footer, #comments, .share, [style*="display:none"]' \
-     -b https://blog.example/arena-trees article < post.html
+     -b https://blog.example/arena-trees --strip-tracking article < post.html
 ```
 
 It prints the same article. Add `-p` to pretty-print it (each block on its own

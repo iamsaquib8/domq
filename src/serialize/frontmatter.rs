@@ -10,7 +10,7 @@ use alloc::string::String;
 
 use super::markdown::MarkdownOptions;
 use crate::extract::Metadata;
-use crate::tokens::is_cjk;
+use crate::tokens::word_count;
 use crate::tree::{Dom, NodeRef};
 
 impl Metadata {
@@ -248,19 +248,6 @@ fn push_yaml_string(out: &mut String, s: &str) {
 fn push_decimal(out: &mut String, n: usize) {
     use core::fmt::Write as _;
     let _ = write!(out, "{n}");
-}
-
-/// The number of words in `text`: runs between whitespace that hold a letter
-/// or a digit, where each CJK character counts as a word of its own (see
-/// [`Metadata::to_markdown_document`]).
-fn word_count(text: &str) -> usize {
-    text.split(char::is_whitespace)
-        .map(|run| {
-            let cjk = run.chars().filter(|&c| is_cjk(c)).count();
-            let other = run.chars().any(|c| c.is_alphanumeric() && !is_cjk(c));
-            cjk + usize::from(other)
-        })
-        .sum()
 }
 
 #[cfg(test)]

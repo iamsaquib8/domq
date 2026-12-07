@@ -37,10 +37,12 @@ mod chunk;
 #[cfg(feature = "markdown")]
 mod frontmatter;
 
+pub use text::TextOptions;
+
 #[cfg(feature = "markdown")]
 pub use chunk::Chunk;
 #[cfg(feature = "markdown")]
-pub use markdown::{ImageStyle, LinkStyle, MarkdownOptions};
+pub use markdown::{HeadingStyle, ImageStyle, LinkStyle, MarkdownOptions};
 
 #[cfg(feature = "json")]
 mod json;
@@ -126,6 +128,31 @@ pub(crate) fn without_soft_hyphens(text: &str) -> Cow<'_, str> {
         Cow::Owned(text.replace('\u{ad}', ""))
     } else {
         Cow::Borrowed(text)
+    }
+}
+
+/// Walk the content of the option a closed `<select>` shows (its first
+/// `selected` option, else its first option) with `visit`, as [`walk`] does.
+/// The other options are only seen once it opens, so text and Markdown leave
+/// them out (a country picker would otherwise be hundreds of lines).
+pub(crate) fn shown_option<'a>(
+    select: NodeRef<'a>,
+    visit: &mut dyn FnMut(NodeRef<'a>, bool) -> bool,
+) {
+    let mut shown = None;
+    for node in select.descendants() {
+        if node.tag_name() == Some("option") {
+            if node.has_attr("selected") {
+                shown = Some(node);
+                break;
+            }
+            shown = shown.or(Some(node));
+        }
+    }
+    let mut child = shown.and_then(|option| option.first_child());
+    while let Some(node) = child {
+        walk(node, &mut *visit);
+        child = node.next_sibling();
     }
 }
 
