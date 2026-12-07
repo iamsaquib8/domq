@@ -5,13 +5,23 @@ prints one line per finding, in the `file:line:col` format editors and CI
 problem matchers understand:
 
 ```console
-$ domq lint public/**/*.html
+$ domq lint public/
 public/post.html:96:34: error: <a> link has no text or accessible name [empty-link]
 public/post.html:290:13: warning: heading level skipped: <h4> after <h2> [heading-order]
+2 errors, 1 warning, 0 notes in 12 files
 ```
 
+A directory stands for every `.html` and `.htm` file in it, at any depth. A
+quoted glob pattern is expanded by `domq` itself, so `**` works without bash's
+`globstar` and on Windows too: `domq lint 'public/**/*.html'`, or
+`'docs/*/index.htm?'` (use double quotes in Windows Command Prompt, e.g.
+`domq lint "public/**/*.html"`; `*` and `?` match within a name, `**` any number
+of directories). Both skip names that start with a dot, unless the pattern spells
+the dot out, and check files in sorted order.
+
 It exits with 1 when it finds errors or warnings (notes never fail a run),
-and 2 on bad usage or an unreadable file.
+and 2 on bad usage, an unreadable file, or a directory or pattern without
+files.
 
 | Rule | Level | Finds |
 |---|---|---|
@@ -19,7 +29,9 @@ and 2 on bad usage or an unreadable file.
 | `empty-link` | error | a link without text, `aria-label`, `title` or image `alt` |
 | `empty-button` | error | a button without an accessible name |
 | `duplicate-id` | error | an `id` used twice |
+| `missing-id-ref` | error | an `aria-labelledby`, `aria-describedby` or `<label for>` naming an `id` that does not exist |
 | `heading-order` | warning | a skipped heading level |
+| `missing-anchor` | warning | an in-page link (`href="#x"`) whose target does not exist |
 | `unclosed-element` | warning | an element whose required end tag is missing |
 | `mismatched-end-tag` | warning | an end tag that closed mis-nested elements |
 | `stray-end-tag`, `unterminated-tag`, `bogus-comment`, … | warning | other markup the parser recovered from |
@@ -27,8 +39,66 @@ and 2 on bad usage or an unreadable file.
 | `unknown-entity` | note | an `&name;` that is no character reference |
 | `missing-semicolon` | note | a character reference without its `;` (often a URL pasted into text) |
 
+Content inside a `hidden` or `aria-hidden="true"` element needs no name or
+`alt` and does not count toward the heading order, and `<template>` content
+has its own ids and heading order, so template-heavy pages (Alpine, Vue, web
+components) do not trip over content that is not on the page yet.
+
+An `aria-labelledby` only counts as a link's or button's name when one of its
+ids exists, so a reference to nothing is reported twice: as `missing-id-ref`
+and as the missing name. In-page links skip `#`, `#top`, client-side routes
+(`#/path`, `#!/path`) and pages with a `<base href>` (where `#x` points at
+another page):
+
+```console
+$ printf '<a href=/ aria-labelledby=nothere></a>\n<a href=#content>Skip</a>' | domq lint
+<stdin>:1:1: error: <a> link has no text or accessible name [empty-link]
+<stdin>:1:1: error: aria-labelledby refers to id "nothere", which does not exist [missing-id-ref]
+<stdin>:2:1: warning: in-page link to "#content" has no target (no such id or <a name>) [missing-anchor]
+2 errors, 1 warning, 0 notes in 1 file
+```
+
 `-q` hides notes; `--format json` prints a JSON array of
-`{file, line, column, level, rule, message}`.
+`{file, line, column, level, rule, message}`, and `--format sarif` a SARIF
+2.1.0 log (see [GitHub code scanning](#github-code-scanning)).
+
+## Adopt it on an existing site
+
+Turn off the rules your site cannot satisfy yet with `--allow`, and make the
+ones you care most about fail the run with `--deny` (it reports the rule as an
+error, notes included). Both repeat and take comma-separated lists; the last
+one given for a rule wins, and a misspelled rule name is a usage error:
+
+```console
+$ domq lint --allow heading-order,implicitly-closed --deny missing-semicolon public/*.html
+public/post.html:96:34: error: <a> link has no text or accessible name [empty-link]
+public/post.html:140:22: error: character reference without its ';' [missing-semicolon]
+2 errors, 0 warnings, 0 notes in 12 files
+```
+
+The last line, on stderr, sums up the run whenever anything was reported;
+`--summary` prints it in every format, also on a clean run.
+
+## pre-commit
+
+The repository ships a [pre-commit](https://pre-commit.com) hook, `domq-lint`,
+that runs `domq lint -q` on the staged `.html` and `.htm` files. It uses the
+`domq` on your `PATH` ([install it](../install.md#command-line) with Homebrew, a release
+binary or `cargo install domq-cli`). In `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/iamsaquib8/domq
+    rev: vX.Y.Z   # a release tag; `pre-commit autoupdate` picks the latest
+    hooks:
+      - id: domq-lint
+        # args: [--allow=heading-order, --]   # any `domq lint` option; keep `--` last so filenames starting with `-` are not read as options
+```
+
+Then `pre-commit run domq-lint --all-files` checks every HTML file in the
+repository, and `pre-commit install` runs the hook on each commit. To try it
+before adding it: `pre-commit try-repo https://github.com/iamsaquib8/domq
+domq-lint --all-files`.
 
 ## GitHub Actions
 
@@ -43,5 +113,37 @@ Turn the JSON report into annotations on the pull request's lines:
       | jq -r '.[] | "::\(if .level == "error" then "error" else "warning" end) file=\(.file),line=\(.line),col=\(.column)::\(.message) [\(.rule)]"'
 ```
 
-A reusable action, SARIF output and per-rule `--allow`/`--deny` are on the
+## GitHub code scanning
+
+`--format sarif` writes a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
+log. Upload it, and the findings show up as code scanning alerts in the
+repository's Security tab and as annotations on pull requests (GitHub can only
+annotate lines present in the PR diff). File paths stay relative, so run `domq`
+from the repository root; if `public/` is built rather than committed, run the
+site build step first:
+
+```yaml
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # to upload the SARIF log
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo install --locked domq-cli
+      - name: Lint tracked HTML
+        run: domq lint --format sarif docs/ > domq-lint.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()   # upload the alerts even when lint fails the job
+        with:
+          sarif_file: domq-lint.sarif
+          category: domq-lint
+```
+
+Each result carries its rule, level (`--deny` and `--allow` apply), message,
+file and start line and column (counted in characters: the log says
+`"columnKind": "unicodeCodePoints"`).
+
+A reusable action is on the
 [roadmap](https://github.com/iamsaquib8/domq/blob/main/ROADMAP.md).

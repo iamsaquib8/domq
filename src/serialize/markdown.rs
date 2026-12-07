@@ -117,6 +117,10 @@ pub struct MarkdownOptions {
     pub drop_data_uris: bool,
     /// Base URL to resolve relative `href` and `src` attributes against.
     pub base_url: Option<String>,
+    /// Leave out the links and URL parts that cost a model tokens without
+    /// telling it anything; see [`MarkdownOptions::minimal`]. On in
+    /// [`MarkdownOptions::llm`].
+    pub minimal: bool,
 }
 
 impl Default for MarkdownOptions {
@@ -126,6 +130,7 @@ impl Default for MarkdownOptions {
             image_style: ImageStyle::Keep,
             drop_data_uris: false,
             base_url: None,
+            minimal: false,
         }
     }
 }
@@ -140,6 +145,38 @@ impl MarkdownOptions {
     /// ```
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Options for Markdown that goes into a prompt: [`minimal`] links,
+    /// images as their alt text ([`ImageStyle::AltOnly`]) and no `data:`
+    /// URIs. Links stay inline; the setters change any of it (say,
+    /// `.link_style(LinkStyle::Footer)` to move the URLs out of the text, or
+    /// `.image_style(ImageStyle::Keep)` for a model that reads images).
+    ///
+    /// Use it with [`Dom::main_content`] to leave out navigation and
+    /// footers too, and [`estimated_tokens`](crate::estimated_tokens) to
+    /// budget the result.
+    ///
+    /// [`minimal`]: MarkdownOptions::minimal
+    ///
+    /// ```
+    /// use domq::MarkdownOptions;
+    ///
+    /// let dom = domq::parse(
+    ///     "<h2 id=intro>Intro<a href='#intro'>¶</a></h2>\
+    ///      <p><a href='https://example.com/?utm_source=x'>Example</a> \
+    ///      <img src='chart.png' alt='A chart'><a href='/feed'></a></p>",
+    /// );
+    /// assert_eq!(
+    ///     dom.to_markdown_with(&MarkdownOptions::llm()),
+    ///     "## Intro\n\n[Example](https://example.com/) A chart",
+    /// );
+    /// ```
+    pub fn llm() -> Self {
+        Self::new()
+            .image_style(ImageStyle::AltOnly)
+            .drop_data_uris(true)
+            .minimal(true)
     }
 
     /// Set the link style.
@@ -183,6 +220,47 @@ impl MarkdownOptions {
         self.base_url = Some(base.into());
         self
     }
+
+    /// Leave out the links and URL parts that cost a model tokens without
+    /// telling it anything:
+    ///
+    /// - **Empty links** (no text, and no image with alt text) are dropped,
+    ///   where they would otherwise show their URL.
+    /// - **Links within the page** — `href="#…"`, or the page's own URL
+    ///   with a fragment, which a relative `#…` becomes once resolved — are
+    ///   written as their text. In a heading, one whose text has no letter
+    ///   or digit (a `#`, `¶` or `§` permalink, an icon) is dropped with its
+    ///   text. So are `javascript:` links.
+    /// - **Redundant links**, whose text is their URL (but for the scheme,
+    ///   a trailing `/` and ASCII case), are written as the text alone.
+    /// - **Tracking parameters** are removed from link and image URLs:
+    ///   `utm_*` campaign tags and the click IDs of Google, Meta and
+    ///   Microsoft ads (`gclid`, `dclid`, `gbraid`, `wbraid`, `fbclid`,
+    ///   `msclkid`).
+    /// - **SVG images** (`.svg`, `data:image/svg+xml`), icons and logos as a
+    ///   rule, are written as their alt text.
+    ///
+    /// ```
+    /// use domq::MarkdownOptions;
+    ///
+    /// let dom = domq::parse(
+    ///     "<h2 id=a><a href='#a'>#</a>Setup</h2>\
+    ///      <p>See <a href='#install'>installing</a>, \
+    ///      <a href='https://example.com/'>example.com</a>, \
+    ///      <a href='/x?id=1&amp;utm_medium=email&amp;fbclid=abc#top'>this</a>\
+    ///      <a href='/rss'><img src='rss.svg' alt=''></a> \
+    ///      and <img src='logo.svg' alt='the logo'>.</p>",
+    /// );
+    /// let opts = MarkdownOptions::new().minimal(true);
+    /// assert_eq!(
+    ///     dom.to_markdown_with(&opts),
+    ///     "## Setup\n\nSee installing, example.com, [this](/x?id=1#top) and the logo.",
+    /// );
+    /// ```
+    pub fn minimal(mut self, on: bool) -> Self {
+        self.minimal = on;
+        self
+    }
 }
 
 static DEFAULT_OPTIONS: MarkdownOptions = MarkdownOptions {
@@ -190,6 +268,7 @@ static DEFAULT_OPTIONS: MarkdownOptions = MarkdownOptions {
     image_style: ImageStyle::Keep,
     drop_data_uris: false,
     base_url: None,
+    minimal: false,
 };
 
 impl Dom {
@@ -203,16 +282,15 @@ impl Dom {
     /// assert_eq!(dom.to_markdown_with(&opts), "[Link][1]\n\n[1]: https://example.com");
     /// ```
     pub fn to_markdown_with(&self, options: &MarkdownOptions) -> String {
-        let base = options
-            .base_url
-            .as_deref()
-            .and_then(|b| self.base_url(Some(b)));
-        let mut md = Markdown {
-            options,
-            base,
-            noscript: self.noscript_is_content(),
-            ..Markdown::default()
-        };
+        if options.minimal {
+            self.markdown(options, &Minimal::new(self, options))
+        } else {
+            self.markdown(options, &NoPrune)
+        }
+    }
+
+    fn markdown(&self, options: &MarkdownOptions, prune: &dyn Prune) -> String {
+        let mut md = Markdown::new(self, options, prune, None);
         for root in self.roots() {
             walk(root, |node, enter| md.visit(node, enter));
         }
@@ -246,7 +324,7 @@ impl Dom {
     /// );
     /// ```
     pub fn to_markdown(&self) -> String {
-        self.to_markdown_with(&DEFAULT_OPTIONS)
+        self.markdown(&DEFAULT_OPTIONS, &NoPrune)
     }
 }
 
@@ -262,17 +340,15 @@ impl NodeRef<'_> {
     /// assert_eq!(p.to_markdown_with(&opts), "[Link][1]\n\n[1]: https://example.com");
     /// ```
     pub fn to_markdown_with(&self, options: &MarkdownOptions) -> String {
-        let base = options
-            .base_url
-            .as_deref()
-            .and_then(|b| self.dom().base_url(Some(b)));
-        let mut md = Markdown {
-            options,
-            base,
-            root: Some(self.id()),
-            noscript: self.dom().noscript_is_content(),
-            ..Markdown::default()
-        };
+        if options.minimal {
+            self.markdown(options, &Minimal::new(self.dom(), options))
+        } else {
+            self.markdown(options, &NoPrune)
+        }
+    }
+
+    fn markdown(&self, options: &MarkdownOptions, prune: &dyn Prune) -> String {
+        let mut md = Markdown::new(self.dom(), options, prune, Some(self.id()));
         walk(*self, |node, enter| md.visit(node, enter));
         md.finish()
     }
@@ -297,8 +373,257 @@ impl NodeRef<'_> {
     /// assert_eq!(dom.find_by_tag("head").next().unwrap().to_markdown(), "");
     /// ```
     pub fn to_markdown(&self) -> String {
-        self.to_markdown_with(&DEFAULT_OPTIONS)
+        self.markdown(&DEFAULT_OPTIONS, &NoPrune)
     }
+}
+
+/// What [`MarkdownOptions::minimal`] changes, as hooks the writer calls
+/// through a trait object: [`Minimal`] when the option is set, [`NoPrune`]
+/// otherwise. A build that never sets it (the WebAssembly module, which only
+/// calls `to_markdown`) leaves `Minimal` out. (`NoPrune` is a real object,
+/// not a `None`: with only one implementation behind an `Option`, the
+/// compiler folds the vtable to `Minimal`'s and keeps its code.)
+trait Prune {
+    /// How to write a link to `href` (trimmed), the element `a`; `heading`
+    /// says whether it is in a heading.
+    fn link(&self, a: NodeRef<'_>, href: &str, heading: bool) -> LinkUse;
+    /// A link is closing: its content starts at byte `from` of `out`, and it
+    /// points to `url`. Returns whether it adds nothing to its text, having
+    /// taken its `[` out of `out` (the text stays); otherwise `url` may have
+    /// changed.
+    fn unlink(&self, out: &mut String, from: usize, url: &mut String) -> bool;
+    /// Whether to write an image as its alt text; otherwise `src` may have
+    /// changed.
+    fn alt_only(&self, src: &mut String) -> bool;
+}
+
+/// How a link is written.
+enum LinkUse {
+    Keep,
+    /// Its content, as plain text.
+    Text,
+    /// Nothing at all.
+    Skip,
+}
+
+/// The default: write every link and image as it is.
+struct NoPrune;
+
+impl Prune for NoPrune {
+    fn link(&self, _: NodeRef<'_>, _: &str, _: bool) -> LinkUse {
+        LinkUse::Keep
+    }
+
+    fn unlink(&self, _: &mut String, _: usize, _: &mut String) -> bool {
+        false
+    }
+
+    fn alt_only(&self, _: &mut String) -> bool {
+        false
+    }
+}
+
+/// The [`Prune`] of [`MarkdownOptions::minimal`].
+struct Minimal {
+    /// Effective base URL for resolving relative links before checking [`pages`].
+    base: Option<String>,
+    /// The page's URL and its base URL, without their fragments: a link to
+    /// either with a fragment is a link within the page (a relative `#id`
+    /// becomes one when it is resolved).
+    pages: [Option<String>; 2],
+    /// Links are written as `text [1]`, with no `[` before the text.
+    footer: bool,
+}
+
+impl Minimal {
+    fn new(dom: &Dom, options: &MarkdownOptions) -> Minimal {
+        let page = options.base_url.as_deref();
+        let resolved_base = page.and_then(|b| dom.base_url(Some(b)));
+        let own = |url: Option<&str>| {
+            url.map(|u| crate::url::resolve_url(u, ""))
+                .filter(|u| !u.is_empty())
+        };
+        Minimal {
+            base: resolved_base,
+            pages: [own(page), own(dom.base_url(page).as_deref())],
+            footer: options.link_style == LinkStyle::Footer,
+        }
+    }
+}
+
+impl Prune for Minimal {
+    fn link(&self, a: NodeRef<'_>, href: &str, heading: bool) -> LinkUse {
+        let resolved = self
+            .base
+            .as_deref()
+            .map(|b| crate::url::resolve_url(b, href));
+        let target = resolved.as_deref().unwrap_or(href);
+        let on_page = href.starts_with('#')
+            || self.pages.iter().flatten().any(|page| {
+                target
+                    .strip_prefix(page.as_str())
+                    .is_some_and(|rest| rest.starts_with('#'))
+            });
+        if !on_page {
+            return if is_javascript_scheme(href) {
+                LinkUse::Text
+            } else {
+                LinkUse::Keep
+            };
+        }
+        // A heading's permalink: `#`, `¶`, an icon, nothing to read. Its
+        // first few nodes tell, which keeps the work per link bounded; an
+        // exhausted scan is treated as unknown so the text is kept.
+        let alnum = |t: &str| t.chars().any(char::is_alphanumeric);
+        let mut readable = false;
+        for (seen, n) in a.descendants().enumerate() {
+            if seen >= 16 {
+                readable = true;
+                break;
+            }
+            if n.text().is_some_and(alnum) || n.attr("alt").is_some_and(alnum) {
+                readable = true;
+                break;
+            }
+        }
+        if heading && !readable {
+            LinkUse::Skip
+        } else {
+            LinkUse::Text
+        }
+    }
+
+    fn unlink(&self, out: &mut String, from: usize, url: &mut String) -> bool {
+        let clean = strip_tracking(url);
+        let text = out.get(from..).unwrap_or("");
+        if reads_as_url(text, url) || clean.as_deref().is_some_and(|c| reads_as_url(text, c)) {
+            // The text is the URL: it stays, without the `[` before it.
+            if let Some(at) = from.checked_sub(1).filter(|_| !self.footer)
+                && out.get(at..from) == Some("[")
+            {
+                out.remove(at);
+                // Opening `[` suppressed line-start escaping for `>`, `-`, `+`, `=`.
+                if at == 0 || out.as_bytes().get(at - 1) == Some(&b'\n') {
+                    let word = out
+                        .get(at..)
+                        .unwrap_or("")
+                        .split([' ', '\n'])
+                        .next()
+                        .unwrap_or("");
+                    let first = word.as_bytes().first().copied().unwrap_or(0);
+                    if first == b'>'
+                        || (matches!(first, b'-' | b'+' | b'=') && word.bytes().all(|b| b == first))
+                    {
+                        out.insert(at, '\\');
+                    }
+                }
+            }
+            return true;
+        }
+        if let Some(clean) = clean {
+            *url = clean;
+        }
+        false
+    }
+
+    fn alt_only(&self, src: &mut String) -> bool {
+        let path = src.split(['?', '#']).next().unwrap_or("");
+        let svg = strip_prefix_ci(src.trim_start(), "data:image/svg").is_some()
+            || path
+                .len()
+                .checked_sub(4)
+                .and_then(|at| path.get(at..))
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(".svg"));
+        if !svg && let Some(clean) = strip_tracking(src) {
+            *src = clean;
+        }
+        svg
+    }
+}
+
+/// `s` without `prefix`, matched ASCII case-insensitively.
+fn strip_prefix_ci<'s>(s: &'s str, prefix: &str) -> Option<&'s str> {
+    s.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .and_then(|_| s.get(prefix.len()..))
+}
+
+/// Whether `url` has a `javascript:` scheme after dropping `\n`, `\r`, `\t`
+/// (which browsers and [`push_destination`] ignore inside URLs).
+fn is_javascript_scheme(url: &str) -> bool {
+    let mut bytes = url
+        .bytes()
+        .filter(|&b| !matches!(b, b'\n' | b'\r' | b'\t'))
+        .skip_while(u8::is_ascii_whitespace);
+    b"javascript:"
+        .iter()
+        .all(|&want| bytes.next().is_some_and(|b| b.to_ascii_lowercase() == want))
+}
+
+/// The click IDs of Google, Meta and Microsoft ads.
+const CLICK_IDS: &[&str] = &["gclid", "dclid", "gbraid", "wbraid", "fbclid", "msclkid"];
+
+/// `url` without its tracking parameters (`utm_*` and [`CLICK_IDS`]), or
+/// `None` when it has none.
+fn strip_tracking(url: &str) -> Option<String> {
+    let (rest, fragment) = match url.split_once('#') {
+        Some((rest, fragment)) => (rest, Some(fragment)),
+        None => (url, None),
+    };
+    let (path, query) = rest.split_once('?')?;
+    let tracking = |param: &str| {
+        let key = param.split('=').next().unwrap_or("");
+        strip_prefix_ci(key, "utm_").is_some()
+            || CLICK_IDS.iter().any(|id| key.eq_ignore_ascii_case(id))
+    };
+    if !query.split('&').any(tracking) {
+        return None;
+    }
+    let mut out = String::with_capacity(url.len());
+    out.push_str(path);
+    let kept = query.split('&').filter(|p| !p.is_empty() && !tracking(p));
+    for (i, param) in kept.enumerate() {
+        out.push(if i == 0 { '?' } else { '&' });
+        out.push_str(param);
+    }
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    Some(out)
+}
+
+/// Whether a link's text (Markdown) reads as its URL: the same but for
+/// backslash escapes, a `scheme://` (or `mailto:`, `tel:`) and a trailing
+/// `/`, ASCII case-insensitively.
+fn reads_as_url(text: &str, url: &str) -> bool {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(char::is_ascii_punctuation) {
+            continue;
+        }
+        plain.push(c);
+    }
+    let bare = |s: &str| -> String {
+        let s = s.trim();
+        let s = match s.split_once("://") {
+            Some((scheme, rest)) if is_scheme(scheme) => rest,
+            _ => strip_prefix_ci(s, "mailto:")
+                .or_else(|| strip_prefix_ci(s, "tel:"))
+                .unwrap_or(s),
+        };
+        String::from(s.strip_suffix('/').unwrap_or(s))
+    };
+    let (a, b) = (bare(&plain), bare(url));
+    !a.is_empty() && a.eq_ignore_ascii_case(&b)
+}
+
+/// Whether `s` is a URL scheme: a letter, then letters, digits, `+`, `-`, `.`.
+fn is_scheme(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// An inline element whose content is wrapped in markers.
@@ -466,6 +791,8 @@ struct Markdown<'a> {
     options: &'a MarkdownOptions,
     base: Option<String>,
     references: References,
+    /// What [`MarkdownOptions::minimal`] leaves out.
+    prune: &'a dyn Prune,
 }
 
 impl<'a> Default for Markdown<'a> {
@@ -493,11 +820,32 @@ impl<'a> Default for Markdown<'a> {
             options: &DEFAULT_OPTIONS,
             base: None,
             references: References::default(),
+            prune: &NoPrune,
         }
     }
 }
 
 impl<'a> Markdown<'a> {
+    fn new(
+        dom: &Dom,
+        options: &'a MarkdownOptions,
+        prune: &'a dyn Prune,
+        root: Option<NodeId>,
+    ) -> Self {
+        let base = options
+            .base_url
+            .as_deref()
+            .and_then(|b| dom.base_url(Some(b)));
+        Markdown {
+            options,
+            base,
+            root,
+            noscript: dom.noscript_is_content(),
+            prune,
+            ..Markdown::default()
+        }
+    }
+
     fn visit(&mut self, node: NodeRef<'a>, enter: bool) -> bool {
         match node.kind() {
             NodeKind::Text(t) => self.text(t),
@@ -566,8 +914,12 @@ impl<'a> Markdown<'a> {
             "del" | "s" | "strike" => f.mark = self.push_mark(Mark::Strike),
             "a" if node.attr("href").is_some_and(|h| !h.trim().is_empty()) => {
                 let href = node.attr("href").unwrap_or("").trim();
-                if !(self.options.drop_data_uris && is_data_uri(href)) {
-                    f.mark = self.push_mark(Mark::Link(node));
+                match self.prune.link(node, href, self.heading > 0) {
+                    LinkUse::Skip => return false,
+                    LinkUse::Keep if !(self.options.drop_data_uris && is_data_uri(href)) => {
+                        f.mark = self.push_mark(Mark::Link(node));
+                    }
+                    _ => {}
                 }
             }
             "dt" => {
@@ -842,6 +1194,7 @@ impl<'a> Markdown<'a> {
                 self.options,
                 self.base.as_deref(),
                 &mut self.references,
+                self.prune,
             );
         }
     }
@@ -885,6 +1238,7 @@ impl<'a> Markdown<'a> {
             spaced,
             ..
         }) = self.wraps.last().copied()
+            && !self.options.minimal
         {
             // A link with no visible text: use its URL as the text. Whitespace
             // that was inside it goes after it.
@@ -924,10 +1278,14 @@ impl<'a> Markdown<'a> {
             self.text(alt);
             return;
         }
-        let src = match &self.base {
+        let mut src = match &self.base {
             Some(base) => crate::url::resolve_url(base, raw_src),
             None => raw_src.to_string(),
         };
+        if self.prune.alt_only(&mut src) {
+            self.text(alt);
+            return;
+        }
         self.inline();
         self.line.push_str("![");
         let alt = without_soft_hyphens(alt);
@@ -1029,6 +1387,7 @@ impl<'a> Markdown<'a> {
                     self.options,
                     self.base.as_deref(),
                     &mut self.references,
+                    self.prune,
                 );
             }
         }
@@ -1574,6 +1933,7 @@ fn push_close(
     options: &MarkdownOptions,
     base: Option<&str>,
     references: &mut References,
+    prune: &dyn Prune,
 ) {
     match mark {
         Mark::Strong => out.push_str("**"),
@@ -1581,10 +1941,13 @@ fn push_close(
         Mark::Strike => out.push_str("~~"),
         Mark::Link(a) => {
             let raw_href = a.attr("href").unwrap_or("").trim();
-            let url = match base {
+            let mut url = match base {
                 Some(b) => crate::url::resolve_url(b, raw_href),
                 None => raw_href.to_string(),
             };
+            if prune.unlink(out, from, &mut url) {
+                return;
+            }
             let title = a.attr("title").map(str::trim).filter(|t| !t.is_empty());
             match options.link_style {
                 LinkStyle::Inline => {

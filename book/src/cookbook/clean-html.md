@@ -59,16 +59,11 @@ packages read and convert documents but cannot change them.
 let base = "https://blog.example/arena-trees";
 let mut dom = domq::parse(html);
 
-// 1. Remove what is not content. Collect ids first: `select` borrows the tree.
-let junk: Vec<_> = dom
-    .select("style, header, footer, #comments, .share, [style*='display:none']")
-    .map(|n| n.id())
-    .collect();
-for id in junk {
-    dom.remove(id);
-}
+// 1. Remove what is not content.
+dom.remove_matching("style, header, footer, #comments, .share, [style*='display:none']");
 
-// 2. Make every link and image absolute.
+// 2. Make every link and image absolute. Collect ids first: `select` borrows
+// the tree.
 let urls: Vec<_> = dom.select("a[href], img[src]").map(|n| n.id()).collect();
 for id in urls {
     let node = dom.get(id).unwrap();
@@ -80,8 +75,7 @@ for id in urls {
 // 3. Strip presentational attributes.
 let styled: Vec<_> = dom.select("[style], [class]").map(|n| n.id()).collect();
 for id in styled {
-    dom.remove_attr(id, "style");
-    dom.remove_attr(id, "class");
+    dom.remove_attrs(id, &["style", "class"]);
 }
 
 let article = dom.select_first("article").unwrap();
@@ -116,8 +110,9 @@ struct NodeId(usize);</code></pre>
   </article>
 ```
 
-Removing a node detaches it; the `NodeId`s of the other nodes stay valid, so
-you can collect ids first and remove them in any order.
+Removing a node detaches it; the `NodeId`s of the other nodes stay valid after
+other edits, so you can collect ids first and then apply edits in the order
+needed for the intended result.
 
 ## The same two steps from the shell
 
@@ -136,19 +131,15 @@ same); the CLI cannot strip attributes or unwrap elements.
 ## Unwrap, rename, wrap
 
 `unwrap` removes an element and keeps its children: the way to turn links into
-plain text, or to drop `<font>` and `<span>` wrappers. `rename` changes the
-tag. `wrap` puts an element around another.
+plain text, or to drop `<font>` and `<span>` wrappers. `strip_tags` unwraps
+every element a selector matches. `rename` changes the tag. `wrap` puts an
+element around another.
 
 ```rust
 # extern crate domq;
 let mut dom = domq::parse(r#"<p>See <a href="/x">the <b>docs</b></a> and <font color=red>this</font>.</p>"#);
 
-for sel in ["a", "font"] {
-    let ids: Vec<_> = dom.select(sel).map(|n| n.id()).collect();
-    for id in ids {
-        dom.unwrap(id);
-    }
-}
+dom.strip_tags("a, font");
 let b = dom.select_first("b").unwrap().id();
 dom.rename(b, "strong");
 
@@ -179,7 +170,8 @@ re-parsing, another parser) should see well-formed input.
   nothing, silently: parse selectors you do not control with `Selector::parse`
   first ([Which API do I use?](../which-api.md#i-want-to-find-elements)).
 - **Collect, then edit.** `select` borrows the document, so you cannot edit
-  inside the loop; collect `NodeId`s first, as above.
+  inside the loop; collect `NodeId`s first, as above. `remove_matching` and
+  `strip_tags` do that for you.
 - **Whitespace stays.** Removing an element leaves the whitespace around it.
   Collapse it yourself if it matters, or store Markdown
   ([Turn a page into Markdown for an LLM](reader-mode.md)) instead.

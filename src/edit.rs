@@ -22,6 +22,8 @@ use alloc::vec::Vec;
 
 use crate::builder;
 use crate::node::{AttrRange, Node, NodeId, RawKind, Span, SrcRange};
+#[cfg(feature = "query")]
+use crate::query::AsSelector;
 use crate::tags;
 use crate::tree::Dom;
 
@@ -133,6 +135,16 @@ impl Dom {
         }
         self.reordered = true;
         true
+    }
+
+    /// `before`, or — when that is `node` itself — the node after it, so that
+    /// placing `node` before the result leaves it where it already is.
+    fn before_other_than(&self, before: Option<NodeId>, node: NodeId) -> Option<NodeId> {
+        if before == Some(node) {
+            self.node(node).and_then(|n| n.next_sibling)
+        } else {
+            before
+        }
     }
 
     /// Parse `html` and insert its top-level nodes into `parent` before
@@ -323,8 +335,56 @@ impl Dom {
     /// assert_eq!(dom.to_html(), r#"<p class="x">hi</p>"#);
     /// ```
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
+        self.filter_attrs(id, |k| !k.eq_ignore_ascii_case(name));
+    }
+
+    /// Remove every attribute named in `names` (ASCII case-insensitive) from
+    /// an element. Returns how many were removed (each duplicate counts); 0
+    /// for non-elements.
+    ///
+    /// ```
+    /// let mut dom = domq::parse(r#"<p class=x style="color:red" onclick="go()">hi</p>"#);
+    /// let p = dom.root().unwrap().id();
+    /// assert_eq!(dom.remove_attrs(p, &["style", "ONCLICK", "missing"]), 2);
+    /// assert_eq!(dom.to_html(), r#"<p class="x">hi</p>"#);
+    /// ```
+    pub fn remove_attrs(&mut self, id: NodeId, names: &[&str]) -> usize {
+        self.filter_attrs(id, |k| !names.iter().any(|n| k.eq_ignore_ascii_case(n)))
+    }
+
+    /// Remove all of an element's attributes. Returns how many were removed;
+    /// 0 for non-elements. To keep some, use [`Dom::retain_attrs`].
+    ///
+    /// ```
+    /// let mut dom = domq::parse(r#"<font face=Arial size=2 color=red>hi</font>"#);
+    /// let font = dom.root().unwrap().id();
+    /// assert_eq!(dom.remove_all_attrs(font), 3);
+    /// assert_eq!(dom.to_html(), "<font>hi</font>");
+    /// ```
+    pub fn remove_all_attrs(&mut self, id: NodeId) -> usize {
+        self.filter_attrs(id, |_| false)
+    }
+
+    /// Keep only the attributes named in `keep` (ASCII case-insensitive),
+    /// removing all others from an element — an allow-list, the inverse of
+    /// [`Dom::remove_attrs`]. Returns how many were removed; 0 for
+    /// non-elements.
+    ///
+    /// ```
+    /// let mut dom = domq::parse(r#"<a href=/x onclick="track()" style="color:red" title=t>x</a>"#);
+    /// let a = dom.root().unwrap().id();
+    /// assert_eq!(dom.retain_attrs(a, &["href", "title"]), 2);
+    /// assert_eq!(dom.to_html(), r#"<a href="/x" title="t">x</a>"#);
+    /// ```
+    pub fn retain_attrs(&mut self, id: NodeId, keep: &[&str]) -> usize {
+        self.filter_attrs(id, |k| keep.iter().any(|n| k.eq_ignore_ascii_case(n)))
+    }
+
+    /// Remove the attributes of element `id` whose name `keep` rejects,
+    /// keeping the others in order. Returns how many were removed.
+    fn filter_attrs(&mut self, id: NodeId, keep: impl Fn(&str) -> bool) -> usize {
         let Some(attrs) = self.attr_range(id) else {
-            return;
+            return 0;
         };
         self.invalidate_noscript();
         // Pack the attributes that stay at the front of the run, in order.
@@ -333,7 +393,7 @@ impl Dom {
             let Some(&(k, v)) = self.attrs.get(i) else {
                 break;
             };
-            if self.span_str(k).eq_ignore_ascii_case(name) {
+            if !keep(self.span_str(k)) {
                 continue;
             }
             if let Some(slot) = self.attrs.get_mut(attrs.start as usize + kept) {
@@ -343,7 +403,7 @@ impl Dom {
         }
         let removed = attrs.len as usize - kept;
         if removed == 0 {
-            return;
+            return 0;
         }
         if attrs.range().end == self.attrs.len() {
             self.attrs.truncate(attrs.start as usize + kept);
@@ -358,6 +418,7 @@ impl Dom {
             },
         );
         self.maybe_compact_attrs();
+        removed
     }
 
     /// The attribute run of element `id` (`None` for other nodes).
@@ -596,6 +657,121 @@ impl Dom {
         }
     }
 
+    /// Move `node` (with its subtree) to just after `reference`, as its
+    /// sibling — at the top level if `reference` is a top-level node.
+    ///
+    /// The mirror of [`Dom::insert_before`], with the same rules: `node` may
+    /// come from anywhere, and the call returns `false` and changes nothing if
+    /// `reference` is detached with no parent, if `node` is `reference`, or if
+    /// `node` contains `reference` (a cycle). A `node` already just after
+    /// `reference` stays there (and `true` is returned).
+    ///
+    /// ```
+    /// let mut dom = domq::parse("<h1>Title</h1><p>Body</p><hr>");
+    /// let h1 = dom.root().unwrap().id();
+    /// let hr = dom.find_by_tag("hr").next().unwrap().id();
+    /// assert!(dom.insert_after(h1, hr));
+    /// assert_eq!(dom.to_html(), "<h1>Title</h1><hr><p>Body</p>");
+    ///
+    /// let mut dom = domq::parse("<div><p>x</p></div>");
+    /// let div = dom.root().unwrap().id();
+    /// let p = dom.find_by_tag("p").next().unwrap().id();
+    /// assert!(!dom.insert_after(p, div)); // <div> contains <p>: refused
+    /// ```
+    pub fn insert_after(&mut self, reference: NodeId, node: NodeId) -> bool {
+        if node == reference {
+            return false;
+        }
+        let Some(parent) = self.container(reference) else {
+            return false;
+        };
+        let next = self.node(reference).and_then(|n| n.next_sibling);
+        let before = self.before_other_than(next, node);
+        self.place(node, parent, before)
+    }
+
+    /// Move `child` (with its subtree) to the start of `parent`'s children.
+    ///
+    /// The mirror of [`Dom::append_child`], with the same rules: `child` may
+    /// come from anywhere, a detached `parent` leaves it detached, and the
+    /// call returns `false` and changes nothing if `parent` cannot have
+    /// children or if `parent` is `child` or inside it (a cycle).
+    ///
+    /// ```
+    /// let mut dom = domq::parse("<ul><li>b</li><li>a</li></ul>");
+    /// let ul = dom.root().unwrap().id();
+    /// let a = dom.find_by_tag("li").nth(1).unwrap().id();
+    /// assert!(dom.prepend_child(ul, a));
+    /// assert_eq!(dom.to_html(), "<ul><li>a</li><li>b</li></ul>");
+    /// assert!(!dom.prepend_child(a, ul)); // the <ul> contains it: refused
+    /// ```
+    pub fn prepend_child(&mut self, parent: NodeId, child: NodeId) -> bool {
+        if self.shape(parent) != Some(Shape::Container) {
+            return false;
+        }
+        let first = self.node(parent).and_then(|n| n.first_child);
+        let before = self.before_other_than(first, child);
+        self.place(child, Some(parent), before)
+    }
+
+    /// Move `node` (with its subtree) to the end of the top level, after the
+    /// last top-level node: the one place [`Dom::append_child`] (which needs
+    /// a parent) and [`Dom::insert_before`] (which needs a node to go before)
+    /// cannot reach, for instance in an empty document.
+    ///
+    /// Like `append_child`, `node` may come from anywhere: a created node, a
+    /// removed one, or one elsewhere in the document. Its subtree is part of
+    /// the document afterwards. Returns `false` only for an unknown id: no
+    /// top-level position can make a cycle.
+    ///
+    /// ```
+    /// let mut dom = domq::parse("<main><footer>f</footer><p>x</p></main>");
+    /// let footer = dom.find_by_tag("footer").next().unwrap().id();
+    /// assert!(dom.append_root(footer));
+    /// assert_eq!(dom.to_html(), "<main><p>x</p></main><footer>f</footer>");
+    ///
+    /// let mut dom = domq::parse("");
+    /// let p = dom.create_element("p").unwrap();
+    /// assert!(dom.append_root(p));
+    /// assert_eq!(dom.to_html(), "<p></p>");
+    /// ```
+    pub fn append_root(&mut self, node: NodeId) -> bool {
+        self.place(node, None, None)
+    }
+
+    /// Put `new` (with its subtree) in `old`'s place and remove `old`, which
+    /// — like any removed node (see [`Dom::remove`]) — stays valid and can be
+    /// inserted again.
+    ///
+    /// `new` may come from anywhere, like [`Dom::append_child`]'s, including
+    /// from inside `old`: replacing an element by one of its own descendants
+    /// works. Returns `false` and changes nothing if `old` has no place (it is
+    /// detached with no parent), if `new` is `old`, or if `new` contains `old`
+    /// (a cycle). In a removed subtree, `new` ends up detached with it.
+    ///
+    /// ```
+    /// let mut dom = domq::parse("<p>Hi <span class=user>Ann</span></p>");
+    /// let span = dom.find_by_tag("span").next().unwrap().id();
+    /// let b = dom.create_element("b").unwrap();
+    /// let name = dom.get(span).unwrap().first_child().unwrap().id();
+    /// assert!(dom.append_child(b, name));
+    /// assert!(dom.replace_with(span, b));
+    /// assert_eq!(dom.to_html(), "<p>Hi <b>Ann</b></p>");
+    /// assert!(dom.get(span).unwrap().is_detached());
+    ///
+    /// let p = dom.root().unwrap().id();
+    /// assert!(!dom.replace_with(b, p)); // <p> contains <b>: refused
+    /// assert!(dom.replace_with(p, b)); // but <b> may replace its ancestor
+    /// assert_eq!(dom.to_html(), "<b>Ann</b>");
+    /// ```
+    pub fn replace_with(&mut self, old: NodeId, new: NodeId) -> bool {
+        if !self.insert_before(old, new) {
+            return false;
+        }
+        self.remove(old);
+        true
+    }
+
     /// Wrap a node in a new `tag` element, which takes the node's place.
     /// Returns the wrapper's id, or `None` (changing nothing) if `id` is
     /// unknown, or `tag` is a void element or not a valid tag name (see
@@ -732,6 +908,84 @@ impl Dom {
             }
             None => Vec::new(),
         }
+    }
+
+    /// Parse `html` and put its nodes in `id`'s place, in order, removing
+    /// `id` (see [`Dom::remove`]: it stays valid) — the DOM's
+    /// `outerHTML = html`. Returns the ids of the inserted top-level nodes. If
+    /// `html` produces none, `id` is simply removed. If `id` is detached with
+    /// no parent, there is no place to fill: nothing changes and nothing is
+    /// returned. See [`Dom::append_html`] for how the fragment is parsed.
+    ///
+    /// ```
+    /// let mut dom = domq::parse("<p>Price: <span class=price>$5</span></p>");
+    /// let span = dom.find_by_class("price").next().unwrap().id();
+    /// let ids = dom.replace_with_html(span, "<s>$5</s> <b>$4</b>");
+    /// assert_eq!(ids.len(), 3);
+    /// assert_eq!(dom.to_html(), "<p>Price: <s>$5</s> <b>$4</b></p>");
+    /// assert!(dom.get(span).unwrap().is_detached());
+    /// ```
+    pub fn replace_with_html(&mut self, id: NodeId, html: &str) -> Vec<NodeId> {
+        let Some(parent) = self.container(id) else {
+            return Vec::new();
+        };
+        let ids = self.insert_fragment(parent, Some(id), html);
+        self.remove(id);
+        ids
+    }
+
+    // --- by selector -----------------------------------------------------
+
+    /// Remove every element matching a CSS selector (see [`Dom::remove`]) and
+    /// return how many matched. A match inside another match leaves the
+    /// document with it and stays in its removed subtree.
+    ///
+    /// The same as collecting the ids [`Dom::select`] finds and removing each
+    /// one that is still attached, which `select`'s borrow of the document
+    /// otherwise makes you write out. `selector` may be anything `select` takes
+    /// (see [`AsSelector`](crate::AsSelector)); an invalid one matches nothing.
+    /// Needs the `query` feature.
+    ///
+    /// ```
+    /// let mut dom = domq::parse(
+    ///     "<div>Hi<script>track()</script><div class=ad>Buy <b class=ad>now</b></div></div>",
+    /// );
+    /// assert_eq!(dom.remove_matching("script, .ad"), 3);
+    /// assert_eq!(dom.to_html(), "<div>Hi</div>");
+    /// ```
+    #[cfg(feature = "query")]
+    pub fn remove_matching<S: AsSelector + ?Sized>(&mut self, selector: &S) -> usize {
+        let ids: Vec<NodeId> = self.select(selector).map(|n| n.id()).collect();
+        for &id in &ids {
+            // `select` lists ancestors first: a match already detached is in
+            // a subtree removed before it, and is left there as it is.
+            if self.node(id).is_some_and(|n| !n.detached) {
+                self.remove(id);
+            }
+        }
+        ids.len()
+    }
+
+    /// Unwrap every element matching a CSS selector (see [`Dom::unwrap`]): its
+    /// children move up into its place and it is removed — the tags go, the
+    /// content stays. Returns how many elements were unwrapped.
+    ///
+    /// The matches are all found first, in the document as it is, then
+    /// unwrapped; a match nested in another is unwrapped too. `selector` may be
+    /// anything [`Dom::select`] takes (see [`AsSelector`](crate::AsSelector));
+    /// an invalid one matches nothing. Needs the `query` feature.
+    ///
+    /// ```
+    /// let mut dom = domq::parse(
+    ///     "<p><font color=red>Big <b><font size=7>sale</font></b></font> today</p>",
+    /// );
+    /// assert_eq!(dom.strip_tags("font"), 2);
+    /// assert_eq!(dom.to_html(), "<p>Big <b>sale</b> today</p>");
+    /// ```
+    #[cfg(feature = "query")]
+    pub fn strip_tags<S: AsSelector + ?Sized>(&mut self, selector: &S) -> usize {
+        let ids: Vec<NodeId> = self.select(selector).map(|n| n.id()).collect();
+        ids.into_iter().filter(|&id| self.unwrap(id)).count()
     }
 }
 

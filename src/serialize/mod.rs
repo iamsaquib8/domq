@@ -9,7 +9,9 @@
 //! - The default [`markdown`](crate#features) feature adds the zero-dependency
 //!   `Dom::to_markdown` / `NodeRef::to_markdown` (CommonMark + GFM tables),
 //!   and `to_markdown_chunks` (`chunk.rs`), which splits that Markdown into
-//!   heading-aware chunks for retrieval.
+//!   heading-aware chunks for retrieval, and `to_markdown_document`
+//!   (`frontmatter.rs`), which puts the page's metadata in front of it as
+//!   YAML frontmatter.
 //! - The default [`json`](crate#features) feature adds the hand-rolled,
 //!   zero-dependency [`Dom::to_json`](crate::Dom::to_json).
 //! - The optional `serde` feature adds `serde::Serialize` impls that produce the
@@ -31,6 +33,9 @@ mod markdown;
 
 #[cfg(feature = "markdown")]
 mod chunk;
+
+#[cfg(feature = "markdown")]
+mod frontmatter;
 
 #[cfg(feature = "markdown")]
 pub use chunk::Chunk;

@@ -19,6 +19,12 @@ release — nothing is compiled on the user's machine:
 
 The Linux binaries are statically linked (musl), so they run on any distro.
 
+The formula also installs shell completions (bash, zsh, fish) and the
+`domq(1)` man page. It does not ship them as files: `domq completions SHELL`
+and `domq man` print them, from the same option table the binary parses with,
+and the formula's `install` writes them out with
+`generate_completions_from_executable` and `domq man`.
+
 ## Files
 
 - [`domq.rb`](domq.rb) — the formula **template**. Its `sha256` values are

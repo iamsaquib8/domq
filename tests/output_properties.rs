@@ -44,10 +44,14 @@ fn html_soup() -> impl Strategy<Value = String> {
         "<a href=u>",
         "<a href='ééé'>",
         "<a href='data:text/plain,hi'>",
+        "<a href=text>",
+        "<a href='#é'>",
+        "<a href='?utm_é=1&gclid&x#'>",
         "</a>",
         "<img src=i alt='a*'>",
         "<img src='ééé' alt='m'>",
         "<img src='data:image/png;base64,xx' alt='d'>",
+        "<img src='é.svg?utm_x' alt=''>",
         "<br>",
         "<hr>",
         "<h1>",
@@ -163,12 +167,13 @@ fn serialize_all(dom: &Dom) -> (String, String) {
     {
         use domq::{ImageStyle, LinkStyle, MarkdownOptions};
         // Exercise option combinations, including drop_data_uris on non-ASCII
-        // and data: URLs from the soup generator (#88).
+        // and data: URLs from the soup generator (#88), and `minimal`.
         for drop in [false, true] {
             for link in [LinkStyle::Inline, LinkStyle::Reference, LinkStyle::Footer] {
                 for image in [ImageStyle::Keep, ImageStyle::AltOnly, ImageStyle::Drop] {
                     let opts = MarkdownOptions::default()
                         .drop_data_uris(drop)
+                        .minimal(drop)
                         .link_style(link)
                         .image_style(image);
                     let _ = dom.to_markdown_with(&opts);

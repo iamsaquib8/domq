@@ -59,18 +59,20 @@ flowchart LR
    from the input length (sized for dense markup); the node and attribute
    arenas are shrunk after parsing if more than half is unused (prose).
 4. **Editing** (`src/edit.rs`) — `remove`, attribute edits, `set_text`,
-   `rename`, `create_*`, `append_child` / `insert_before`, `wrap` / `unwrap`,
-   and parsed-fragment insertion. Removed and created nodes stay in the arena
-   flagged `detached` (always uniformly per subtree) and every iterator skips
-   them. While no node has been inserted mid-document, arena order *is* document
-   order and `Dom::nodes()` is a plain scan; the first insertion or move sets a
-   `reordered` flag and `nodes()` switches to an allocation-free walk of the
-   links. Moves refuse to create cycles. Adding an attribute appends to the
-   element's run when it ends the attribute arena, and otherwise moves the run
-   to the end first; the slots left behind are counted, and the arena is
-   compacted once they outnumber the live slots plus the nodes, so any edit
-   sequence stays linear. Fragment insertion parses the fragment on its own
-   and appends its arenas wholesale, shifting ids, spans and runs.
+   `rename`, `create_*`, node moves (`append_child` / `prepend_child` /
+   `append_root`, `insert_before` / `insert_after`, `replace_with`), `wrap` /
+   `unwrap`, and parsed-fragment insertion. Removed and created nodes stay in
+   the arena flagged `detached` (always uniformly per subtree) and every
+   iterator skips them. While no node has been inserted mid-document, arena
+   order *is* document order and `Dom::nodes()` is a plain scan; the first
+   insertion or move sets a `reordered` flag and `nodes()` switches to an
+   allocation-free walk of the links. Moves refuse to create cycles. Adding an
+   attribute appends to the element's run when it ends the attribute arena, and
+   otherwise moves the run to the end first; the slots left behind are counted,
+   and the arena is compacted once they outnumber the live slots plus the
+   nodes, so any edit sequence stays linear. Fragment insertion parses the
+   fragment on its own and appends its arenas wholesale, shifting ids, spans
+   and runs.
 5. **Selectors** (`src/query.rs`, `query` feature) — a hand-written CSS parser
    producing a compiled `Selector`, and a right-to-left matcher. Descendant and
    `~` chains take the nearest match per segment, so matching never backtracks

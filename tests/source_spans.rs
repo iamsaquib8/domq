@@ -1,7 +1,7 @@
 //! `NodeRef::source_range` and `line_col`: every node kind, implicit and
 //! mis-nested closes, entities, CRLF, multi-byte UTF-8.
 
-use domq::{Dom, line_col, parse};
+use domq::{Dom, LineIndex, line_col, parse};
 
 /// The source text of every node, in document order.
 fn spans<'s>(dom: &Dom, src: &'s str) -> Vec<&'s str> {
@@ -192,4 +192,47 @@ fn line_col_edge_cases() {
     assert_eq!(line_col(s, 4), (1, 2));
     assert_eq!(line_col(s, 5), (1, 3));
     assert_eq!(line_col(s, usize::MAX), (1, 4));
+}
+
+#[test]
+fn line_index_matches_line_col_on_the_edge_cases() {
+    let cases = [
+        "",
+        "abc",
+        "a\nb",
+        "a\r\nb",
+        "a\rb",
+        "\n\n\n",
+        "\r\n\r\n",
+        "\r\r\n\n\r",
+        "x🦀y",
+        "é\r\n🦀\rж\n",
+    ];
+    for src in cases {
+        let index = LineIndex::new(src);
+        for byte in (0..=src.len() + 2).chain([usize::MAX]) {
+            assert_eq!(
+                index.line_col(byte),
+                line_col(src, byte),
+                "{src:?} at {byte}"
+            );
+        }
+    }
+    // Long lines, ASCII and not, across the index's 256-byte blocks.
+    let ascii = format!("{}\n{}", "a".repeat(1_000), "b".repeat(600));
+    let index = LineIndex::new(&ascii);
+    assert_eq!(index.line_col(999), (1, 1_000));
+    assert_eq!(index.line_col(1_001), (2, 1));
+    assert_eq!(index.line_col(1_601), (2, 601));
+    let mixed = format!("<p>{}</p>\r\n{}", "é😀x".repeat(300), "ж".repeat(200));
+    let index = LineIndex::new(&mixed);
+    for byte in (0..=mixed.len()).step_by(7).chain([mixed.len()]) {
+        assert_eq!(index.line_col(byte), line_col(&mixed, byte), "at {byte}");
+    }
+    assert_eq!(index.line_col(mixed.len()), (2, 201));
+    // Debug shows the size, not the source.
+    assert_eq!(
+        format!("{:?}", LineIndex::new("a\nb")),
+        "LineIndex { len: 3, lines: 2 }"
+    );
 }

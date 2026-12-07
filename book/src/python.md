@@ -26,6 +26,7 @@ package has no editing and no streaming API: those are in Rust.
 | `decode(bytes, encoding=None)` | Decodes bytes to text with WHATWG encoding sniffing; returns `Decoded`. |
 | `resolve_url(base, relative)` | Resolves `relative` against `base` (RFC 3986 section 5.2). |
 | `resolve_srcset(base, srcset)` | Resolves every URL in a `srcset` value. |
+| `estimated_tokens(text)` | About how many tokens a language model splits `text` into: 4 characters a token for ASCII, 3 for other scripts, 1 per CJK character. A heuristic for budgeting, not a tokenizer. |
 | `extract(cls, source)` | Fills dataclass `cls` from a string, `Document` or `Element`. See [dataclass extraction](#dataclass-extraction). |
 | `extract_all(cls, source)` | One `cls` per element matching `cls.__select__`. |
 | `__version__` | The package version, a `str`. |
@@ -52,8 +53,8 @@ A parsed page, from `domq.parse`. Safe to share between threads.
 | `links(base_url=None)` | Every `<a href>` and `<area href>` as a `Link`. |
 | `resources(base_url=None)` | Every embedded URL as a `Resource`. |
 | `to_text()` | Readable text: no scripts or styles, whitespace collapsed, a line per block. |
-| `to_markdown(*, links=None, images=None, drop_data_uris=False, base_url=None)` | CommonMark and GFM Markdown. `links` is `"inline"`, `"reference"` or `"footer"`; `images` is `"keep"`, `"alt"` or `"drop"`. |
-| `to_markdown_chunks(max_chars=None, *, links=None, images=None, drop_data_uris=False, base_url=None)` | Markdown split at headings into `Chunk`s of at most `max_chars` characters. Links are always inline. |
+| `to_markdown(*, links=None, images=None, drop_data_uris=None, base_url=None, frontmatter=False, preset=None)` | CommonMark and GFM Markdown. `links` is `"inline"`, `"reference"` or `"footer"`; `images` is `"keep"`, `"alt"` or `"drop"`. `frontmatter=True` puts the page's metadata first as YAML frontmatter. `preset="llm"` tunes it for a prompt (no empty, in-page or redundant links, tracking parameters, SVG or data: URIs; images as alt text); the other options apply on top. |
+| `to_markdown_chunks(max_chars=None, *, links=None, images=None, drop_data_uris=None, base_url=None, preset=None)` | Markdown split at headings into `Chunk`s of at most `max_chars` characters. Links are always inline. |
 | `tables(selector="table")` | Matching tables as rows of cell text, spans expanded. |
 | `to_csv(selector="table")` | Matching tables as RFC 4180 CSV. |
 | `outline()` | A `PageOutline` of landmarks, headings, links and controls. |
@@ -98,8 +99,8 @@ An element inside a `Document`; it keeps its document alive.
 | `parent` | Property: the parent element, or `None` for a top-level one. |
 | `children` | Property: the child elements (text and comments are skipped). |
 | `document` | Property: the `Document` this element belongs to. |
-| `to_markdown(*, links=None, images=None, drop_data_uris=False, base_url=None)` | This element as Markdown. |
-| `to_markdown_chunks(max_chars=None, *, links=None, images=None, drop_data_uris=False, base_url=None)` | Markdown chunks for this element's subtree. |
+| `to_markdown(*, links=None, images=None, drop_data_uris=None, base_url=None, frontmatter=False, preset=None)` | This element as Markdown; `frontmatter=True` puts the whole page's metadata first as YAML frontmatter, `preset="llm"` tunes it for a prompt. |
+| `to_markdown_chunks(max_chars=None, *, links=None, images=None, drop_data_uris=None, base_url=None, preset=None)` | Markdown chunks for this element's subtree. |
 | `outline()` | A `PageOutline` for this element's subtree. |
 | `to_json()` | This element's subtree as a JSON string. |
 

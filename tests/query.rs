@@ -364,6 +364,48 @@ fn contains_is_a_case_sensitive_text_search() {
 }
 
 #[test]
+fn contains_with_the_i_flag_ignores_ascii_case() {
+    let dom = parse(
+        "<ul id=u><li id=a>Hello <b>World</b></li><li id=b>hello</li>\
+         <li id=c>HELLO, ÉCOLE</li><li id=d>école</li></ul>",
+    );
+    assert_eq!(sel(&dom, "li:contains('ABC' i)"), NONE);
+    assert_eq!(sel(&dom, "li:contains('hello' i)"), ["a", "b", "c"]);
+    assert_eq!(sel(&dom, r#"li:contains("HeLLo WoRLD" i)"#), ["a"]);
+    assert_eq!(sel(&dom, "li:contains('hello'I)"), ["a", "b", "c"]); // no space, upper-case flag
+    assert_eq!(sel(&dom, "li:contains( 'hello'  i )"), ["a", "b", "c"]);
+    // ASCII only: `É` and `é` still differ.
+    assert_eq!(sel(&dom, "li:contains('école' i)"), ["d"]);
+    assert_eq!(sel(&dom, "li:contains('hello, É' i)"), ["c"]);
+    // ` s` (and no flag) stay case-sensitive.
+    assert_eq!(sel(&dom, "li:contains('hello' s)"), ["b"]);
+    assert_eq!(sel(&dom, "li:contains('hello' S)"), ["b"]);
+    assert_eq!(sel(&dom, "li:contains('hello')"), ["b"]);
+    // The flag needs a quoted string: unquoted text runs to the `)`.
+    let dom = parse("<p id=x>say hello i</p><p id=y>HELLO</p>");
+    assert_eq!(sel(&dom, "p:contains(hello i)"), ["x"]);
+    assert_eq!(sel(&dom, "p:contains('' i)"), ["x", "y"]);
+    // In a compound, a list and `:not()`.
+    assert_eq!(sel(&dom, "p:not(:contains('hello' i))"), NONE);
+    assert_eq!(
+        sel(&dom, "p:contains('x' i), #y:contains('Hello' I)"),
+        ["y"]
+    );
+}
+
+#[test]
+fn contains_flags_other_than_i_and_s_are_errors() {
+    let e = |pos: usize, msg: &str| (pos, msg.to_string());
+    assert_eq!(err(":contains('x' q)"), e(14, "unexpected 'q'"));
+    assert_eq!(err(":contains('x' is)"), e(15, "unexpected 's'"));
+    assert_eq!(err(":contains('x' i i)"), e(16, "unexpected 'i'"));
+    assert_eq!(err(":contains('x' é)"), e(14, "unexpected 'é'"));
+    assert_eq!(err(":contains('x' i"), e(15, "unexpected end of selector"));
+    assert!(Selector::parse(":contains('x' i)").is_ok());
+    assert!(Selector::parse(":contains(\"x\" s)").is_ok());
+}
+
+#[test]
 fn form_state_pseudo_classes() {
     let dom = parse(
         "<form><input id=i1 type=checkbox checked><input id=i2 disabled>\
@@ -558,6 +600,58 @@ fn accepts_str_string_and_selector() {
     // The iterator doesn't borrow the (temporary) node handle it came from.
     let items = dom.select_first("ul").unwrap().select("li");
     assert_eq!(items.count(), 2);
+}
+
+#[test]
+fn selection_helpers_read_attributes_and_text() {
+    use domq::NodeIterExt;
+
+    let dom = parse(
+        r#"<nav><a href="/a" id=x>One</a><a>Two &amp; a <b>half</b></a><a HREF='' title=T>Three</a>
+           <img src=i.png></nav><p class=note>Hi <i>there</i></p>"#,
+    );
+    // `attrs` skips the nodes without the attribute; names are ASCII
+    // case-insensitive, and an empty value is still a value.
+    assert_eq!(
+        dom.select("a").attrs("href").collect::<Vec<_>>(),
+        ["/a", ""]
+    );
+    assert_eq!(dom.select("a").attrs("HREF").count(), 2);
+    assert_eq!(
+        dom.select("nav *").attrs("title").collect::<Vec<_>>(),
+        ["T"]
+    );
+    assert_eq!(dom.select("a").attrs("rel").next(), None);
+    assert_eq!(dom.select("table").attrs("id").count(), 0);
+    // `texts` is each node's text content, entity-decoded.
+    assert_eq!(
+        dom.select("a").texts().collect::<Vec<_>>(),
+        ["One", "Two & a half", "Three"]
+    );
+    // The borrowed values outlive the iterator and the attribute name.
+    let hrefs: Vec<&str> = {
+        let name = String::from("href");
+        dom.select("a[href]").attrs(&name).collect()
+    };
+    assert_eq!(hrefs, ["/a", ""]);
+    // Any node iterator: scoped selections, the finders and tree walks.
+    let nav = dom.select_first("nav").unwrap();
+    assert_eq!(
+        nav.select("[src]").attrs("src").collect::<Vec<_>>(),
+        ["i.png"]
+    );
+    assert_eq!(
+        dom.find_by_class("note").texts().next().unwrap(),
+        "Hi there"
+    );
+    assert_eq!(nav.child_elements().attrs("id").collect::<Vec<_>>(), ["x"]);
+    assert_eq!(nav.children().texts().count(), nav.children().count());
+    let i = dom.select_first("i").unwrap();
+    assert_eq!(i.ancestors().attrs("class").collect::<Vec<_>>(), ["note"]);
+    // Pre-parsed selectors, chained with the usual adapters.
+    let sel = Selector::parse("nav > a").unwrap();
+    let firsts: Vec<_> = dom.select(&sel).texts().filter(|t| t.len() > 3).collect();
+    assert_eq!(firsts, ["Two & a half", "Three"]);
 }
 
 // --- robustness & performance ---------------------------------------------

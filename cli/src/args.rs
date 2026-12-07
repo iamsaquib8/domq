@@ -7,14 +7,18 @@ use std::ffi::OsString;
 use std::fmt;
 
 use crate::extract::Field;
+use crate::lint::Level;
 
 pub const HELP: &str = "\
 domq — query HTML with CSS selectors
 
 USAGE:
     domq [OPTIONS] [SELECTOR]...
+    domq [OPTIONS] [SELECTOR]... -f FILE -f FILE...
     domq lint [OPTIONS] [FILE]...    (see 'domq lint --help')
     domq mcp                         MCP server for AI agents (see 'domq mcp --help')
+    domq completions SHELL           Shell completions: bash, zsh, fish or powershell
+    domq man                         Print the man page (roff)
 
     Reads HTML from stdin (or --filename) and prints every element matching
     SELECTOR. Several SELECTOR arguments are joined with spaces. With no
@@ -26,9 +30,11 @@ EXAMPLES:
     curl -sL https://example.com/post | domq --main --markdown
     domq -e title=h1 -e price=.price -e 'tags=.tag[]' < product.html
     domq '.card' -e name=h2 -e url=a@href --jsonl < list.html
+    domq --main --chunks --max-chars 1500 < post.html
     domq --csv -1 < report.html > report.csv
     domq -c 'img:not([alt])' < page.html
     domq lint index.html docs/*.html
+    domq -t h1 -f a.html -f b.html
 
 OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
 --csv and -c each pick the format, so give at most one):
@@ -56,6 +62,14 @@ OUTPUT (default: matching elements as HTML, one per line; -t, -m, -j, --jsonl,
                                 alt or drop
         --markdown-drop-data-uris
                                 Strip data: URIs in Markdown links and images
+        --frontmatter           Start the Markdown with the page's metadata as
+                                YAML frontmatter (title, canonical, author,
+                                published, description, ..., word_count)
+        --llm                   Markdown for a prompt: no empty, in-page or
+                                redundant links, tracking parameters, SVG or
+                                data: URIs; images as their alt text
+        --tokens                Print an estimate of the output's size in LLM
+                                tokens instead (about 4 characters a token)
 
 EXTRACT:
     -e, --extract <NAME=SPEC>   Print a JSON object with a NAME key (repeat it);
@@ -72,6 +86,12 @@ EXTRACT:
                                 canonical, OpenGraph, JSON-LD, ...) as JSON
         --outline               Print a semantic outline of landmarks, headings,
                                 controls and forms (with --json / --jsonl)
+        --chunks                Print the Markdown in chunks for RAG: JSON Lines
+                                of {context, heading_path, markdown,
+                                estimated_tokens} (an array with --json); a
+                                SELECTOR chunks each match
+        --max-chars <N>         Target chunk size, in characters (default 2000;
+                                a longer single line stays intact)
 
 DOCUMENT:
     -r, --remove-nodes <SEL>    Remove nodes matching SEL before selecting
@@ -84,7 +104,10 @@ DOCUMENT:
                                 against --base (falls back to --base)
 
 INPUT / OUTPUT:
-    -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin)
+    -f, --filename <FILE>       Read from FILE instead of stdin ('-' = stdin);
+                                repeat it to read several files (see below)
+        --no-filename           With several files, print each one's output
+                                as is, one after another (no FILE: or \"file\")
     -o, --output <FILE>         Write to FILE instead of stdout
         --encoding <LABEL>      Decode the input as LABEL: utf-8, utf-16le,
                                 utf-16be or windows-1252 (default: detected from
@@ -93,6 +116,12 @@ INPUT / OUTPUT:
 
     -h, --help                  Print this help
     -V, --version               Print the version
+
+Several files: each output line starts with FILE: (so -c prints FILE:N),
+--jsonl adds a \"file\" field, --json prints [{\"file\": FILE, \"matches\": ...}],
+and --csv adds a first column with FILE. -1 applies to each file, and
+--exit-status to all of them. An unreadable file is reported and skipped (exit
+code 1).
 
 Selectors: type, .class, #id, [attr op value], descendant/child/sibling
 combinators, :nth-child(), :not(), :is(), :has(), :contains(\"text\"), and more.
@@ -129,7 +158,9 @@ TOOLS (all read-only):
 
     markdown and chunks also take links (inline, reference, footer), images
     (keep, alt, drop) and drop_data_uris, like the --markdown-* flags. Chunks
-    always write links inline: each chunk must stand alone.
+    always write links inline: each chunk must stand alone. Both take preset
+    \"llm\", like --llm, and report estimated_tokens (like --tokens) in their
+    structured result. markdown takes frontmatter too, like --frontmatter.
 
 SETUP:
     Claude Code:   claude mcp add domq -- domq mcp
@@ -151,6 +182,16 @@ USAGE:
 
         FILE:LINE:COLUMN: LEVEL: MESSAGE [RULE]
 
+    A directory stands for its .html and .htm files at any depth. A quoted
+    pattern is expanded by domq itself, the same in every shell: * and ?
+    match within a name, ** any number of directories
+    ('public/**/*.html'). Both skip names that start with a dot (unless the
+    pattern does) and go in sorted order.
+
+    When anything was reported, a summary follows on stderr:
+
+        2 errors, 1 warning, 0 notes in 4 files
+
 RULES:
     img-alt             error    <img> without alt (alt=\"\" marks a decorative
                                  image; aria-label, title or role=presentation
@@ -160,13 +201,18 @@ RULES:
     empty-button        error    <button> / <input type=button> without a name
     duplicate-id        error    an id that is already used (reported where it
                                  repeats, naming the first use)
+    missing-id-ref      error    aria-labelledby, aria-describedby or <label
+                                 for> naming an id that no element has
     heading-order       warning  a skipped heading level (<h4> after <h2>)
+    missing-anchor      warning  an in-page link (href=\"#x\") to no id or <a
+                                 name> (#, #top, #/routes and pages with a
+                                 <base href> are not checked)
     unclosed-element    warning  an element whose end tag HTML requires was
                                  closed by another tag, or never closed
     mismatched-end-tag  warning  an end tag that also closed such elements
                                  (<b><i>x</b>)
     stray-end-tag, unterminated-tag, unterminated-comment, unterminated-cdata,
-    unexpected-eof, bogus-comment
+    unexpected-eof, bogus-comment, unexpected-equals-sign, parse-error
                         warning  other markup the parser had to recover from
     implicitly-closed   note     an omitted optional end tag (</li>, </p>,
                                  </td>, ...): valid HTML
@@ -176,17 +222,32 @@ RULES:
                                  anyway (&copy 2026; also a bare & in a URL
                                  in text: ?a=1&copy=2 reads as ?a=1©=2)
 
+    Content in a hidden or aria-hidden=true element needs no name or alt and
+    is not part of the heading order; <template> content has its own ids and
+    heading order (references may still point into or out of it). An
+    aria-labelledby names an element only when one of its ids exists.
+
 OPTIONS:
-        --format <FORMAT>       text (default) or json: one JSON array of
-                                {file, line, column, level, rule, message}
+        --format <FORMAT>       Output format: text (default), json or sarif.
+                                json: one JSON array of {file, line, column,
+                                level, rule, message}; sarif: a SARIF 2.1.0 log,
+                                for GitHub code scanning (upload-sarif)
     -q, --quiet                 Do not print notes
+        --allow <RULE>          Do not report RULE (repeatable; or a comma-
+                                separated list of rules)
+        --deny <RULE>           Report RULE as an error, so that it fails the
+                                run (repeatable; or a comma-separated list);
+                                the last --allow or --deny of a rule wins
+        --summary               Print the summary in every format, also when
+                                nothing is found
         --encoding <LABEL>      Decode the input as LABEL (see 'domq --help')
     -h, --help                  Print this help
 
 EXIT CODES:
     0  no errors or warnings (notes do not count)
-    1  errors or warnings found
-    2  bad usage, or a FILE could not be read
+    1  errors or warnings found (after --allow and --deny)
+    2  bad usage, a FILE could not be read, or a directory or pattern has no
+       files (the other FILEs are still checked)
 ";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -228,22 +289,37 @@ pub struct Options {
     pub links: bool,
     pub meta: bool,
     pub outline: bool,
+    pub chunks: bool,
+    /// `--max-chars`: the largest chunk.
+    pub max_chars: Option<usize>,
     pub remove: Vec<String>,
     pub main: bool,
     pub base: Option<String>,
     pub detect_base: bool,
-    pub input: Option<String>,
+    /// The files to read, in order; empty = stdin.
+    pub inputs: Vec<String>,
+    pub no_filename: bool,
     pub output: Option<String>,
     pub encoding: Option<String>,
     pub markdown_links: Option<String>,
     pub markdown_images: Option<String>,
     pub markdown_drop_data_uris: bool,
+    /// The subcommand the first argument looks like a misspelling of (it is
+    /// read as a selector), to suggest when that leaves nothing to read.
+    pub command_typo: Option<&'static str>,
+    pub frontmatter: bool,
+    pub llm: bool,
+    pub tokens: bool,
 }
 
 impl Options {
     /// Build [`domq::MarkdownOptions`] from CLI flags.
     pub fn markdown_options(&self) -> domq::MarkdownOptions {
-        let mut mo = domq::MarkdownOptions::default();
+        let mut mo = if self.llm {
+            domq::MarkdownOptions::llm()
+        } else {
+            domq::MarkdownOptions::default()
+        };
         if let Some(links) = &self.markdown_links {
             mo.link_style = match links.as_str() {
                 "reference" => domq::LinkStyle::Reference,
@@ -258,7 +334,7 @@ impl Options {
                 _ => domq::ImageStyle::Keep,
             };
         }
-        mo.drop_data_uris = self.markdown_drop_data_uris;
+        mo.drop_data_uris |= self.markdown_drop_data_uris;
         if let Some(base) = &self.base {
             mo.base_url = Some(base.clone());
         }
@@ -266,26 +342,81 @@ impl Options {
     }
 }
 
+/// `domq lint` report formats.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum LintFormat {
+    #[default]
+    Text,
+    Json,
+    /// SARIF 2.1.0, for GitHub code scanning and other tools.
+    Sarif,
+}
+
 /// `domq lint` options.
 #[derive(Debug, Default)]
 pub struct LintOptions {
     /// Files to check; empty = stdin.
     pub files: Vec<String>,
-    pub json: bool,
+    pub format: LintFormat,
     /// Leave out notes.
     pub quiet: bool,
+    /// Rule levels from `--allow` (`None`: not reported) and `--deny`
+    /// (`Some(Level::Error)`), in order: the last one for a rule wins.
+    pub levels: Vec<(&'static str, Option<Level>)>,
+    /// Print the summary line in every format, also when nothing is found.
+    pub summary: bool,
     pub encoding: Option<String>,
 }
 
 #[derive(Debug)]
 pub enum Command {
-    Run(Options),
+    Run(Box<Options>),
     Lint(LintOptions),
     Mcp,
+    Completions(Shell),
+    Man,
     Help,
     LintHelp,
     McpHelp,
     Version,
+}
+
+impl Command {
+    /// Whether the command reads its input from stdin without having been
+    /// told to: no input file was named (an explicit `-` asks for stdin).
+    /// `domq mcp` speaks its protocol on stdin, so it is not "input" here.
+    pub fn reads_stdin_implicitly(&self) -> bool {
+        match self {
+            Command::Run(opts) => opts.inputs.is_empty(),
+            Command::Lint(opts) => opts.files.is_empty(),
+            _ => false,
+        }
+    }
+}
+
+/// When `cmd` would wait for input on an interactive terminal, the usage
+/// hint to print instead (a bare `domq p` would otherwise sit there, silent,
+/// until Ctrl-D).
+pub fn terminal_input_hint(cmd: &Command, stdin_is_terminal: bool) -> Option<ArgError> {
+    if !stdin_is_terminal || !cmd.reads_stdin_implicitly() {
+        return None;
+    }
+    let typo = match cmd {
+        Command::Lint(_) => {
+            return Some(ArgError::lint(
+                "no input: name the files to check or pipe HTML in ('-' reads the terminal)".into(),
+            ));
+        }
+        Command::Run(opts) => opts.command_typo,
+        _ => None,
+    };
+    let hint = match typo {
+        Some(cmd) => format!("; did you mean 'domq {cmd}'?"),
+        None => String::new(),
+    };
+    Some(ArgError::new(format!(
+        "no input: pipe HTML in or use -f FILE ('-f -' reads the terminal){hint}"
+    )))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -333,10 +464,15 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
     match args.first().map(String::as_str) {
         Some("lint") => return parse_lint(args.into_iter().skip(1)),
         Some("mcp") => return parse_mcp(args.into_iter().skip(1)),
+        Some("completions") => return parse_completions(args.into_iter().skip(1)),
+        Some("man") => return parse_man(args.into_iter().skip(1)),
         _ => {}
     }
 
-    let mut opts = Options::default();
+    let mut opts = Options {
+        command_typo: args.first().and_then(|first| subcommand_typo(first)),
+        ..Options::default()
+    };
     let mut selector: Vec<String> = Vec::new();
     let mut args = args.into_iter();
 
@@ -350,8 +486,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
                 Some((n, v)) => (n, Some(v.to_string())),
                 None => (long, None),
             };
-            let flag = Flag::from_long(name)
-                .ok_or_else(|| ArgError::new(format!("unknown option '--{name}'")))?;
+            let flag = Flag::from_long(name).ok_or_else(|| unknown_long(name))?;
             if flag.takes_value() {
                 let value = match inline {
                     Some(v) => v,
@@ -366,11 +501,28 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
                 return Ok(cmd);
             }
         } else if arg.len() > 1 && arg.starts_with('-') {
+            let word = arg.get(1..).unwrap_or("");
+            // `-text` would read as `-t -e xt`, and `-output` as `-o utput`
+            // (writing a file named `utput`): a documented long option with
+            // one dash is a mistake, not a bundle (undocumented aliases such as
+            // `file` are not intercepted so `-file` stays `-f ile`).
+            if word.chars().count() > 1 && main_options().any(|o| o.long == word) {
+                return Err(ArgError::new(format!(
+                    "unknown option '{arg}' (did you mean '-{arg}'?)"
+                )));
+            }
             // One or more bundled short flags: `-tw`, `-ahref`, `-a href`.
             let chars = arg.char_indices().skip(1);
             for (i, c) in chars {
-                let flag = Flag::from_short(c)
-                    .ok_or_else(|| ArgError::new(format!("unknown option '-{c}'")))?;
+                let flag = Flag::from_short(c).ok_or_else(|| {
+                    // `-jsno`: a misspelt long option with one dash.
+                    let longs: Vec<&'static str> = main_options().map(|o| o.long).collect();
+                    let hint = match closest(word, longs.iter().copied()) {
+                        Some(long) => format!(" (did you mean '--{long}'?)"),
+                        None => String::new(),
+                    };
+                    ArgError::new(format!("unknown option '-{c}'{hint}"))
+                })?;
                 if flag.takes_value() {
                     let rest = arg.get(i + c.len_utf8()..).unwrap_or("");
                     let value = if rest.is_empty() {
@@ -392,7 +544,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
 
     opts.selector = selector.join(" ").trim().to_string();
     validate(&mut opts)?;
-    Ok(Command::Run(opts))
+    Ok(Command::Run(Box::new(opts)))
 }
 
 /// Parse the arguments after `lint`.
@@ -415,12 +567,22 @@ fn parse_lint(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
         match name {
             "-h" | "--help" => return Ok(Command::LintHelp),
             "-q" | "--quiet" if inline.is_none() => opts.quiet = true,
+            "--summary" if inline.is_none() => opts.summary = true,
+            "--allow" | "--deny" => {
+                let level = (name == "--deny").then_some(Level::Error);
+                for rule in value(inline)?.split(',').map(str::trim) {
+                    let rule = crate::lint::rule(rule)
+                        .ok_or_else(|| ArgError::lint(format!("unknown lint rule '{rule}'")))?;
+                    opts.levels.push((rule.name, level));
+                }
+            }
             "--format" => match value(inline)?.as_str() {
-                "text" => opts.json = false,
-                "json" => opts.json = true,
+                "text" => opts.format = LintFormat::Text,
+                "json" => opts.format = LintFormat::Json,
+                "sarif" => opts.format = LintFormat::Sarif,
                 other => {
                     return Err(ArgError::lint(format!(
-                        "--format must be 'text' or 'json', not '{other}'"
+                        "--format must be 'text', 'json' or 'sarif', not '{other}'"
                     )));
                 }
             },
@@ -435,7 +597,12 @@ fn parse_lint(mut args: impl Iterator<Item = String>) -> Result<Command, ArgErro
             }
             "-" => opts.files.push(arg),
             _ if name.starts_with('-') => {
-                return Err(ArgError::lint(format!("unknown lint option '{arg}'")));
+                let longs: Vec<&'static str> = LINT_OPTIONS.iter().map(|o| o.long).collect();
+                let hint = match name.strip_prefix("--") {
+                    Some(long) => did_you_mean(long, &longs),
+                    None => String::new(),
+                };
+                return Err(ArgError::lint(format!("unknown lint option '{arg}'{hint}")));
             }
             _ => opts.files.push(arg),
         }
@@ -448,34 +615,131 @@ fn parse_mcp(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError
     match args.next().as_deref() {
         None => Ok(Command::Mcp),
         Some("-h" | "--help") => Ok(Command::McpHelp),
-        Some(arg) => Err(ArgError::mcp(format!(
-            "unexpected argument '{arg}' (domq mcp takes no options)"
+        Some(arg) => {
+            let hint = match arg
+                .strip_prefix("--")
+                .and_then(|a| suggest_long(a, &["help"]))
+            {
+                Some(long) => format!("; did you mean '--{long}'?"),
+                None => String::new(),
+            };
+            Err(ArgError::mcp(format!(
+                "unexpected argument '{arg}' (domq mcp takes no options{hint})"
+            )))
+        }
+    }
+}
+
+/// A shell `domq completions` writes a script for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+    Powershell,
+}
+
+/// The shells, by the names `domq completions` takes (`pwsh` is what
+/// Homebrew's `generate_completions_from_executable` passes for PowerShell).
+const SHELLS: &[(&str, Shell)] = &[
+    ("bash", Shell::Bash),
+    ("zsh", Shell::Zsh),
+    ("fish", Shell::Fish),
+    ("powershell", Shell::Powershell),
+    ("pwsh", Shell::Powershell),
+];
+
+/// The shell names `domq completions` documents.
+pub(crate) const SHELL_NAMES: &[&str] = &["bash", "zsh", "fish", "powershell"];
+
+/// Parse the arguments after `completions`: one SHELL.
+fn parse_completions(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError> {
+    let shells = "bash, zsh, fish or powershell";
+    let shell = match args.next().as_deref() {
+        None => {
+            return Err(ArgError::new(format!(
+                "domq completions needs a SHELL: {shells}"
+            )));
+        }
+        Some("-h" | "--help") => return Ok(Command::Help),
+        Some(name) => match SHELLS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            Some(&(_, shell)) => shell,
+            None => {
+                let hint = match closest(name, SHELL_NAMES.iter().copied()) {
+                    Some(shell) => format!("; did you mean '{shell}'?"),
+                    None => String::new(),
+                };
+                return Err(ArgError::new(format!(
+                    "unknown shell '{name}' (domq completions supports {shells}{hint})"
+                )));
+            }
+        },
+    };
+    match args.next() {
+        None => Ok(Command::Completions(shell)),
+        Some(arg) => Err(ArgError::new(format!(
+            "unexpected argument '{arg}' (domq completions takes one SHELL)"
         ))),
     }
 }
 
+/// Parse the arguments after `man`: none.
+fn parse_man(mut args: impl Iterator<Item = String>) -> Result<Command, ArgError> {
+    match args.next().as_deref() {
+        None => Ok(Command::Man),
+        Some("-h" | "--help") => Ok(Command::Help),
+        Some(arg) => Err(ArgError::new(format!(
+            "unexpected argument '{arg}' (domq man takes no options)"
+        ))),
+    }
+}
+
+/// The default and the largest `--max-chars`, as for the MCP `chunks` tool.
+pub(crate) const DEFAULT_CHUNK_CHARS: usize = 2000;
+pub(crate) const MAX_CHUNK_CHARS: usize = 1_000_000;
+
 /// Reject flag combinations that have no sensible meaning.
 fn validate(opts: &mut Options) -> Result<(), ArgError> {
     let err = |msg: String| Err(ArgError::new(msg));
+    if opts.max_chars.is_some() && !opts.chunks {
+        return err("--max-chars needs --chunks".into());
+    }
+    if opts.chunks && opts.markdown_links.is_some() {
+        return err(
+            "--markdown-links cannot be combined with --chunks (chunks keep links inline, \
+             so each one stands alone)"
+                .into(),
+        );
+    }
+    if opts.chunks && opts.frontmatter {
+        return err("--frontmatter cannot be combined with --chunks".into());
+    }
     let markdown_option = [
         (opts.markdown_links.is_some(), "--markdown-links"),
         (opts.markdown_images.is_some(), "--markdown-images"),
         (opts.markdown_drop_data_uris, "--markdown-drop-data-uris"),
+        (opts.frontmatter, "--frontmatter"),
+        (opts.llm, "--llm"),
     ]
     .into_iter()
     .find_map(|(set, flag)| set.then_some(flag));
-    if let Some(flag) = markdown_option {
+    // With --chunks, they shape the chunks' Markdown.
+    if let Some(flag) = markdown_option.filter(|_| !opts.chunks) {
         match opts.mode {
             Mode::Html => opts.mode = Mode::Markdown,
             Mode::Markdown => {}
             mode => return err(format!("{flag} needs -m/--markdown (got {})", mode.flag())),
         }
     }
+    if opts.tokens && opts.mode == Mode::Count {
+        return err("--tokens and --count cannot be combined".into());
+    }
     let tasks: Vec<&str> = [
         (!opts.extract.is_empty(), "--extract"),
         (opts.links, "--links"),
         (opts.meta, "--meta"),
         (opts.outline, "--outline"),
+        (opts.chunks, "--chunks"),
     ]
     .into_iter()
     .filter_map(|(on, name)| on.then_some(name))
@@ -489,8 +753,10 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
         }
         let fits = match opts.mode {
             Mode::Html | Mode::Json | Mode::Jsonl => true,
-            // Links and outline are text lines (`-t` is the default) and countable.
-            Mode::Text | Mode::Count => opts.links || opts.outline,
+            // Links and outline are text lines (`-t` is the default); they
+            // and chunks are countable.
+            Mode::Text => opts.links || opts.outline,
+            Mode::Count => opts.links || opts.outline || opts.chunks,
             Mode::Markdown | Mode::Csv => false,
         };
         if !fits {
@@ -512,7 +778,252 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+/// One documented command-line option. The tables of them ([`FLAGS`],
+/// [`LINT_OPTIONS`]) are what parsing, "did you mean" suggestions and shell
+/// completions read, and tests hold them to the help text, so none of them
+/// can drift from `--help`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Opt {
+    /// Without the leading `--`.
+    pub long: &'static str,
+    pub short: Option<char>,
+    /// The value's name in the help (`NAME` in `--attribute <NAME>`), for an
+    /// option that takes one.
+    pub value: Option<&'static str>,
+    /// The values it accepts, when that is a fixed set.
+    pub choices: &'static [&'static str],
+    /// Whether it may be given more than once.
+    pub repeatable: bool,
+}
+
+impl Opt {
+    /// Whether its value names a file.
+    pub fn takes_file(&self) -> bool {
+        self.value == Some("FILE")
+    }
+
+    const fn repeatable(self) -> Opt {
+        Opt {
+            repeatable: true,
+            ..self
+        }
+    }
+}
+
+const fn switch(long: &'static str, short: Option<char>) -> Opt {
+    Opt {
+        long,
+        short,
+        value: None,
+        choices: &[],
+        repeatable: false,
+    }
+}
+
+const fn valued(long: &'static str, short: Option<char>, value: &'static str) -> Opt {
+    Opt {
+        long,
+        short,
+        value: Some(value),
+        choices: &[],
+        repeatable: false,
+    }
+}
+
+const fn choice(long: &'static str, value: &'static str, choices: &'static [&'static str]) -> Opt {
+    Opt {
+        long,
+        short: None,
+        value: Some(value),
+        choices,
+        repeatable: false,
+    }
+}
+
+/// The encodings `--encoding` documents (it also takes their aliases).
+const ENCODINGS: &[&str] = &["utf-8", "utf-16le", "utf-16be", "windows-1252"];
+
+/// Every option of the main command, in `--help` order.
+const FLAGS: &[(Flag, Opt)] = &[
+    (Flag::Attribute, valued("attribute", Some('a'), "NAME")),
+    (Flag::Text, switch("text", Some('t'))),
+    (Flag::Markdown, switch("markdown", Some('m'))),
+    (Flag::Json, switch("json", Some('j'))),
+    (Flag::Jsonl, switch("jsonl", None)),
+    (Flag::Csv, switch("csv", None)),
+    (Flag::Count, switch("count", Some('c'))),
+    (Flag::Pretty, switch("pretty", Some('p'))),
+    (Flag::First, switch("first", Some('1'))),
+    (
+        Flag::IgnoreWhitespace,
+        switch("ignore-whitespace", Some('w')),
+    ),
+    (Flag::ExitStatus, switch("exit-status", None)),
+    (
+        Flag::MarkdownLinks,
+        choice(
+            "markdown-links",
+            "STYLE",
+            &["inline", "reference", "footer"],
+        ),
+    ),
+    (
+        Flag::MarkdownImages,
+        choice("markdown-images", "STYLE", &["keep", "alt", "drop"]),
+    ),
+    (
+        Flag::MarkdownDropDataUris,
+        switch("markdown-drop-data-uris", None),
+    ),
+    (Flag::Frontmatter, switch("frontmatter", None)),
+    (Flag::Llm, switch("llm", None)),
+    (Flag::Tokens, switch("tokens", None)),
+    (
+        Flag::Extract,
+        valued("extract", Some('e'), "NAME=SPEC").repeatable(),
+    ),
+    (Flag::Links, switch("links", None)),
+    (Flag::Meta, switch("meta", None)),
+    (Flag::Outline, switch("outline", None)),
+    (Flag::Chunks, switch("chunks", None)),
+    (Flag::MaxChars, valued("max-chars", None, "N")),
+    (
+        Flag::Remove,
+        valued("remove-nodes", Some('r'), "SEL").repeatable(),
+    ),
+    (Flag::Main, switch("main", None)),
+    (Flag::Base, valued("base", Some('b'), "URL")),
+    (Flag::DetectBase, switch("detect-base", Some('B'))),
+    (
+        Flag::Filename,
+        valued("filename", Some('f'), "FILE").repeatable(),
+    ),
+    (Flag::NoFilename, switch("no-filename", None)),
+    (Flag::Output, valued("output", Some('o'), "FILE")),
+    (Flag::Encoding, choice("encoding", "LABEL", ENCODINGS)),
+    (Flag::Help, switch("help", Some('h'))),
+    (Flag::Version, switch("version", Some('V'))),
+];
+
+/// Undocumented spellings kept for compatibility, and what they stand for.
+const ALIASES: &[(&str, &str)] = &[("remove", "remove-nodes"), ("file", "filename")];
+
+/// Every option of `domq lint`, in `domq lint --help` order.
+pub(crate) const LINT_OPTIONS: &[Opt] = &[
+    choice("format", "FORMAT", &["text", "json", "sarif"]),
+    valued("allow", None, "RULE").repeatable(),
+    valued("deny", None, "RULE").repeatable(),
+    switch("summary", None),
+    switch("quiet", Some('q')),
+    choice("encoding", "LABEL", ENCODINGS),
+    switch("help", Some('h')),
+];
+
+/// The subcommands, each only recognised as the first argument, with what
+/// they do.
+pub(crate) const SUBCOMMANDS: &[(&str, &str)] = &[
+    ("lint", "Check HTML for accessibility and markup problems"),
+    ("mcp", "Run an MCP server for AI agents, over stdio"),
+    ("completions", "Print a shell completion script"),
+    ("man", "Print the man page"),
+];
+
+/// The subcommands' names.
+fn subcommands() -> impl Iterator<Item = &'static str> {
+    SUBCOMMANDS.iter().map(|&(name, _)| name)
+}
+
+/// The main command's options.
+pub(crate) fn main_options() -> impl Iterator<Item = &'static Opt> {
+    FLAGS.iter().map(|(_, opt)| opt)
+}
+
+/// The edit distance between `a` and `b` in characters, where inserting,
+/// deleting or replacing a character or swapping two adjacent ones each
+/// count 1 (the optimal string alignment distance).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let at = |row: &[usize], k: usize| row.get(k).copied().unwrap_or(usize::MAX - 1);
+    // Rows i-2 and i-1 of the dynamic programming table.
+    let mut before: Vec<usize> = Vec::new();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, &ca) in a.iter().enumerate() {
+        let mut row = Vec::with_capacity(b.len() + 1);
+        row.push(i + 1);
+        for (j, &cb) in b.iter().enumerate() {
+            let mut d = (at(&prev, j + 1) + 1)
+                .min(at(&row, j) + 1)
+                .min(at(&prev, j) + usize::from(ca != cb));
+            let swapped = i > 0 && j > 0 && a.get(i - 1) == Some(&cb) && b.get(j - 1) == Some(&ca);
+            if swapped {
+                d = d.min(at(&before, j - 1) + 1);
+            }
+            row.push(d);
+        }
+        before = std::mem::replace(&mut prev, row);
+    }
+    prev.last().copied().unwrap_or(0)
+}
+
+/// The candidate that `word` is most likely a typo of: the closest one, at
+/// most a third of `word`'s length away (1 or 2 edits).
+fn closest<'c>(word: &str, candidates: impl IntoIterator<Item = &'c str>) -> Option<&'c str> {
+    let limit = (word.chars().count() / 3).clamp(1, 2);
+    candidates
+        .into_iter()
+        .map(|c| (edit_distance(word, c), c))
+        .filter(|&(d, _)| d > 0 && d <= limit)
+        .min_by_key(|&(d, _)| d)
+        .map(|(_, c)| c)
+}
+
+/// The long option that `name` (an unknown one, without `--`) is most
+/// likely a typo or an abbreviation of.
+fn suggest_long(name: &str, options: &[&'static str]) -> Option<&'static str> {
+    closest(name, options.iter().copied()).or_else(|| {
+        let mut prefixed = options.iter().filter(|long| long.starts_with(name));
+        match (prefixed.next(), prefixed.next()) {
+            (Some(&long), None) if name.chars().count() >= 2 => Some(long),
+            _ => None,
+        }
+    })
+}
+
+/// ` (did you mean '--NAME'?)` for an unknown `--name`, or nothing.
+fn did_you_mean(name: &str, options: &[&'static str]) -> String {
+    match suggest_long(name, options) {
+        Some(long) => format!(" (did you mean '--{long}'?)"),
+        None => String::new(),
+    }
+}
+
+/// The error for an unknown long option of the main command.
+fn unknown_long(name: &str) -> ArgError {
+    let hint = match subcommands().find(|&cmd| cmd == name) {
+        Some(cmd) => format!(" (did you mean 'domq {cmd}'?)"),
+        None => {
+            let longs: Vec<&'static str> = main_options().map(|o| o.long).collect();
+            did_you_mean(name, &longs)
+        }
+    };
+    ArgError::new(format!("unknown option '--{name}'{hint}"))
+}
+
+/// Element names that are one typo away from a subcommand, so a selector,
+/// not a misspelt `domq lint` (`link`), `domq mcp` (`map`) or `domq man`
+/// (`main`).
+const NEAR_SUBCOMMANDS: &[&str] = &["link", "line", "map", "main"];
+
+/// The subcommand that a first argument (which is not one) looks like a
+/// typo of.
+fn subcommand_typo(first: &str) -> Option<&'static str> {
+    if NEAR_SUBCOMMANDS.contains(&first) {
+        return None;
+    }
+    closest(first, subcommands())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Flag {
     Attribute,
     Text,
@@ -529,89 +1040,49 @@ enum Flag {
     Links,
     Meta,
     Outline,
+    Chunks,
+    MaxChars,
     Remove,
     Main,
     Base,
     DetectBase,
     Filename,
+    NoFilename,
     Output,
     Encoding,
     MarkdownLinks,
     MarkdownImages,
     MarkdownDropDataUris,
+    Frontmatter,
+    Llm,
+    Tokens,
     Help,
     Version,
 }
 
 impl Flag {
     fn from_long(name: &str) -> Option<Flag> {
-        Some(match name {
-            "attribute" => Flag::Attribute,
-            "text" => Flag::Text,
-            "markdown" => Flag::Markdown,
-            "json" => Flag::Json,
-            "jsonl" => Flag::Jsonl,
-            "csv" => Flag::Csv,
-            "count" => Flag::Count,
-            "pretty" => Flag::Pretty,
-            "first" => Flag::First,
-            "ignore-whitespace" => Flag::IgnoreWhitespace,
-            "exit-status" => Flag::ExitStatus,
-            "extract" => Flag::Extract,
-            "links" => Flag::Links,
-            "meta" => Flag::Meta,
-            "outline" => Flag::Outline,
-            "remove-nodes" | "remove" => Flag::Remove,
-            "main" => Flag::Main,
-            "base" => Flag::Base,
-            "detect-base" => Flag::DetectBase,
-            "filename" | "file" => Flag::Filename,
-            "output" => Flag::Output,
-            "encoding" => Flag::Encoding,
-            "markdown-links" => Flag::MarkdownLinks,
-            "markdown-images" => Flag::MarkdownImages,
-            "markdown-drop-data-uris" => Flag::MarkdownDropDataUris,
-            "help" => Flag::Help,
-            "version" => Flag::Version,
-            _ => return None,
-        })
+        let name = ALIASES
+            .iter()
+            .find(|(alias, _)| *alias == name)
+            .map_or(name, |(_, long)| long);
+        FLAGS
+            .iter()
+            .find(|(_, opt)| opt.long == name)
+            .map(|&(flag, _)| flag)
     }
 
     fn from_short(c: char) -> Option<Flag> {
-        Some(match c {
-            'a' => Flag::Attribute,
-            't' => Flag::Text,
-            'm' => Flag::Markdown,
-            'j' => Flag::Json,
-            'c' => Flag::Count,
-            'p' => Flag::Pretty,
-            '1' => Flag::First,
-            'w' => Flag::IgnoreWhitespace,
-            'e' => Flag::Extract,
-            'r' => Flag::Remove,
-            'b' => Flag::Base,
-            'B' => Flag::DetectBase,
-            'f' => Flag::Filename,
-            'o' => Flag::Output,
-            'h' => Flag::Help,
-            'V' => Flag::Version,
-            _ => return None,
-        })
+        FLAGS
+            .iter()
+            .find(|(_, opt)| opt.short == Some(c))
+            .map(|&(flag, _)| flag)
     }
 
     fn takes_value(self) -> bool {
-        matches!(
-            self,
-            Flag::Attribute
-                | Flag::Extract
-                | Flag::Remove
-                | Flag::Base
-                | Flag::Filename
-                | Flag::Output
-                | Flag::Encoding
-                | Flag::MarkdownLinks
-                | Flag::MarkdownImages
-        )
+        FLAGS
+            .iter()
+            .any(|(flag, opt)| *flag == self && opt.value.is_some())
     }
 }
 
@@ -649,7 +1120,15 @@ fn apply_value(opts: &mut Options, flag: Flag, value: String) -> Result<(), ArgE
             }
             opts.base = Some(value);
         }
-        Flag::Filename => opts.input = Some(value),
+        Flag::Filename => opts.inputs.push(value),
+        Flag::MaxChars => match value.trim().parse::<usize>() {
+            Ok(n) if (1..=MAX_CHUNK_CHARS).contains(&n) => opts.max_chars = Some(n),
+            _ => {
+                return Err(ArgError::new(format!(
+                    "--max-chars must be a whole number from 1 to {MAX_CHUNK_CHARS}, not '{value}'"
+                )));
+            }
+        },
         Flag::Output => opts.output = Some(value),
         Flag::Encoding => {
             if domq::lookup_encoding(&value).is_none() {
@@ -697,6 +1176,18 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
             opts.markdown_drop_data_uris = true;
             return Ok(None);
         }
+        Flag::Frontmatter => {
+            opts.frontmatter = true;
+            return Ok(None);
+        }
+        Flag::Llm => {
+            opts.llm = true;
+            return Ok(None);
+        }
+        Flag::Tokens => {
+            opts.tokens = true;
+            return Ok(None);
+        }
         Flag::Pretty => {
             opts.pretty = true;
             return Ok(None);
@@ -725,12 +1216,20 @@ fn apply_switch(opts: &mut Options, flag: Flag) -> Result<Option<Command>, ArgEr
             opts.outline = true;
             return Ok(None);
         }
+        Flag::Chunks => {
+            opts.chunks = true;
+            return Ok(None);
+        }
         Flag::Main => {
             opts.main = true;
             return Ok(None);
         }
         Flag::DetectBase => {
             opts.detect_base = true;
+            return Ok(None);
+        }
+        Flag::NoFilename => {
+            opts.no_filename = true;
             return Ok(None);
         }
         Flag::Help => return Ok(Some(Command::Help)),
@@ -760,7 +1259,7 @@ mod tests {
 
     fn run(args: &[&str]) -> Options {
         match try_run(args) {
-            Ok(Command::Run(o)) => o,
+            Ok(Command::Run(o)) => *o,
             other => panic!("unexpected: {other:?}"),
         }
     }
@@ -794,6 +1293,22 @@ mod tests {
             run(&["-r", "nav", "-r", "footer"]).remove,
             ["nav", "footer"]
         );
+    }
+
+    #[test]
+    fn repeatable_filename() {
+        let o = run(&[
+            "-f",
+            "a.html",
+            "--filename=b.html",
+            "-fc.html",
+            "-file",
+            "h1",
+        ]);
+        assert_eq!(o.inputs, ["a.html", "b.html", "c.html", "ile"]);
+        assert!(!o.no_filename);
+        assert!(run(&["--no-filename", "-f", "a", "-f", "b"]).no_filename);
+        assert!(run(&[]).inputs.is_empty());
     }
 
     #[test]
@@ -869,6 +1384,17 @@ mod tests {
         assert_eq!(run(&["--links", "-c"]).mode, Mode::Count);
         assert!(run(&["--exit-status"]).exit_status);
         assert!(!run(&[]).exit_status);
+        let o = run(&["--frontmatter"]);
+        assert!(o.frontmatter);
+        assert_eq!(o.mode, Mode::Markdown);
+        let o = run(&["--llm", "--markdown-images", "keep"]);
+        assert!(o.llm);
+        assert_eq!(o.mode, Mode::Markdown);
+        let md = o.markdown_options();
+        assert!(md.minimal && md.drop_data_uris);
+        assert_eq!(md.image_style, domq::ImageStyle::Keep);
+        assert!(run(&["--tokens", "-t"]).tokens);
+        assert!(!run(&["--llm"]).tokens);
     }
 
     #[test]
@@ -886,15 +1412,41 @@ mod tests {
         ]) else {
             panic!("not lint");
         };
-        assert!(o.quiet && o.json);
+        assert!(o.quiet && !o.summary);
+        assert_eq!(o.format, LintFormat::Json);
         assert_eq!(o.files, ["a.html", "-", "-b.html"]);
         assert_eq!(o.encoding.as_deref(), Some("latin1"));
+        assert!(o.levels.is_empty());
         assert!(matches!(try_run(&["lint", "-h"]), Ok(Command::LintHelp)));
+        let Ok(Command::Lint(o)) = try_run(&[
+            "lint",
+            "--allow",
+            "heading-order",
+            "--deny=implicitly-closed, img-alt",
+            "--allow=img-alt",
+            "--summary",
+        ]) else {
+            panic!("not lint");
+        };
+        assert_eq!(
+            o.levels,
+            [
+                ("heading-order", None),
+                ("implicitly-closed", Some(Level::Error)),
+                ("img-alt", Some(Level::Error)),
+                ("img-alt", None),
+            ]
+        );
+        assert!(o.summary && o.files.is_empty());
         for bad in [
             &["lint", "--format", "xml"][..],
             &["lint", "-x"],
             &["lint", "--encoding"],
             &["lint", "--encoding", "bogus"],
+            &["lint", "--allow", "no-such-rule"],
+            &["lint", "--deny", "img-alt,"],
+            &["lint", "--deny"],
+            &["lint", "--summary=yes"],
         ] {
             assert_eq!(
                 try_run(bad).map(|_| ()).map_err(|e| e.help),
@@ -909,6 +1461,202 @@ mod tests {
         assert_eq!(err.help, "domq lint --help");
         // Only the first argument names the subcommand.
         assert_eq!(run(&["-c", "lint"]).selector, "lint");
+    }
+
+    /// The `--name` words in `help`.
+    fn long_flags_in(help: &str) -> std::collections::BTreeSet<&str> {
+        help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter_map(|word| word.strip_prefix("--"))
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn option_tables_match_the_help() {
+        let longs: std::collections::BTreeSet<&str> = main_options().map(|o| o.long).collect();
+        assert_eq!(long_flags_in(HELP), longs, "FLAGS and HELP disagree");
+        let lint: std::collections::BTreeSet<&str> = LINT_OPTIONS.iter().map(|o| o.long).collect();
+        assert_eq!(long_flags_in(LINT_HELP), lint, "LINT_OPTIONS and LINT_HELP");
+        for (help, opts) in [
+            (HELP, main_options().collect::<Vec<_>>()),
+            (LINT_HELP, LINT_OPTIONS.iter().collect()),
+        ] {
+            for opt in opts {
+                let mut spelled = match opt.short {
+                    Some(c) => format!("-{c}, --{}", opt.long),
+                    None => format!("    --{}", opt.long),
+                };
+                if let Some(value) = opt.value {
+                    spelled.push_str(&format!(" <{value}>"));
+                }
+                assert!(help.contains(&spelled), "help lacks {spelled:?}");
+            }
+        }
+        // Every alias names a documented option, and parsing agrees with the
+        // table on which options take a value.
+        for (alias, long) in ALIASES {
+            assert!(Flag::from_long(alias).is_some() && longs.contains(long));
+        }
+        for (flag, opt) in FLAGS {
+            assert_eq!(flag.takes_value(), opt.value.is_some(), "{}", opt.long);
+        }
+    }
+
+    #[test]
+    fn edit_distances() {
+        for (a, b, d) in [
+            ("", "", 0),
+            ("json", "json", 0),
+            ("", "abc", 3),
+            ("mardown", "markdown", 1),
+            ("jsno", "json", 1),
+            ("mian", "main", 1),
+            ("txet", "text", 1),
+            ("kitten", "sitting", 3),
+            ("ca", "abc", 3),
+            ("héllo", "hello", 1),
+        ] {
+            assert_eq!(edit_distance(a, b), d, "{a} {b}");
+            assert_eq!(edit_distance(b, a), d, "{b} {a}");
+        }
+    }
+
+    #[test]
+    fn did_you_mean_for_unknown_options() {
+        let message = |args: &[&str]| try_run(args).unwrap_err().to_string();
+        for (args, expected) in [
+            (
+                &["--mardown"][..],
+                "unknown option '--mardown' (did you mean '--markdown'?)",
+            ),
+            (
+                &["--jsno"],
+                "unknown option '--jsno' (did you mean '--json'?)",
+            ),
+            (
+                &["--exit-staus", "p"],
+                "unknown option '--exit-staus' (did you mean '--exit-status'?)",
+            ),
+            (
+                &["--markdown-link=footer"],
+                "unknown option '--markdown-link' (did you mean '--markdown-links'?)",
+            ),
+            // An unambiguous abbreviation.
+            (
+                &["--extr"],
+                "unknown option '--extr' (did you mean '--extract'?)",
+            ),
+            (
+                &["--remov", "nav"],
+                "unknown option '--remov' (did you mean '--remove-nodes'?)",
+            ),
+            // Nothing close, or several equally close.
+            (&["--verbose"], "unknown option '--verbose'"),
+            (&["--mark"], "unknown option '--mark'"),
+            (&["--x"], "unknown option '--x'"),
+            // A subcommand written as an option.
+            (
+                &["--lint"],
+                "unknown option '--lint' (did you mean 'domq lint'?)",
+            ),
+            // A long option with one dash, which would otherwise read as a
+            // bundle of short ones (`-t -e xt`, `-o utput`).
+            (
+                &["-text"],
+                "unknown option '-text' (did you mean '--text'?)",
+            ),
+            (
+                &["-output"],
+                "unknown option '-output' (did you mean '--output'?)",
+            ),
+            (&["-jsno"], "unknown option '-s' (did you mean '--json'?)"),
+            (&["-x"], "unknown option '-x'"),
+            (
+                &["lint", "--fromat", "json"],
+                "unknown lint option '--fromat' (did you mean '--format'?)",
+            ),
+            (
+                &["lint", "--quite"],
+                "unknown lint option '--quite' (did you mean '--quiet'?)",
+            ),
+            (&["lint", "-x"], "unknown lint option '-x'"),
+            (
+                &["mcp", "--hlep"],
+                "unexpected argument '--hlep' (domq mcp takes no options; did you mean '--help'?)",
+            ),
+            (
+                &["mcp", "--port"],
+                "unexpected argument '--port' (domq mcp takes no options)",
+            ),
+        ] {
+            assert_eq!(message(args), expected, "{args:?}");
+        }
+        // Bundles and attached values still work.
+        assert_eq!(run(&["-ahref"]).attribute.as_deref(), Some("href"));
+        assert_eq!(run(&["-tw1", "p"]).mode, Mode::Text);
+    }
+
+    #[test]
+    fn subcommand_typos_are_suggested_when_there_is_no_input() {
+        let hint = |args: &[&str]| {
+            let cmd = try_run(args).expect("parses");
+            terminal_input_hint(&cmd, true).map(|e| e.to_string())
+        };
+        for (word, cmd) in [("lnit", "lint"), ("lnt", "lint"), ("mpc", "mcp")] {
+            let Command::Run(opts) = try_run(&[word]).expect("parses") else {
+                panic!("{word} is a selector");
+            };
+            assert_eq!(opts.selector, word);
+            assert_eq!(opts.command_typo, Some(cmd), "{word}");
+            let hint = hint(&[word]).expect("a hint");
+            assert!(
+                hint.ends_with(&format!("did you mean 'domq {cmd}'?")),
+                "{hint}"
+            );
+        }
+        // Real elements, distant words, and later arguments are selectors.
+        for args in [
+            &["link"][..],
+            &["main"],
+            &["map"],
+            &["p"],
+            &["li"],
+            &["-t", "lnt"],
+        ] {
+            let hint = hint(args).expect("a hint");
+            assert!(!hint.contains("did you mean"), "{args:?}: {hint}");
+        }
+    }
+
+    #[test]
+    fn terminal_stdin_gets_a_hint_instead_of_a_hang() {
+        let hint = |args: &[&str], tty: bool| {
+            let cmd = try_run(args).expect("parses");
+            terminal_input_hint(&cmd, tty).map(|e| e.help)
+        };
+        // Reading stdin implicitly: a hint on a terminal, never on a pipe.
+        for args in [&["p"][..], &[], &["-t", "h1"], &["--meta"]] {
+            assert_eq!(hint(args, true), Some("domq --help"), "{args:?}");
+            assert_eq!(hint(args, false), None, "{args:?}");
+        }
+        assert_eq!(hint(&["lint"], true), Some("domq lint --help"));
+        assert_eq!(hint(&["lint", "-q"], false), None);
+        // A named input, or an explicit '-', is not waiting by accident.
+        for args in [
+            &["-f", "page.html", "p"][..],
+            &["-f", "-", "p"],
+            &["--filename=-"],
+            &["lint", "a.html"],
+            &["lint", "-"],
+            // These never read input.
+            &["--help"],
+            &["-V"],
+            &["lint", "--help"],
+            &["mcp"],
+            &["mcp", "--help"],
+        ] {
+            assert_eq!(hint(args, true), None, "{args:?}");
+        }
     }
 
     #[test]
@@ -933,6 +1681,9 @@ mod tests {
             &["--links", "-t", "--jsonl"],
             &["--meta", "-j", "--jsonl"],
             &["-e", "a=h1", "-j", "--jsonl"],
+            &["--llm", "-t"],
+            &["--tokens", "-c"],
+            &["-c", "--tokens", "--links"],
         ] {
             assert!(try_run(args).is_err(), "{args:?}");
         }
@@ -942,6 +1693,70 @@ mod tests {
                 .map_err(|e| e.to_string()),
             Err("--count and --json cannot be combined (pick one output format)".into())
         );
+    }
+
+    #[test]
+    fn chunks_options() {
+        let o = run(&["--chunks", "--max-chars", "500", "--main", "article"]);
+        assert!(o.chunks && o.main);
+        assert_eq!(o.max_chars, Some(500));
+        assert_eq!(o.mode, Mode::Html);
+        assert_eq!(run(&["--chunks"]).max_chars, None);
+        // Markdown options shape the chunks, without picking -m.
+        let o = run(&["--chunks", "--markdown-images", "drop"]);
+        assert_eq!(
+            (o.mode, o.markdown_images.as_deref()),
+            (Mode::Html, Some("drop"))
+        );
+        for args in [
+            &["--chunks", "-j"][..],
+            &["--chunks", "--jsonl"],
+            &["--chunks", "-c"],
+        ] {
+            assert!(try_run(args).is_ok(), "{args:?}");
+        }
+        for (args, message) in [
+            (&["--max-chars", "10"][..], "--max-chars needs --chunks"),
+            (
+                &["--chunks", "--max-chars", "0"],
+                "--max-chars must be a whole number from 1 to 1000000, not '0'",
+            ),
+            (
+                &["--chunks", "--max-chars=lots"],
+                "--max-chars must be a whole number from 1 to 1000000, not 'lots'",
+            ),
+            (
+                &["--chunks", "-t"],
+                "--chunks cannot be combined with --text",
+            ),
+            (
+                &["--chunks", "-m"],
+                "--chunks cannot be combined with --markdown",
+            ),
+            (
+                &["--chunks", "--links"],
+                "--links and --chunks cannot be combined",
+            ),
+            (
+                &["--chunks", "-a", "href"],
+                "--chunks cannot be combined with --attribute",
+            ),
+            (
+                &["--chunks", "--markdown-links", "footer"],
+                "--markdown-links cannot be combined with --chunks",
+            ),
+            (
+                &["--chunks", "--frontmatter"],
+                "--frontmatter cannot be combined with --chunks",
+            ),
+            (
+                &["--chunks", "--frontmatter", "-j"],
+                "--frontmatter cannot be combined with --chunks",
+            ),
+        ] {
+            let err = try_run(args).unwrap_err().to_string();
+            assert!(err.starts_with(message), "{args:?}: {err}");
+        }
     }
 
     #[test]
@@ -966,6 +1781,11 @@ mod tests {
             &["-t", "--text"],
             &["-tt"],
             &["-p", "-1"],
+            &["--llm", "-m", "--frontmatter"],
+            &["--tokens", "--llm"],
+            &["--tokens", "-t"],
+            &["--tokens", "--meta"],
+            &["--tokens", "--links", "-j"],
         ] {
             assert!(try_run(args).is_ok(), "{args:?}");
         }

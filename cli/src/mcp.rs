@@ -539,9 +539,16 @@ macro_rules! markdown_options_args {
     () => {
         concat!(
             r#""links":{"type":"string","enum":["inline","reference","footer"],"default":"inline","description":"Link formatting style: 'inline' ([text](url)), 'reference' ([text][1]), or 'footer' (summary list at end of document). Ignored by `chunks`, which always writes links inline so each chunk stands alone."},"#,
-            r#""images":{"type":"string","enum":["keep","alt","drop"],"default":"keep","description":"Image formatting style: 'keep' (![alt](url)), 'alt' (only alt text), or 'drop' (omit images)."},"#,
-            r#""drop_data_uris":{"type":"boolean","default":false,"description":"Strip data: URIs in links and images to reduce token usage."}"#
+            r#""images":{"type":"string","enum":["keep","alt","drop"],"description":"Image formatting style: 'keep' (![alt](url)), 'alt' (only alt text), or 'drop' (omit images). Defaults to 'keep' under preset='default' and 'alt' under preset='llm'."},"#,
+            r#""drop_data_uris":{"type":"boolean","description":"Strip data: URIs in links and images to reduce token usage. Defaults to false under preset='default' and true under preset='llm'."},"#,
+            r#""preset":{"type":"string","enum":["default","llm"],"default":"default","description":"'llm': Markdown for a prompt. Drops empty, in-page and redundant links (text = URL), heading permalinks, tracking parameters (utm_*, gclid, fbclid, ...), SVG images and data: URIs, and writes images as their alt text. links, images and drop_data_uris, when given, apply on top."}"#
         )
+    };
+}
+
+macro_rules! estimated_tokens_schema {
+    () => {
+        r#""estimated_tokens":{"type":"integer","description":"About how many tokens the Markdown takes: a heuristic (about 4 characters a token for ASCII, 3 for other scripts, 1 per CJK character), not a tokenizer count."}"#
     };
 }
 
@@ -563,9 +570,14 @@ const TOOLS: &[Tool] = &[
             base_arg!(),
             ",",
             markdown_options_args!(),
+            r#","frontmatter":{"type":"boolean","default":false,"description":"Start the Markdown with the page's metadata as YAML frontmatter: title, canonical, author, published, description, lang, site_name, image, keywords and word_count. Read from the whole page, whatever selector and main pick."}"#,
             r#"},"required":["html"],"additionalProperties":false}"#
         ),
-        output: None,
+        output: Some(concat!(
+            r#"{"type":"object","properties":{"markdown":{"type":"string"},"#,
+            estimated_tokens_schema!(),
+            r#"},"required":["markdown","estimated_tokens"]}"#
+        )),
         run: markdown,
     },
     Tool {
@@ -669,9 +681,11 @@ const TOOLS: &[Tool] = &[
             markdown_options_args!(),
             r#"},"required":["html"],"additionalProperties":false}"#
         ),
-        output: Some(
-            r#"{"type":"object","properties":{"chunks":{"type":"array","items":{"type":"object","properties":{"context":{"type":"string","description":"The heading path joined with \" > \"."},"heading_path":{"type":"array","items":{"type":"string"}},"markdown":{"type":"string"}},"required":["context","heading_path","markdown"]}}},"required":["chunks"]}"#,
-        ),
+        output: Some(concat!(
+            r#"{"type":"object","properties":{"chunks":{"type":"array","items":{"type":"object","properties":{"context":{"type":"string","description":"The heading path joined with \" > \"."},"heading_path":{"type":"array","items":{"type":"string"}},"markdown":{"type":"string"},"#,
+            estimated_tokens_schema!(),
+            r#"},"required":["context","heading_path","markdown","estimated_tokens"]}}},"required":["chunks"]}"#
+        )),
         run: chunks,
     },
     Tool {
@@ -731,8 +745,8 @@ const TOOLS: &[Tool] = &[
         name: "lint",
         title: "Lint HTML",
         description: "Check HTML for accessibility and markup problems: images without \
-            alt, empty links and buttons, duplicate ids, skipped heading levels, and \
-            unclosed or mis-nested tags. Each finding has a line, column, level, rule \
+            alt, empty links and buttons, duplicate ids, references to ids that do not \
+            exist, skipped heading levels, and unclosed or mis-nested tags. Each finding has a line, column, level, rule \
             and message.",
         input: concat!(
             r#"{"type":"object","properties":{"#,
@@ -757,19 +771,25 @@ fn base(dom: &Dom, page: Option<&str>) -> Option<String> {
 }
 
 /// The parsed `html`: URLs made absolute when there is a base URL (see
-/// [`base`]), then narrowed to the main content with `main`.
-fn document(args: &Args<'_>) -> Result<Dom, String> {
+/// [`base`]), then narrowed to the main content with `main`. Returns the DOM
+/// and the effective base URL from before `main` narrowed it.
+fn document_with_base(args: &Args<'_>) -> Result<(Dom, Option<String>), String> {
     let mut dom = domq::parse(args.required_str("html")?);
     let page = args.base_url()?;
-    if let Some(base) = base(&dom, page) {
-        crate::absolutize(&mut dom, &base, page);
+    let effective_base = base(&dom, page);
+    if let Some(base) = &effective_base {
+        crate::absolutize(&mut dom, base, page);
     }
     if args.flag("main")?
         && let Some(main) = dom.main_content().map(|m| m.to_html())
     {
         dom = domq::parse(&main);
     }
-    Ok(dom)
+    Ok((dom, effective_base))
+}
+
+fn document(args: &Args<'_>) -> Result<Dom, String> {
+    Ok(document_with_base(args)?.0)
 }
 
 /// The elements matching the `selector` argument, or `None` without one.
@@ -793,7 +813,11 @@ fn join_blocks(parts: impl Iterator<Item = String>) -> String {
 }
 
 fn parse_markdown_options(args: &Args<'_>) -> Result<domq::MarkdownOptions, String> {
-    let mut opts = domq::MarkdownOptions::default();
+    let mut opts = match args.str("preset")? {
+        None | Some("default") => domq::MarkdownOptions::default(),
+        Some("llm") => domq::MarkdownOptions::llm(),
+        Some(other) => return Err(format!("unknown preset `{other}`; expected default or llm")),
+    };
     if let Some(links) = args.str("links")? {
         opts.link_style = match links.to_ascii_lowercase().as_str() {
             "inline" => domq::LinkStyle::Inline,
@@ -818,7 +842,9 @@ fn parse_markdown_options(args: &Args<'_>) -> Result<domq::MarkdownOptions, Stri
             }
         };
     }
-    opts.drop_data_uris = args.flag("drop_data_uris")?;
+    if args.get("drop_data_uris").is_some() {
+        opts.drop_data_uris = args.flag("drop_data_uris")?;
+    }
     if let Some(base) = args.base_url()? {
         opts.base_url = Some(base.to_string());
     }
@@ -826,12 +852,49 @@ fn parse_markdown_options(args: &Args<'_>) -> Result<domq::MarkdownOptions, Stri
 }
 
 fn markdown(args: &Args<'_>) -> Result<Output, String> {
-    let dom = document(args)?;
-    let opts = parse_markdown_options(args)?;
-    Ok(match selected(&dom, args)? {
-        None => Output::text(dom.to_markdown_with(&opts)),
-        Some(m) if m.is_empty() => no_match(),
-        Some(m) => Output::text(join_blocks(m.iter().map(|n| n.to_markdown_with(&opts)))),
+    let (dom, effective_base) = document_with_base(args)?;
+    let mut opts = parse_markdown_options(args)?;
+    if opts.base_url.is_none() {
+        opts.base_url = effective_base;
+    }
+    let with_frontmatter = |body: String| -> Result<String, String> {
+        if args.flag("frontmatter")? {
+            // The page's metadata, from before `main` narrowed it.
+            let page = domq::parse(args.required_str("html")?);
+            let meta = crate::metadata(&page, base(&page, args.base_url()?).as_deref());
+            Ok(meta.to_markdown_document(&body))
+        } else {
+            Ok(body)
+        }
+    };
+    let markdown = match selected(&dom, args)? {
+        None => dom.to_markdown_with(&opts),
+        Some(m) if m.is_empty() => {
+            // The output schema asks for a structured result here too.
+            let markdown = with_frontmatter(String::new())?;
+            let mut out = json::Object::default();
+            out.field("markdown", &json::string(&markdown)).field(
+                "estimated_tokens",
+                &domq::estimated_tokens(&markdown).to_string(),
+            );
+            return Ok(Output {
+                structured: Some(out.finish()),
+                ..no_match()
+            });
+        }
+        Some(m) => join_blocks(m.iter().map(|n| n.to_markdown_with(&opts))),
+    };
+    let markdown = with_frontmatter(markdown)?;
+    // The Markdown as text, for the model; the same with its token estimate
+    // as `structuredContent`.
+    let mut out = json::Object::default();
+    out.field("markdown", &json::string(&markdown)).field(
+        "estimated_tokens",
+        &domq::estimated_tokens(&markdown).to_string(),
+    );
+    Ok(Output {
+        text: markdown,
+        structured: Some(out.finish()),
     })
 }
 
@@ -929,8 +992,11 @@ fn extract_fields(args: &Args<'_>) -> Result<Output, String> {
 
 fn chunks(args: &Args<'_>) -> Result<Output, String> {
     let max_chars = args.int("max_chars", 2000, 1, 1_000_000)?;
-    let dom = document(args)?;
-    let opts = parse_markdown_options(args)?;
+    let (dom, effective_base) = document_with_base(args)?;
+    let mut opts = parse_markdown_options(args)?;
+    if opts.base_url.is_none() {
+        opts.base_url = effective_base;
+    }
     let chunks = match selected(&dom, args)? {
         None => dom.to_markdown_chunks_with(max_chars, &opts),
         Some(m) if m.is_empty() => return Ok(no_match()),
@@ -939,18 +1005,8 @@ fn chunks(args: &Args<'_>) -> Result<Output, String> {
             .flat_map(|n| n.to_markdown_chunks_with(max_chars, &opts))
             .collect(),
     };
-    let items = chunks.iter().map(|c| {
-        let mut item = json::Object::default();
-        item.field("context", &json::string(&c.context()))
-            .field(
-                "heading_path",
-                &json::string_array(c.heading_path.iter().map(String::as_str)),
-            )
-            .field("markdown", &json::string(&c.markdown));
-        item.finish()
-    });
     let mut out = json::Object::default();
-    out.field("chunks", &json::array(items));
+    out.field("chunks", &json::array(chunks.iter().map(crate::chunk_json)));
     Ok(Output::json(out.finish()))
 }
 
@@ -1378,12 +1434,70 @@ mod tests {
 
         let text = call("text", &page_args(r#","selector":".card h2""#));
         assert_eq!(text_of(&text), "Widget\n\nGizmo");
+        let doc = call(
+            "markdown",
+            &page_args(r#","main":true,"selector":"h2","frontmatter":true"#),
+        );
+        assert_eq!(
+            text_of(&doc),
+            "---\ntitle: \"Shop\"\ndescription: \"Things\"\nlang: \"en\"\nword_count: 2\n---\n\n## Widget\n\n## Gizmo"
+        );
+        let doc = call(
+            "markdown",
+            &page_args(r#","selector":"h1","frontmatter":false"#),
+        );
+        assert_eq!(text_of(&doc), "# Gadgets");
+        assert_eq!(
+            doc.get("structuredContent").map(Value::to_json).as_deref(),
+            Some(r##"{"markdown":"# Gadgets","estimated_tokens":3}"##)
+        );
+        let bad = call("markdown", &page_args(r#","frontmatter":"yes""#));
+        assert!(is_error(&bad));
+        assert_eq!(text_of(&bad), "`frontmatter` must be true or false");
+
+        let none = call("markdown", &page_args(r#","selector":"video""#));
+        assert_eq!(text_of(&none), "No elements match the selector.");
+        assert_eq!(
+            none.get("structuredContent").map(Value::to_json).as_deref(),
+            Some(r#"{"markdown":"","estimated_tokens":0}"#)
+        );
         let none = call("text", &page_args(r#","selector":"video""#));
         assert_eq!(text_of(&none), "No elements match the selector.");
         let none_chunks = call("chunks", &page_args(r#","selector":"video""#));
         assert_eq!(text_of(&none_chunks), "No elements match the selector.");
         let none_tables = call("tables", &page_args(r#","selector":"video""#));
         assert_eq!(text_of(&none_tables), "No elements match the selector.");
+    }
+
+    #[test]
+    fn llm_preset() {
+        let html = r##"<h2 id=a>A<a href="#a">#</a></h2><p><a href="/x?utm_source=y&amp;k=1">x</a> <a href="#b">b</a> <img src="data:image/png;base64,AA" alt="dot"> <img src="/c.png" alt="chart"></p>"##;
+        let args = |extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(html));
+        let md = |extra: &str| text_of(&call("markdown", &args(extra)));
+        assert_eq!(md(r#","preset":"llm""#), "## A\n\n[x](/x?k=1) b dot chart");
+        assert_eq!(
+            md(r#","preset":"llm","images":"keep""#),
+            "## A\n\n[x](/x?k=1) b dot ![chart](/c.png)"
+        );
+        // drop_data_uris given explicitly wins over the preset.
+        assert_eq!(
+            md(r#","preset":"llm","images":"keep","drop_data_uris":false"#),
+            "## A\n\n[x](/x?k=1) b ![dot](data:image/png;base64,AA) ![chart](/c.png)"
+        );
+        assert_eq!(md(r#","preset":"default""#), md(""));
+        assert_ne!(md(r#","preset":"llm""#), md(""));
+        let chunks = call("chunks", &args(r#","preset":"llm""#));
+        assert!(
+            text_of(&chunks).contains(r###""markdown":"## A\n\n[x](/x?k=1) b dot chart""###),
+            "{}",
+            text_of(&chunks)
+        );
+        let bad = call("markdown", &args(r#","preset":"tiny""#));
+        assert!(is_error(&bad));
+        assert_eq!(
+            text_of(&bad),
+            "unknown preset `tiny`; expected default or llm"
+        );
     }
 
     #[test]
@@ -1504,6 +1618,11 @@ mod tests {
                     items[1].get("context").and_then(Value::as_str),
                     Some("Gadgets > Widget")
                 );
+                for item in items {
+                    let md = item.get("markdown").and_then(Value::as_str).unwrap();
+                    let tokens = domq::estimated_tokens(md).to_string();
+                    assert_eq!(item.get("estimated_tokens"), Some(&Value::Number(tokens)));
+                }
             }
             other => panic!("{other:?}"),
         }
