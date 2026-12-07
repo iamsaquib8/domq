@@ -73,7 +73,7 @@
 //! [`Dom::unwrap`], parsed-fragment insertion ([`Dom::append_html`] and
 //! friends), node moves ([`Dom::append_child`], [`Dom::insert_before`],
 //! [`Dom::replace_with`] and friends) and edits by selector
-//! ([`Dom::remove_matching`], [`Dom::strip_tags`]).
+//! (`Dom::remove_matching`, `Dom::strip_tags`; both need the `query` feature).
 //! Parsed nodes also remember where they came from:
 //! [`NodeRef::source_range`] plus [`line_col`] (or a [`LineIndex`] for many
 //! lookups into one source).

@@ -90,7 +90,8 @@ EXTRACT:
                                 of {context, heading_path, markdown,
                                 estimated_tokens} (an array with --json); a
                                 SELECTOR chunks each match
-        --max-chars <N>         The largest chunk, in characters (default 2000)
+        --max-chars <N>         Target chunk size, in characters (default 2000;
+                                a longer single line stays intact)
 
 DOCUMENT:
     -r, --remove-nodes <SEL>    Remove nodes matching SEL before selecting
@@ -502,9 +503,10 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Command, ArgEr
         } else if arg.len() > 1 && arg.starts_with('-') {
             let word = arg.get(1..).unwrap_or("");
             // `-text` would read as `-t -e xt`, and `-output` as `-o utput`
-            // (writing a file named `utput`): a long option with one dash
-            // is a mistake, not a bundle.
-            if word.chars().count() > 1 && Flag::from_long(word).is_some() {
+            // (writing a file named `utput`): a documented long option with
+            // one dash is a mistake, not a bundle (undocumented aliases such as
+            // `file` are not intercepted so `-file` stays `-f ile`).
+            if word.chars().count() > 1 && main_options().any(|o| o.long == word) {
                 return Err(ArgError::new(format!(
                     "unknown option '{arg}' (did you mean '-{arg}'?)"
                 )));
@@ -709,6 +711,9 @@ fn validate(opts: &mut Options) -> Result<(), ArgError> {
                 .into(),
         );
     }
+    if opts.chunks && opts.frontmatter {
+        return err("--frontmatter cannot be combined with --chunks".into());
+    }
     let markdown_option = [
         (opts.markdown_links.is_some(), "--markdown-links"),
         (opts.markdown_images.is_some(), "--markdown-images"),
@@ -906,8 +911,8 @@ const ALIASES: &[(&str, &str)] = &[("remove", "remove-nodes"), ("file", "filenam
 /// Every option of `domq lint`, in `domq lint --help` order.
 pub(crate) const LINT_OPTIONS: &[Opt] = &[
     choice("format", "FORMAT", &["text", "json", "sarif"]),
-    valued("allow", None, "RULE"),
-    valued("deny", None, "RULE"),
+    valued("allow", None, "RULE").repeatable(),
+    valued("deny", None, "RULE").repeatable(),
     switch("summary", None),
     switch("quiet", Some('q')),
     choice("encoding", "LABEL", ENCODINGS),
@@ -1292,8 +1297,15 @@ mod tests {
 
     #[test]
     fn repeatable_filename() {
-        let o = run(&["-f", "a.html", "--filename=b.html", "-fc.html", "h1"]);
-        assert_eq!(o.inputs, ["a.html", "b.html", "c.html"]);
+        let o = run(&[
+            "-f",
+            "a.html",
+            "--filename=b.html",
+            "-fc.html",
+            "-file",
+            "h1",
+        ]);
+        assert_eq!(o.inputs, ["a.html", "b.html", "c.html", "ile"]);
         assert!(!o.no_filename);
         assert!(run(&["--no-filename", "-f", "a", "-f", "b"]).no_filename);
         assert!(run(&[]).inputs.is_empty());
@@ -1732,6 +1744,14 @@ mod tests {
             (
                 &["--chunks", "--markdown-links", "footer"],
                 "--markdown-links cannot be combined with --chunks",
+            ),
+            (
+                &["--chunks", "--frontmatter"],
+                "--frontmatter cannot be combined with --chunks",
+            ),
+            (
+                &["--chunks", "--frontmatter", "-j"],
+                "--frontmatter cannot be combined with --chunks",
             ),
         ] {
             let err = try_run(args).unwrap_err().to_string();

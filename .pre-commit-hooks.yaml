@@ -8,6 +8,7 @@
   name: domq lint
   description: Check HTML for accessibility and markup problems (missing alt, empty links, duplicate ids, unclosed tags) with domq lint.
   entry: domq lint -q
+  args: ['--']
   language: system
   files: (?i)\.html?$
   types: [file]

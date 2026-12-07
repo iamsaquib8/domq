@@ -692,7 +692,7 @@ fn parse_py_markdown_options(
     preset: Option<&str>,
     links: Option<&str>,
     images: Option<&str>,
-    drop_data_uris: bool,
+    drop_data_uris: Option<bool>,
     base_url: Option<String>,
 ) -> PyResult<domq::MarkdownOptions> {
     let mut opts = match preset {
@@ -728,7 +728,9 @@ fn parse_py_markdown_options(
             }
         };
     }
-    opts.drop_data_uris |= drop_data_uris;
+    if let Some(drop) = drop_data_uris {
+        opts.drop_data_uris = drop;
+    }
     opts.base_url = base_url;
     Ok(opts)
 }
@@ -898,13 +900,13 @@ impl Document {
     /// With `frontmatter=True`, the page's metadata comes first as YAML
     /// frontmatter; `preset="llm"` tunes it for a prompt.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None, frontmatter = false, preset = None))]
+    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = None, base_url = None, frontmatter = false, preset = None))]
     fn to_markdown(
         &self,
         py: Python<'_>,
         links: Option<&str>,
         images: Option<&str>,
-        drop_data_uris: bool,
+        drop_data_uris: Option<bool>,
         base_url: Option<String>,
         frontmatter: bool,
         preset: Option<&str>,
@@ -924,14 +926,14 @@ impl Document {
     /// Links are always written inline, whatever `links` says, so that each chunk
     /// stands alone.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = false, base_url = None, preset = None))]
+    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = None, base_url = None, preset = None))]
     fn to_markdown_chunks(
         &self,
         py: Python<'_>,
         max_chars: Option<usize>,
         links: Option<&str>,
         images: Option<&str>,
-        drop_data_uris: bool,
+        drop_data_uris: Option<bool>,
         base_url: Option<String>,
         preset: Option<&str>,
     ) -> PyResult<Vec<Chunk>> {
@@ -1323,13 +1325,13 @@ impl Element {
     /// the whole page comes first as YAML frontmatter; `preset="llm"` tunes
     /// it for a prompt.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = false, base_url = None, frontmatter = false, preset = None))]
+    #[pyo3(signature = (*, links = None, images = None, drop_data_uris = None, base_url = None, frontmatter = false, preset = None))]
     fn to_markdown(
         &self,
         py: Python<'_>,
         links: Option<&str>,
         images: Option<&str>,
-        drop_data_uris: bool,
+        drop_data_uris: Option<bool>,
         base_url: Option<String>,
         frontmatter: bool,
         preset: Option<&str>,
@@ -1348,14 +1350,14 @@ impl Element {
     ///
     /// Links are always written inline, whatever `links` says.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = false, base_url = None, preset = None))]
+    #[pyo3(signature = (max_chars = None, *, links = None, images = None, drop_data_uris = None, base_url = None, preset = None))]
     fn to_markdown_chunks(
         &self,
         py: Python<'_>,
         max_chars: Option<usize>,
         links: Option<&str>,
         images: Option<&str>,
-        drop_data_uris: bool,
+        drop_data_uris: Option<bool>,
         base_url: Option<String>,
         preset: Option<&str>,
     ) -> PyResult<Vec<Chunk>> {

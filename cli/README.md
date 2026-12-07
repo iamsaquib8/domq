@@ -21,7 +21,7 @@ Windows, plus a WASI build (`wasmtime domq.wasm …`), are attached to every
 Homebrew installs shell completions and the man page; elsewhere, `domq
 completions bash|zsh|fish|powershell` prints a completion script
 (`source <(domq completions bash)`) and `domq man` prints the `domq(1)` man
-page as roff (`domq man > ~/.local/share/man/man1/domq.1`). Both are made
+page as roff (`mkdir -p ~/.local/share/man/man1 && domq man > ~/.local/share/man/man1/domq.1`). Both are made
 from the binary's own option table, so they always match its version.
 
 ## Examples
@@ -198,8 +198,10 @@ $ curl -sL https://www.rust-lang.org | domq --links --jsonl header
 
 ## Chunks for RAG
 
-`--chunks` splits the Markdown into pieces of at most `--max-chars` characters
-(2000 by default) for embeddings: at blank lines, never inside a code block,
+`--chunks` splits the Markdown toward a target of `--max-chars` characters
+(2000 by default) for embeddings: at blank lines, never inside a code block
+(oversized code blocks still split at line boundaries, and a single line longer
+than the target stays intact in its chunk),
 with a new section at each heading. Each chunk is a JSON object with the
 headings it sits under, so it can be embedded on its own:
 
@@ -362,9 +364,11 @@ Type, `*`, `.class`, `#id`, `[attr]`, `[attr=v]`, `^=`, `$=`, `*=`, `~=`, `|=`
 `:empty`, `:root`, and the scraping-friendly `:contains("text")`.
 
 An invalid selector is reported with a caret under the problem, and habits
-from other tools get a hint: jQuery's `:first` or `:eq(2)` (use
-`:first-of-type`, `:nth-of-type(3)` or `-1`), Scrapy's `::text` and
-`::attr(href)` (use `-t` and `-a href`, or `@href` in an `-e` field), and XPath.
+from other tools get a hint: jQuery's `:first` or `:eq(2)` (try
+`:first-of-type`, `:nth-of-type(3)` for sibling positions, or `-1` for the first
+match; to index the full result set, select all matches and index the results),
+Scrapy's `::text` and `::attr(href)` (use `-t` and `-a href`, or `@href` in an
+`-e` field), and XPath.
 
 ## Coming from htmlq?
 

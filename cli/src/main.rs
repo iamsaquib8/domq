@@ -245,13 +245,83 @@ fn combine(outputs: &[(&str, Output)], opts: &Options) -> String {
 }
 
 /// One line of JSON Lines output with a `"file"` field (`file`, as JSON)
-/// first: added to an object, or around any other value as `"value"`.
+/// first: added to an object (unless it already has a top-level `"file"` key),
+/// or around any other value (or colliding object) as `"value"`.
 fn with_file(line: &str, file: &str) -> String {
     match line.strip_prefix('{') {
         Some(rest) if rest.trim_start().starts_with('}') => format!("{{\"file\":{file}}}\n"),
-        Some(rest) => format!("{{\"file\":{file},{rest}\n"),
-        None => format!("{{\"file\":{file},\"value\":{line}}}\n"),
+        Some(rest) if !has_top_level_file_key(rest) => format!("{{\"file\":{file},{rest}\n"),
+        _ => format!("{{\"file\":{file},\"value\":{line}}}\n"),
     }
+}
+
+/// Whether the body of a JSON object (after its opening `{`) has a top-level
+/// `"file"` key.
+fn has_top_level_file_key(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    let mut depth = 0usize;
+    let mut expect_key = true;
+    while let Some(&b) = bytes.get(i) {
+        if expect_key && depth == 0 {
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                i += 1;
+                let start = i;
+                while let Some(&c) = bytes.get(i) {
+                    if c == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if c == b'"' {
+                        break;
+                    }
+                    i += 1;
+                }
+                let is_file = bytes.get(start..i) == Some(b"file");
+                i += 1;
+                while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+                    i += 1;
+                }
+                if is_file && bytes.get(i) == Some(&b':') {
+                    return true;
+                }
+                expect_key = false;
+                continue;
+            }
+            expect_key = false;
+        }
+        match b {
+            b'"' => {
+                i += 1;
+                while let Some(&c) = bytes.get(i) {
+                    if c == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    if c == b'"' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            b',' if depth == 0 => expect_key = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 /// `csv` with a first column holding `file` in every record. Blank lines
@@ -366,7 +436,7 @@ fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String
         return Ok(outline_output(dom, scope.as_ref(), opts));
     }
     if opts.chunks {
-        return Ok(chunks_output(dom, scope.as_ref(), opts));
+        return Ok(chunks_output(dom, scope.as_ref(), base, opts));
     }
 
     let selector = match (scope, &opts.attribute, opts.mode) {
@@ -378,7 +448,7 @@ fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String
 
     let Some(selector) = selector else {
         return Ok(Output {
-            text: document_output(dom, opts),
+            text: document_output(dom, base, opts),
             matched: true,
         });
     };
@@ -386,11 +456,19 @@ fn query(dom: &Dom, base: Option<&str>, opts: &Options) -> Result<Output, String
     if opts.mode == Mode::Csv {
         return Ok(csv_output(&matches, opts.first));
     }
-    Ok(match_output(&matches, opts))
+    Ok(match_output(&matches, base, opts))
+}
+
+fn markdown_options_with_base(opts: &Options, base: Option<&str>) -> domq::MarkdownOptions {
+    let mut md = opts.markdown_options();
+    if md.base_url.is_none() {
+        md.base_url = base.map(str::to_owned);
+    }
+    md
 }
 
 /// Output for the whole document (no selector given).
-fn document_output(dom: &Dom, opts: &Options) -> String {
+fn document_output(dom: &Dom, base: Option<&str>, opts: &Options) -> String {
     let out = match opts.mode {
         Mode::Html if opts.pretty => {
             let mut out = String::new();
@@ -399,7 +477,7 @@ fn document_output(dom: &Dom, opts: &Options) -> String {
         }
         Mode::Html => dom.to_html(),
         Mode::Text => dom.to_text(),
-        Mode::Markdown => dom.to_markdown_with(&opts.markdown_options()),
+        Mode::Markdown => dom.to_markdown_with(&markdown_options_with_base(opts, base)),
         Mode::Json | Mode::Jsonl => dom.to_json(),
         // Both always have a selector (see `run`).
         Mode::Count | Mode::Csv => String::new(),
@@ -408,7 +486,7 @@ fn document_output(dom: &Dom, opts: &Options) -> String {
 }
 
 /// Output for a list of selected elements.
-fn match_output(matches: &[NodeRef<'_>], opts: &Options) -> Output {
+fn match_output(matches: &[NodeRef<'_>], base: Option<&str>, opts: &Options) -> Output {
     if let Some(name) = &opts.attribute {
         let mut values: Vec<&str> = matches
             .iter()
@@ -452,7 +530,7 @@ fn match_output(matches: &[NodeRef<'_>], opts: &Options) -> Output {
             (lines(values.into_iter(), "\n"), matched)
         }
         Mode::Markdown => {
-            let md_opts = opts.markdown_options();
+            let md_opts = markdown_options_with_base(opts, base);
             let mut values: Vec<String> =
                 non_blank(matches.iter().map(|m| m.to_markdown_with(&md_opts)), opts).collect();
             if opts.first {
@@ -674,9 +752,14 @@ fn outline_output(dom: &Dom, scope: Option<&Selector>, opts: &Options) -> Output
 /// `--chunks`: the document's Markdown (or each match's) in chunks of at
 /// most `--max-chars` characters, as JSON Lines, a JSON array (`-j`) or a
 /// count (`-c`).
-fn chunks_output(dom: &Dom, scope: Option<&Selector>, opts: &Options) -> Output {
+fn chunks_output(
+    dom: &Dom,
+    scope: Option<&Selector>,
+    base: Option<&str>,
+    opts: &Options,
+) -> Output {
     let max_chars = opts.max_chars.unwrap_or(args::DEFAULT_CHUNK_CHARS);
-    let md = opts.markdown_options();
+    let md = markdown_options_with_base(opts, base);
     let mut chunks: Vec<domq::Chunk> = match scope {
         None => dom.to_markdown_chunks_with(max_chars, &md),
         Some(sel) => dom

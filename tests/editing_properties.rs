@@ -438,12 +438,28 @@ fn apply(dom: &mut Dom, known: &mut Vec<NodeId>, op: &Op) {
             let (old, new) = (at(a), at(b));
             let html = dom.to_html();
             let possible = new != old && has_place(dom, old) && !within(dom, old, new);
+            let prev_after = |id: NodeId| {
+                let p = dom.get(id).unwrap().prev_sibling().map(|s| s.id());
+                if p == Some(new) {
+                    dom.get(new).unwrap().prev_sibling().map(|s| s.id())
+                } else {
+                    p
+                }
+            };
+            let next_after = |id: NodeId| {
+                let n = dom.get(id).unwrap().next_sibling().map(|s| s.id());
+                if n == Some(new) {
+                    dom.get(new).unwrap().next_sibling().map(|s| s.id())
+                } else {
+                    n
+                }
+            };
             let o = dom.get(old).unwrap();
             let place = (
                 o.parent().map(|p| p.id()),
                 o.is_detached(),
-                o.prev_sibling().map(|s| s.id()).filter(|&s| s != new),
-                o.next_sibling().map(|s| s.id()).filter(|&s| s != new),
+                prev_after(old),
+                next_after(old),
             );
             assert_eq!(dom.replace_with(old, new), possible);
             if possible {
@@ -453,12 +469,8 @@ fn apply(dom: &mut Dom, known: &mut Vec<NodeId>, op: &Op) {
                 let n = dom.get(new).unwrap();
                 assert_eq!(n.parent().map(|p| p.id()), place.0);
                 assert_eq!(n.is_detached(), place.1);
-                if let Some(prev) = place.2 {
-                    assert_eq!(n.prev_sibling().map(|s| s.id()), Some(prev));
-                }
-                if let Some(next) = place.3 {
-                    assert_eq!(n.next_sibling().map(|s| s.id()), Some(next));
-                }
+                assert_eq!(n.prev_sibling().map(|s| s.id()), place.2);
+                assert_eq!(n.next_sibling().map(|s| s.id()), place.3);
             } else {
                 assert_eq!(dom.to_html(), html);
             }
@@ -886,16 +898,30 @@ fn apply_noscript(dom: &mut Dom, op: &NoscriptOp) {
             }
         }
         NoscriptOp::Move(a, b) => drop(dom.append_child(el(a), any(b))),
-        NoscriptOp::MoveAfter(a, b) => drop(dom.insert_after(any(a), any(b))),
-        NoscriptOp::MoveFirst(a, b) => drop(dom.prepend_child(el(a), any(b))),
-        NoscriptOp::MoveToEnd(a) => drop(dom.append_root(any(a))),
-        NoscriptOp::ReplaceWith(a, b) => drop(dom.replace_with(any(a), any(b))),
+        NoscriptOp::MoveAfter(a, b) => {
+            let _ = dom.insert_after(any(a), any(b));
+        }
+        NoscriptOp::MoveFirst(a, b) => {
+            let _ = dom.prepend_child(el(a), any(b));
+        }
+        NoscriptOp::MoveToEnd(a) => {
+            let _ = dom.append_root(any(a));
+        }
+        NoscriptOp::ReplaceWith(a, b) => {
+            let _ = dom.replace_with(any(a), any(b));
+        }
         NoscriptOp::ReplaceWithHtml(a, h) => drop(dom.replace_with_html(any(a), h)),
-        NoscriptOp::ClearAttrs(a) => drop(dom.remove_all_attrs(el(a))),
+        NoscriptOp::ClearAttrs(a) => {
+            let _ = dom.remove_all_attrs(el(a));
+        }
         #[cfg(feature = "query")]
-        NoscriptOp::StripTags(sel) => drop(dom.strip_tags(sel)),
+        NoscriptOp::StripTags(sel) => {
+            let _ = dom.strip_tags(sel);
+        }
         #[cfg(feature = "query")]
-        NoscriptOp::RemoveMatching(sel) => drop(dom.remove_matching(sel)),
+        NoscriptOp::RemoveMatching(sel) => {
+            let _ = dom.remove_matching(sel);
+        }
         #[cfg(not(feature = "query"))]
         NoscriptOp::StripTags(sel) | NoscriptOp::RemoveMatching(sel) => {
             let _ = sel;

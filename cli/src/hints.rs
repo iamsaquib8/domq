@@ -62,7 +62,14 @@ fn scrapy(name: &str, arg: Option<&str>, before: &str, usage: Use) -> Option<Str
         ("attr", Some(attr), Use::Query) => {
             format!("drop it and add -a {attr} (--attribute {attr})")
         }
-        ("attr", Some(attr), Use::Field) => format!("write {before}@{attr}"),
+        ("attr", Some(attr), Use::Field) => {
+            let attr = attr
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| attr.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(attr);
+            format!("write {before}@{attr}")
+        }
         ("text", None, Use::Remove) | ("attr", Some(_), Use::Remove) => "drop it".into(),
         _ => return None,
     })
@@ -76,31 +83,38 @@ fn jquery(name: &str, arg: Option<&str>, usage: Use) -> Option<String> {
         ("first", None) => match usage {
             Use::Query => "use :first-of-type (or :first-child), or -1 for the first match".into(),
             Use::Field => {
-                "a field already takes the first match (drop it), or use :first-of-type".into()
+                "without [] a field already takes the first match (drop it), or use :first-of-type"
+                    .into()
             }
             Use::Remove => "use :first-of-type (or :first-child)".into(),
         },
         ("last", None) => "use :last-of-type (or :last-child)".into(),
         ("eq", Some(_)) => match index(arg) {
             Some(n) => format!(
-                "it counts from 0, so use :nth-of-type({0}) (or :nth-child({0}))",
+                "it counts from 0 over the matched set; :nth-of-type({0}) (or :nth-child({0})) counts sibling position instead",
                 n.saturating_add(1)
             ),
-            None => "use :nth-of-type(N) (or :nth-child(N)), which count from 1".into(),
+            None => "it indexes the matched set; :nth-of-type(N) (or :nth-child(N)) count sibling position from 1".into(),
         },
         ("gt", Some(_)) => match index(arg) {
             Some(n) => format!(
-                "it counts from 0, so use :nth-of-type(n+{})",
+                "it counts from 0 over the matched set; :nth-of-type(n+{}) counts sibling position instead",
                 n.saturating_add(2)
             ),
-            None => "use :nth-of-type(n+N), which counts from 1".into(),
+            None => "it indexes the matched set; :nth-of-type(n+N) counts sibling position from 1".into(),
         },
         ("lt", Some(_)) => match index(arg) {
-            Some(n) => format!("it counts from 0, so use :nth-of-type(-n+{n})"),
-            None => "use :nth-of-type(-n+N), which counts from 1".into(),
+            Some(n) => format!(
+                "it counts from 0 over the matched set; :nth-of-type(-n+{n}) counts sibling position instead"
+            ),
+            None => "it indexes the matched set; :nth-of-type(-n+N) counts sibling position from 1".into(),
         },
-        ("even", None) => "it counts from 0, so use :nth-of-type(odd)".into(),
-        ("odd", None) => "it counts from 0, so use :nth-of-type(even)".into(),
+        ("even", None) => {
+            "it counts from 0 over the matched set; :nth-of-type(odd) counts sibling position instead".into()
+        }
+        ("odd", None) => {
+            "it counts from 0 over the matched set; :nth-of-type(even) counts sibling position instead".into()
+        }
         ("visible" | "hidden", None) => {
             let markup = if name == "visible" {
                 ":not([hidden])"
@@ -145,27 +159,27 @@ mod tests {
             ),
             (
                 "tr:eq(2)",
-                "':eq(2)' is jQuery, not CSS: it counts from 0, so use :nth-of-type(3) (or :nth-child(3))",
+                "':eq(2)' is jQuery, not CSS: it counts from 0 over the matched set; :nth-of-type(3) (or :nth-child(3)) counts sibling position instead",
             ),
             (
                 "tr:EQ( 0 )",
-                "':eq(0)' is jQuery, not CSS: it counts from 0, so use :nth-of-type(1) (or :nth-child(1))",
+                "':eq(0)' is jQuery, not CSS: it counts from 0 over the matched set; :nth-of-type(1) (or :nth-child(1)) counts sibling position instead",
             ),
             (
                 "tr:eq(x)",
-                "':eq(x)' is jQuery, not CSS: use :nth-of-type(N) (or :nth-child(N)), which count from 1",
+                "':eq(x)' is jQuery, not CSS: it indexes the matched set; :nth-of-type(N) (or :nth-child(N)) count sibling position from 1",
             ),
             (
                 "tr:gt(1)",
-                "':gt(1)' is jQuery, not CSS: it counts from 0, so use :nth-of-type(n+3)",
+                "':gt(1)' is jQuery, not CSS: it counts from 0 over the matched set; :nth-of-type(n+3) counts sibling position instead",
             ),
             (
                 "tr:lt(2)",
-                "':lt(2)' is jQuery, not CSS: it counts from 0, so use :nth-of-type(-n+2)",
+                "':lt(2)' is jQuery, not CSS: it counts from 0 over the matched set; :nth-of-type(-n+2) counts sibling position instead",
             ),
             (
                 "tr:even",
-                "':even' is jQuery, not CSS: it counts from 0, so use :nth-of-type(odd)",
+                "':even' is jQuery, not CSS: it counts from 0 over the matched set; :nth-of-type(odd) counts sibling position instead",
             ),
             (
                 "a:not(:first)",
@@ -193,7 +207,7 @@ mod tests {
         assert_eq!(
             hint_for("li:first", Use::Field).as_deref(),
             Some(
-                "':first' is jQuery, not CSS: a field already takes the first match (drop it), or use :first-of-type"
+                "':first' is jQuery, not CSS: without [] a field already takes the first match (drop it), or use :first-of-type"
             )
         );
     }
@@ -220,6 +234,11 @@ mod tests {
                 "a.next::attr(href)",
                 Use::Field,
                 "'::attr(href)' is Scrapy (parsel), not CSS: write a.next@href",
+            ),
+            (
+                "a::attr(\"href\")",
+                Use::Field,
+                "'::attr(\"href\")' is Scrapy (parsel), not CSS: write a@href",
             ),
             (
                 "nav::text",

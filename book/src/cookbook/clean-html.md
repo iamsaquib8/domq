@@ -110,8 +110,9 @@ struct NodeId(usize);</code></pre>
   </article>
 ```
 
-Removing a node detaches it; the `NodeId`s of the other nodes stay valid, so
-you can collect ids first and edit them in any order.
+Removing a node detaches it; the `NodeId`s of the other nodes stay valid after
+other edits, so you can collect ids first and then apply edits in the order
+needed for the intended result.
 
 ## The same two steps from the shell
 

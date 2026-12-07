@@ -101,7 +101,8 @@ EXTRACT:
                                 of {context, heading_path, markdown,
                                 estimated_tokens} (an array with --json); a
                                 SELECTOR chunks each match
-        --max-chars <N>         The largest chunk, in characters (default 2000)
+        --max-chars <N>         Target chunk size, in characters (default 2000;
+                                a longer single line stays intact)
 
 DOCUMENT:
     -r, --remove-nodes <SEL>    Remove nodes matching SEL before selecting

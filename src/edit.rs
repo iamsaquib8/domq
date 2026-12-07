@@ -941,9 +941,9 @@ impl Dom {
     /// document with it and stays in its removed subtree.
     ///
     /// The same as collecting the ids [`Dom::select`] finds and removing each
-    /// one, which `select`'s borrow of the document otherwise makes you write
-    /// out. `selector` may be anything `select` takes (see
-    /// [`AsSelector`](crate::AsSelector)); an invalid one matches nothing.
+    /// one that is still attached, which `select`'s borrow of the document
+    /// otherwise makes you write out. `selector` may be anything `select` takes
+    /// (see [`AsSelector`](crate::AsSelector)); an invalid one matches nothing.
     /// Needs the `query` feature.
     ///
     /// ```

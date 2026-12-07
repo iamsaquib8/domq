@@ -221,3 +221,35 @@ fn odd_urls_do_not_panic() {
         );
     }
 }
+
+#[test]
+fn llm_review_edge_cases() {
+    // Relative link resolving to the page itself with a fragment is dropped as in-page.
+    assert_eq!(
+        minimal_with(
+            "<p><a href='page#x'>here</a></p>",
+            MarkdownOptions::llm().base_url("https://ex.com/docs/page"),
+        ),
+        "here"
+    );
+    // Newline-obfuscated javascript: links are still unwrapped.
+    assert_eq!(
+        minimal("<p><a href='java&#10;script:alert(1)'>Menu</a></p>"),
+        "Menu"
+    );
+    // Heading link with >16 empty spans before text keeps its text.
+    let spans = "<span></span>".repeat(16);
+    assert_eq!(
+        minimal(&format!("<h2><a href='#install'>{spans}Install</a></h2>")),
+        "## Install"
+    );
+    // Heading permalink labelled by an image alt keeps its alt text / image.
+    let img_heading = "<h2><a href='#install'><img src='label.png' alt='Install'></a></h2>";
+    assert_eq!(minimal(img_heading), "## ![Install](label.png)");
+    assert_eq!(
+        minimal_with(img_heading, MarkdownOptions::llm()),
+        "## Install"
+    );
+    // Unlinking a line-start thematic break preserves escaping.
+    assert_eq!(minimal("<p><a href='---'>---</a></p>"), r"\---");
+}

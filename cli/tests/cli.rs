@@ -783,6 +783,14 @@ fn several_files_are_told_apart() {
         format!("{{\"file\":{},\"value\":\"/x\"}}\n", json(&a))
     );
     assert_eq!(
+        run(&["--jsonl", "-e", "file=h1"]),
+        format!(
+            "{{\"file\":{},\"value\":{{\"file\":\"A\"}}}}\n{{\"file\":{},\"value\":{{\"file\":\"B\"}}}}\n",
+            json(&a),
+            json(&b)
+        )
+    );
+    assert_eq!(
         run(&["-a", "href", "-j", "a"]),
         format!(
             "[{{\"file\":{},\"matches\":[\"/x\"]}},{{\"file\":{},\"matches\":[]}}]\n",
@@ -792,9 +800,18 @@ fn several_files_are_told_apart() {
     );
     assert!(run(&["--meta"]).starts_with(&format!("{{\"file\":{},\"title\":", json(&a))));
     // CSV gets a first column.
+    let csv_field = |s: &str| {
+        domq::to_csv([[s]])
+            .trim_end_matches(['\r', '\n'])
+            .to_string()
+    };
     assert_eq!(
         run(&["--csv"]),
-        format!("{a},\"a,1\",\"\"\"q\"\"\"\r\n\r\n{b},b\r\n")
+        format!(
+            "{},\"a,1\",\"\"\"q\"\"\"\r\n\r\n{},b\r\n",
+            csv_field(&a),
+            csv_field(&b)
+        )
     );
     // --no-filename: each output as is, one after another.
     assert_eq!(run(&["--no-filename", "-t", "h1"]), "A\nB\n");
@@ -2102,9 +2119,8 @@ fn bash_completion_completes() {
     let dir = scratch("bash");
     let script = dir.join("domq.bash");
     std::fs::write(&script, ok(&["completions", "bash"], "")).expect("write");
-    let probe = format!(
-        r#"source '{}'
-c() {{ COMP_WORDS=("$@"); COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1)); COMPREPLY=(); _domq; echo "${{COMPREPLY[*]}}"; }}
+    let probe = r#"source "$DOMQ_COMPLETION_SCRIPT"
+c() { COMP_WORDS=("$@"); COMP_CWORD=$((${#COMP_WORDS[@]} - 1)); COMPREPLY=(); _domq; echo "${COMPREPLY[*]}"; }
 c domq --mar
 c domq --encoding u
 c domq --encoding = utf-16
@@ -2115,10 +2131,11 @@ c domq lint --format j
 c domq completions z
 c domq mcp --h
 c domq -a h
-"#,
-        script.display()
-    );
-    let out = Command::new("bash").args(["-c", &probe]).output();
+"#;
+    let out = Command::new("bash")
+        .env("DOMQ_COMPLETION_SCRIPT", &script)
+        .args(["-c", probe])
+        .output();
     std::fs::remove_dir_all(&dir).ok();
     let Ok(out) = out else {
         return; // No bash here.
@@ -2162,12 +2179,10 @@ fn completion_scripts_parse() {
     }
     let path = dir.join("domq.ps1");
     std::fs::write(&path, ok(&["completions", "powershell"], "")).expect("write");
-    let parse = format!(
-        "$e = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); if ($e) {{ $e | ForEach-Object {{ $_.ToString() }}; exit 1 }}",
-        path.display()
-    );
+    let parse = "$e = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile($env:DOMQ_COMPLETION_SCRIPT, [ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { $_.ToString() }; exit 1 }";
     let out = Command::new("pwsh")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &parse])
+        .env("DOMQ_COMPLETION_SCRIPT", &path)
+        .args(["-NoProfile", "-NonInteractive", "-Command", parse])
         .output();
     std::fs::remove_dir_all(&dir).ok();
     if let Ok(out) = out {
@@ -2201,4 +2216,46 @@ fn man_page_is_the_help_in_roff() {
         assert!(page.contains(&format!(".SH \"{section}\"")), "{section}");
     }
     assert!(ok(&["man", "--help"], "").contains("domq man"));
+}
+
+#[test]
+fn llm_main_keeps_detected_base_and_mcp_frontmatter_empty_match() {
+    let page = "<head><title>Guide</title><base href='https://example.com/guide'></head>\
+                <body><nav><a href='/'>Home</a></nav><article>\
+                <h1>Guide</h1><p>This guide explains how to configure the parser, set up the \
+                selectors, and extract clean Markdown without boilerplate. Read <a href='#details'>details</a>.</p>\
+                </article></body>";
+    assert_eq!(
+        ok(&["--llm", "-B", "--main"], page),
+        "# Guide\n\nThis guide explains how to configure the parser, set up the selectors, and extract clean Markdown without boilerplate. Read details.\n"
+    );
+
+    // MCP `markdown` with `main=true` keeps the detected base under `preset="llm"`.
+    let req_llm = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"markdown","arguments":{{"html":{},"main":true,"preset":"llm"}}}}}}"#,
+        json(page)
+    );
+    let resp_llm = ok(&["mcp"], &(req_llm + "\n"));
+    assert!(resp_llm.contains("Read details."), "{resp_llm}");
+
+    // MCP `markdown` with `frontmatter=true` and an empty selector match keeps frontmatter in structuredContent.
+    let req_fm = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"markdown","arguments":{{"html":{},"selector":"video","frontmatter":true}}}}}}"#,
+        json(page)
+    );
+    let resp_fm = ok(&["mcp"], &(req_fm + "\n"));
+    assert!(resp_fm.contains("title: \\\"Guide\\\""), "{resp_fm}");
+    assert!(
+        resp_fm.contains("No elements match the selector."),
+        "{resp_fm}"
+    );
+
+    // Lint ignores <base href> inside <template> and escapes newlines in missing-anchor.
+    let (out, _, code) = domq(
+        &["lint", "-q"],
+        "<template><base href='/other/'></template><a href='#go\nnow'>Go</a>",
+    );
+    assert_eq!(code, 1);
+    assert!(out.contains("missing-anchor"), "{out}");
+    assert!(out.contains(r##""#go\nnow""##), "{out}");
 }

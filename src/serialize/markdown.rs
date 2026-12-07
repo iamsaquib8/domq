@@ -425,6 +425,8 @@ impl Prune for NoPrune {
 
 /// The [`Prune`] of [`MarkdownOptions::minimal`].
 struct Minimal {
+    /// Effective base URL for resolving relative links before checking [`pages`].
+    base: Option<String>,
     /// The page's URL and its base URL, without their fragments: a link to
     /// either with a fragment is a link within the page (a relative `#id`
     /// becomes one when it is resolved).
@@ -436,11 +438,13 @@ struct Minimal {
 impl Minimal {
     fn new(dom: &Dom, options: &MarkdownOptions) -> Minimal {
         let page = options.base_url.as_deref();
+        let resolved_base = page.and_then(|b| dom.base_url(Some(b)));
         let own = |url: Option<&str>| {
             url.map(|u| crate::url::resolve_url(u, ""))
                 .filter(|u| !u.is_empty())
         };
         Minimal {
+            base: resolved_base,
             pages: [own(page), own(dom.base_url(page).as_deref())],
             footer: options.link_style == LinkStyle::Footer,
         }
@@ -449,26 +453,40 @@ impl Minimal {
 
 impl Prune for Minimal {
     fn link(&self, a: NodeRef<'_>, href: &str, heading: bool) -> LinkUse {
+        let resolved = self
+            .base
+            .as_deref()
+            .map(|b| crate::url::resolve_url(b, href));
+        let target = resolved.as_deref().unwrap_or(href);
         let on_page = href.starts_with('#')
             || self.pages.iter().flatten().any(|page| {
-                href.strip_prefix(page.as_str())
+                target
+                    .strip_prefix(page.as_str())
                     .is_some_and(|rest| rest.starts_with('#'))
             });
         if !on_page {
-            return match strip_prefix_ci(href, "javascript:") {
-                Some(_) => LinkUse::Text,
-                None => LinkUse::Keep,
+            return if is_javascript_scheme(href) {
+                LinkUse::Text
+            } else {
+                LinkUse::Keep
             };
         }
         // A heading's permalink: `#`, `¶`, an icon, nothing to read. Its
-        // first few nodes tell, which keeps the work per link bounded.
-        let readable = || {
-            a.descendants().take(16).any(|n| {
-                n.text()
-                    .is_some_and(|t| t.chars().any(char::is_alphanumeric))
-            })
-        };
-        if heading && !readable() {
+        // first few nodes tell, which keeps the work per link bounded; an
+        // exhausted scan is treated as unknown so the text is kept.
+        let alnum = |t: &str| t.chars().any(char::is_alphanumeric);
+        let mut readable = false;
+        for (seen, n) in a.descendants().enumerate() {
+            if seen >= 16 {
+                readable = true;
+                break;
+            }
+            if n.text().is_some_and(alnum) || n.attr("alt").is_some_and(alnum) {
+                readable = true;
+                break;
+            }
+        }
+        if heading && !readable {
             LinkUse::Skip
         } else {
             LinkUse::Text
@@ -484,6 +502,21 @@ impl Prune for Minimal {
                 && out.get(at..from) == Some("[")
             {
                 out.remove(at);
+                // Opening `[` suppressed line-start escaping for `>`, `-`, `+`, `=`.
+                if at == 0 || out.as_bytes().get(at - 1) == Some(&b'\n') {
+                    let word = out
+                        .get(at..)
+                        .unwrap_or("")
+                        .split([' ', '\n'])
+                        .next()
+                        .unwrap_or("");
+                    let first = word.as_bytes().first().copied().unwrap_or(0);
+                    if first == b'>'
+                        || (matches!(first, b'-' | b'+' | b'=') && word.bytes().all(|b| b == first))
+                    {
+                        out.insert(at, '\\');
+                    }
+                }
             }
             return true;
         }
@@ -513,6 +546,18 @@ fn strip_prefix_ci<'s>(s: &'s str, prefix: &str) -> Option<&'s str> {
     s.get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(prefix))
         .and_then(|_| s.get(prefix.len()..))
+}
+
+/// Whether `url` has a `javascript:` scheme after dropping `\n`, `\r`, `\t`
+/// (which browsers and [`push_destination`] ignore inside URLs).
+fn is_javascript_scheme(url: &str) -> bool {
+    let mut bytes = url
+        .bytes()
+        .filter(|&b| !matches!(b, b'\n' | b'\r' | b'\t'))
+        .skip_while(u8::is_ascii_whitespace);
+    b"javascript:"
+        .iter()
+        .all(|&want| bytes.next().is_some_and(|b| b.to_ascii_lowercase() == want))
 }
 
 /// The click IDs of Google, Meta and Microsoft ads.

@@ -14,8 +14,9 @@ public/post.html:290:13: warning: heading level skipped: <h4> after <h2> [headin
 A directory stands for every `.html` and `.htm` file in it, at any depth. A
 quoted glob pattern is expanded by `domq` itself, so `**` works without bash's
 `globstar` and on Windows too: `domq lint 'public/**/*.html'`, or
-`'docs/*/index.htm?'` (`*` and `?` match within a name, `**` any number of
-directories). Both skip names that start with a dot, unless the pattern spells
+`'docs/*/index.htm?'` (use double quotes in Windows Command Prompt, e.g.
+`domq lint "public/**/*.html"`; `*` and `?` match within a name, `**` any number
+of directories). Both skip names that start with a dot, unless the pattern spells
 the dot out, and check files in sorted order.
 
 It exits with 1 when it finds errors or warnings (notes never fail a run),
@@ -91,7 +92,7 @@ repos:
     rev: vX.Y.Z   # a release tag; `pre-commit autoupdate` picks the latest
     hooks:
       - id: domq-lint
-        # args: [--allow=heading-order]   # any `domq lint` option
+        # args: [--allow=heading-order, --]   # any `domq lint` option; keep `--` last so filenames starting with `-` are not read as options
 ```
 
 Then `pre-commit run domq-lint --all-files` checks every HTML file in the
@@ -116,8 +117,10 @@ Turn the JSON report into annotations on the pull request's lines:
 
 `--format sarif` writes a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
 log. Upload it, and the findings show up as code scanning alerts in the
-repository's Security tab and as annotations on pull requests. File paths stay
-relative, so run `domq` from the repository root:
+repository's Security tab and as annotations on pull requests (GitHub can only
+annotate lines present in the PR diff). File paths stay relative, so run `domq`
+from the repository root; if `public/` is built rather than committed, run the
+site build step first:
 
 ```yaml
 jobs:
@@ -129,8 +132,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo install --locked domq-cli
-      - name: Lint the built site
-        run: domq lint --format sarif public/ > domq-lint.sarif
+      - name: Lint tracked HTML
+        run: domq lint --format sarif docs/ > domq-lint.sarif
       - uses: github/codeql-action/upload-sarif@v4
         if: always()   # upload the alerts even when lint fails the job
         with:

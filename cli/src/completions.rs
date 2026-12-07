@@ -80,7 +80,8 @@ fn bash_values(options: &[Described<'_>], indent: &str) -> String {
                 d.opt.choices.join(" ")
             )
         } else if d.opt.takes_file() {
-            "COMPREPLY=($(compgen -f -- \"$cur\"))".to_string()
+            "while IFS= read -r f; do COMPREPLY+=(\"$f\"); done < <(compgen -f -- \"$cur\")"
+                .to_string()
         } else {
             ":".to_string()
         };
@@ -117,7 +118,7 @@ _domq() {{
                 if [[ "$cur" == -* ]]; then
                     COMPREPLY=($(compgen -W "{lint_words}" -- "$cur"))
                 else
-                    COMPREPLY=($(compgen -f -- "$cur"))
+                    while IFS= read -r f; do COMPREPLY+=("$f"); done < <(compgen -f -- "$cur")
                 fi
                 return ;;
             mcp)
@@ -300,13 +301,25 @@ fn fish(main: &[Described<'_>], lint: &[Described<'_>], mcp: &[Described<'_>]) -
             fish_quote(about)
         ));
     }
-    let main_condition = format!("not __fish_seen_subcommand_from {}", names.join(" "));
+    let main_condition = format!(
+        "set -l cmd (commandline -opc); test (count $cmd) -le 1; or not contains -- $cmd[2] {}",
+        names.join(" ")
+    );
+    let sub_is = |name: &str| {
+        format!("set -l cmd (commandline -opc); test (count $cmd) -ge 2 -a \"$cmd[2]\" = {name}")
+    };
     out.push_str(&fish_options(main, &main_condition));
-    out.push_str(&fish_options(lint, "__fish_seen_subcommand_from lint"));
-    out.push_str("complete -c domq -n '__fish_seen_subcommand_from lint' -F\n");
-    out.push_str(&fish_options(mcp, "__fish_seen_subcommand_from mcp"));
+    out.push_str(&fish_options(lint, &sub_is("lint")));
     out.push_str(&format!(
-        "complete -c domq -n '__fish_seen_subcommand_from completions' -x -a {}\n",
+        "complete -c domq -n {} -F\n",
+        fish_quote(&sub_is("lint"))
+    ));
+    out.push_str(&fish_options(mcp, &sub_is("mcp")));
+    out.push_str(&format!(
+        "complete -c domq -n {} -x -a {}\n",
+        fish_quote(
+            "set -l cmd (commandline -opc); test (count $cmd) -eq 2 -a \"$cmd[2]\" = completions"
+        ),
         fish_quote(&args::SHELL_NAMES.join(" "))
     ));
     out
@@ -374,11 +387,8 @@ Register-ArgumentCompleter -Native -CommandName 'domq' -ScriptBlock {{
 
     # The words before the one being completed.
     $words = @($commandAst.CommandElements |
-        Where-Object {{ $_.Extent.EndOffset -le $cursorPosition }} |
+        Where-Object {{ $_.Extent.EndOffset -lt $cursorPosition }} |
         ForEach-Object {{ $_.Extent.Text }})
-    if ($wordToComplete -ne '' -and $words.Count -gt 0) {{
-        $words = @($words | Select-Object -SkipLast 1)
-    }}
     $command = ''
     if ($words.Count -gt 1 -and ($subcommands.Name -ccontains $words[1])) {{
         $command = $words[1]

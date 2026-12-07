@@ -2,7 +2,9 @@
 //! for HTML files, and a glob pattern (`*`, `?`, `**`) is expanded here,
 //! not by the shell, so it works the same in every shell and on Windows.
 
+use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf, is_separator};
 
 /// The files of one argument, sorted, and what went wrong finding them.
@@ -25,9 +27,15 @@ pub struct Expanded {
 pub fn expand(arg: &str) -> Expanded {
     let mut expanded = Expanded::default();
     let mut found = Vec::new();
+    let mut visited = HashSet::new();
     match fs::metadata(arg) {
         Ok(meta) if meta.is_dir() => {
-            walk(PathBuf::from(arg), &mut found, &mut expanded.errors);
+            walk(
+                PathBuf::from(arg),
+                &mut found,
+                &mut expanded.errors,
+                &mut visited,
+            );
             if found.is_empty() && expanded.errors.is_empty() {
                 expanded
                     .errors
@@ -37,12 +45,21 @@ pub fn expand(arg: &str) -> Expanded {
         Err(_) if arg.contains(['*', '?']) => {
             let (base, segments) = split_pattern(arg);
             let mut matched = Vec::new();
-            glob(PathBuf::from(base), &segments, &mut matched);
+            glob(
+                PathBuf::from(base),
+                &segments,
+                &mut matched,
+                &mut expanded.errors,
+            );
             for path in matched {
-                if is_dir(&path) {
-                    walk(path, &mut found, &mut expanded.errors);
-                } else {
-                    found.push(path);
+                match fs::metadata(readable(&path)) {
+                    Ok(m) if m.is_dir() => {
+                        walk(path, &mut found, &mut expanded.errors, &mut visited);
+                    }
+                    Ok(m) if m.is_file() => found.push(path),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => push_read_error(&mut expanded.errors, &path, &e),
                 }
             }
             if found.is_empty() && expanded.errors.is_empty() {
@@ -78,10 +95,6 @@ fn readable(dir: &Path) -> &Path {
     }
 }
 
-fn is_dir(path: &Path) -> bool {
-    readable(path).is_dir()
-}
-
 fn is_html(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -97,10 +110,24 @@ enum Kind {
     Other,
 }
 
+fn push_read_error(errors: &mut Vec<String>, path: &Path, err: &std::io::Error) {
+    let msg = format!("reading {}: {err}", path.display());
+    if !errors.contains(&msg) {
+        errors.push(msg);
+    }
+}
+
 /// The entries of `dir`: name, path and kind.
-fn entries(dir: &Path) -> std::io::Result<Vec<(String, PathBuf, Kind)>> {
+fn entries(dir: &Path, errors: &mut Vec<String>) -> std::io::Result<Vec<(String, PathBuf, Kind)>> {
     let mut out = Vec::new();
-    for entry in fs::read_dir(readable(dir))?.flatten() {
+    for entry in fs::read_dir(readable(dir))? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                push_read_error(errors, readable(dir), &e);
+                continue;
+            }
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = dir.join(entry.file_name());
         let kind = match entry.file_type() {
@@ -109,9 +136,18 @@ fn entries(dir: &Path) -> std::io::Result<Vec<(String, PathBuf, Kind)>> {
             Ok(t) if t.is_symlink() => match fs::metadata(&path) {
                 Ok(m) if m.is_dir() => Kind::LinkedDir,
                 Ok(m) if m.is_file() => Kind::File,
-                _ => Kind::Other,
+                Ok(_) => Kind::Other,
+                Err(e) if e.kind() == ErrorKind::NotFound => Kind::Other,
+                Err(e) => {
+                    push_read_error(errors, &path, &e);
+                    continue;
+                }
             },
-            _ => Kind::Other,
+            Ok(_) => Kind::Other,
+            Err(e) => {
+                push_read_error(errors, &path, &e);
+                continue;
+            }
         };
         out.push((name, path, kind));
     }
@@ -120,13 +156,21 @@ fn entries(dir: &Path) -> std::io::Result<Vec<(String, PathBuf, Kind)>> {
 
 /// Every HTML file under `dir`, skipping hidden entries and not following
 /// links to directories.
-fn walk(dir: PathBuf, found: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
+fn walk(
+    dir: PathBuf,
+    found: &mut Vec<PathBuf>,
+    errors: &mut Vec<String>,
+    visited: &mut HashSet<PathBuf>,
+) {
     let mut pending = vec![dir];
     while let Some(dir) = pending.pop() {
-        let list = match entries(&dir) {
+        if !visited.insert(dir.clone()) {
+            continue;
+        }
+        let list = match entries(&dir, errors) {
             Ok(list) => list,
             Err(e) => {
-                errors.push(format!("reading {}: {e}", readable(&dir).display()));
+                push_read_error(errors, readable(&dir), &e);
                 continue;
             }
         };
@@ -167,7 +211,7 @@ fn split_pattern(pattern: &str) -> (&str, Vec<&str>) {
 }
 
 /// The paths under `dir` that `segments` match, into `out`.
-fn glob(dir: PathBuf, segments: &[&str], out: &mut Vec<PathBuf>) {
+fn glob(dir: PathBuf, segments: &[&str], out: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
     let Some((&segment, rest)) = segments.split_first() else {
         out.push(dir);
         return;
@@ -175,33 +219,50 @@ fn glob(dir: PathBuf, segments: &[&str], out: &mut Vec<PathBuf>) {
     if segment == "**" {
         // No directory at all, or one more (not hidden, not a link) and
         // `**` again.
-        glob(dir.clone(), rest, out);
-        for (name, path, kind) in entries(&dir).unwrap_or_default() {
-            if kind == Kind::Dir && !name.starts_with('.') {
-                glob(path, segments, out);
+        glob(dir.clone(), rest, out, errors);
+        match entries(&dir, errors) {
+            Ok(list) => {
+                for (name, path, kind) in list {
+                    if kind == Kind::Dir && !name.starts_with('.') {
+                        glob(path, segments, out, errors);
+                    }
+                }
             }
+            Err(e) => push_read_error(errors, readable(&dir), &e),
         }
     } else if !segment.contains(['*', '?']) {
         let path = dir.join(segment);
         if rest.is_empty() {
-            if fs::symlink_metadata(&path).is_ok() {
-                out.push(path);
+            match fs::symlink_metadata(&path) {
+                Ok(_) => out.push(path),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => push_read_error(errors, &path, &e),
             }
-        } else if path.is_dir() {
-            glob(path, rest, out);
+        } else {
+            match fs::metadata(&path) {
+                Ok(m) if m.is_dir() => glob(path, rest, out, errors),
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => push_read_error(errors, &path, &e),
+            }
         }
     } else {
-        for (name, path, kind) in entries(&dir).unwrap_or_default() {
-            if (name.starts_with('.') && !segment.starts_with('.'))
-                || !wildcard_match(segment, &name)
-            {
-                continue;
+        match entries(&dir, errors) {
+            Ok(list) => {
+                for (name, path, kind) in list {
+                    if (name.starts_with('.') && !segment.starts_with('.'))
+                        || !wildcard_match(segment, &name)
+                    {
+                        continue;
+                    }
+                    if rest.is_empty() {
+                        out.push(path);
+                    } else if matches!(kind, Kind::Dir | Kind::LinkedDir) {
+                        glob(path, rest, out, errors);
+                    }
+                }
             }
-            if rest.is_empty() {
-                out.push(path);
-            } else if matches!(kind, Kind::Dir | Kind::LinkedDir) {
-                glob(path, rest, out);
-            }
+            Err(e) => push_read_error(errors, readable(&dir), &e),
         }
     }
 }
@@ -420,6 +481,28 @@ mod tests {
             relative(&root, &expand(&format!("{dir}/**/*.html"))),
             ["a/x.html", "y.html"]
         );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_glob_dirs_report_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tree("unreadable", &["ok.html", "private/secret.html"]);
+        let priv_dir = root.join("private");
+        fs::set_permissions(&priv_dir, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let is_unreadable = fs::read_dir(&priv_dir).is_err();
+        if is_unreadable {
+            let dir = root.to_str().expect("utf-8");
+            let expanded = expand(&format!("{dir}/**/*.html"));
+            assert_eq!(relative(&root, &expanded), ["ok.html"]);
+            assert!(
+                !expanded.errors.is_empty(),
+                "expected read error for unreadable subtree: {expanded:?}"
+            );
+        }
+        let _ = fs::set_permissions(&priv_dir, fs::Permissions::from_mode(0o755));
         fs::remove_dir_all(&root).ok();
     }
 }

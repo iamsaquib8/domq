@@ -504,9 +504,6 @@ fn start(node: NodeRef<'_>) -> usize {
 
 fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
     let targets = Targets::new(order);
-    let has_base = order
-        .iter()
-        .any(|n| n.tag_name() == Some("base") && n.has_attr("href"));
 
     // Whether each node has (or contains) something that names it: visible
     // text, an image `alt`, an `aria-label`, … — bottom-up, in one pass.
@@ -549,6 +546,11 @@ fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
             *slot = in_hidden || hides_subtree(*node);
         }
     }
+    let has_base = order.iter().any(|n| {
+        n.tag_name() == Some("base")
+            && n.has_attr("href")
+            && scope.get(n.id().index()).copied().unwrap_or(DOCUMENT) == DOCUMENT
+    });
 
     let mut ids: HashMap<(usize, &str), usize> = HashMap::new();
     let mut last_heading: HashMap<usize, u8> = HashMap::new();
@@ -695,11 +697,12 @@ fn check_references(
         && is_anchor(fragment)
         && !targets.has_fragment(fragment)
     {
+        let anchor = format!("#{fragment}");
         out.push(Raw::new(
             at,
             Level::Warning,
             "missing-anchor",
-            format!("in-page link to \"#{fragment}\" has no target (no such id or <a name>)"),
+            format!("in-page link to {anchor:?} has no target (no such id or <a name>)"),
         ));
     }
 }

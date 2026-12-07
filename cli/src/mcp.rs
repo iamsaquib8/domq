@@ -539,8 +539,8 @@ macro_rules! markdown_options_args {
     () => {
         concat!(
             r#""links":{"type":"string","enum":["inline","reference","footer"],"default":"inline","description":"Link formatting style: 'inline' ([text](url)), 'reference' ([text][1]), or 'footer' (summary list at end of document). Ignored by `chunks`, which always writes links inline so each chunk stands alone."},"#,
-            r#""images":{"type":"string","enum":["keep","alt","drop"],"default":"keep","description":"Image formatting style: 'keep' (![alt](url)), 'alt' (only alt text), or 'drop' (omit images)."},"#,
-            r#""drop_data_uris":{"type":"boolean","default":false,"description":"Strip data: URIs in links and images to reduce token usage."},"#,
+            r#""images":{"type":"string","enum":["keep","alt","drop"],"description":"Image formatting style: 'keep' (![alt](url)), 'alt' (only alt text), or 'drop' (omit images). Defaults to 'keep' under preset='default' and 'alt' under preset='llm'."},"#,
+            r#""drop_data_uris":{"type":"boolean","description":"Strip data: URIs in links and images to reduce token usage. Defaults to false under preset='default' and true under preset='llm'."},"#,
             r#""preset":{"type":"string","enum":["default","llm"],"default":"default","description":"'llm': Markdown for a prompt. Drops empty, in-page and redundant links (text = URL), heading permalinks, tracking parameters (utm_*, gclid, fbclid, ...), SVG images and data: URIs, and writes images as their alt text. links, images and drop_data_uris, when given, apply on top."}"#
         )
     };
@@ -771,19 +771,25 @@ fn base(dom: &Dom, page: Option<&str>) -> Option<String> {
 }
 
 /// The parsed `html`: URLs made absolute when there is a base URL (see
-/// [`base`]), then narrowed to the main content with `main`.
-fn document(args: &Args<'_>) -> Result<Dom, String> {
+/// [`base`]), then narrowed to the main content with `main`. Returns the DOM
+/// and the effective base URL from before `main` narrowed it.
+fn document_with_base(args: &Args<'_>) -> Result<(Dom, Option<String>), String> {
     let mut dom = domq::parse(args.required_str("html")?);
     let page = args.base_url()?;
-    if let Some(base) = base(&dom, page) {
-        crate::absolutize(&mut dom, &base, page);
+    let effective_base = base(&dom, page);
+    if let Some(base) = &effective_base {
+        crate::absolutize(&mut dom, base, page);
     }
     if args.flag("main")?
         && let Some(main) = dom.main_content().map(|m| m.to_html())
     {
         dom = domq::parse(&main);
     }
-    Ok(dom)
+    Ok((dom, effective_base))
+}
+
+fn document(args: &Args<'_>) -> Result<Dom, String> {
+    Ok(document_with_base(args)?.0)
 }
 
 /// The elements matching the `selector` argument, or `None` without one.
@@ -846,28 +852,39 @@ fn parse_markdown_options(args: &Args<'_>) -> Result<domq::MarkdownOptions, Stri
 }
 
 fn markdown(args: &Args<'_>) -> Result<Output, String> {
-    let dom = document(args)?;
-    let opts = parse_markdown_options(args)?;
+    let (dom, effective_base) = document_with_base(args)?;
+    let mut opts = parse_markdown_options(args)?;
+    if opts.base_url.is_none() {
+        opts.base_url = effective_base;
+    }
+    let with_frontmatter = |body: String| -> Result<String, String> {
+        if args.flag("frontmatter")? {
+            // The page's metadata, from before `main` narrowed it.
+            let page = domq::parse(args.required_str("html")?);
+            let meta = crate::metadata(&page, base(&page, args.base_url()?).as_deref());
+            Ok(meta.to_markdown_document(&body))
+        } else {
+            Ok(body)
+        }
+    };
     let markdown = match selected(&dom, args)? {
         None => dom.to_markdown_with(&opts),
         Some(m) if m.is_empty() => {
             // The output schema asks for a structured result here too.
-            let structured = r#"{"markdown":"","estimated_tokens":0}"#.to_string();
+            let markdown = with_frontmatter(String::new())?;
+            let mut out = json::Object::default();
+            out.field("markdown", &json::string(&markdown)).field(
+                "estimated_tokens",
+                &domq::estimated_tokens(&markdown).to_string(),
+            );
             return Ok(Output {
-                structured: Some(structured),
+                structured: Some(out.finish()),
                 ..no_match()
             });
         }
         Some(m) => join_blocks(m.iter().map(|n| n.to_markdown_with(&opts))),
     };
-    let markdown = if args.flag("frontmatter")? {
-        // The page's metadata, from before `main` narrowed it.
-        let page = domq::parse(args.required_str("html")?);
-        let meta = crate::metadata(&page, base(&page, args.base_url()?).as_deref());
-        meta.to_markdown_document(&markdown)
-    } else {
-        markdown
-    };
+    let markdown = with_frontmatter(markdown)?;
     // The Markdown as text, for the model; the same with its token estimate
     // as `structuredContent`.
     let mut out = json::Object::default();
@@ -975,8 +992,11 @@ fn extract_fields(args: &Args<'_>) -> Result<Output, String> {
 
 fn chunks(args: &Args<'_>) -> Result<Output, String> {
     let max_chars = args.int("max_chars", 2000, 1, 1_000_000)?;
-    let dom = document(args)?;
-    let opts = parse_markdown_options(args)?;
+    let (dom, effective_base) = document_with_base(args)?;
+    let mut opts = parse_markdown_options(args)?;
+    if opts.base_url.is_none() {
+        opts.base_url = effective_base;
+    }
     let chunks = match selected(&dom, args)? {
         None => dom.to_markdown_chunks_with(max_chars, &opts),
         Some(m) if m.is_empty() => return Ok(no_match()),

@@ -122,6 +122,9 @@ def test_to_markdown_llm_preset():
     assert doc.to_markdown(preset="llm", images="keep") == (
         "## A\n\n[x](/x?k=1) b dot ![chart](/c.png)"
     )
+    assert doc.to_markdown(preset="llm", images="keep", drop_data_uris=False) == (
+        "## A\n\n[x](/x?k=1) b dot ![dot](data:image/png;base64,AA) ![chart](/c.png)"
+    )
     assert doc.to_markdown(preset="default") == doc.to_markdown()
     main = doc.select_first("main")
     assert main.to_markdown(preset="llm") == "## A\n\n[x](/x?k=1) b dot chart"
