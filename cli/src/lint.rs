@@ -967,7 +967,9 @@ fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
     let has_base = order.iter().any(|n| {
         n.tag_name() == Some("base")
             && n.has_attr("href")
-            && context.get(n.id().index()).is_none_or(|c| c.scope == DOCUMENT)
+            && context
+                .get(n.id().index())
+                .is_none_or(|c| c.scope == DOCUMENT)
     });
     // The ids that a `<label for>` with a name points at.
     let labelled: HashSet<&str> = order
@@ -978,7 +980,9 @@ fn check_elements(dom: &Dom, order: &[NodeRef<'_>], out: &mut Vec<Raw>) {
     let base_blank = order.iter().any(|n| {
         n.tag_name() == Some("base")
             && n.attr("target").is_some_and(is_blank_target)
-            && context.get(n.id().index()).is_none_or(|c| c.scope == DOCUMENT)
+            && context
+                .get(n.id().index())
+                .is_none_or(|c| c.scope == DOCUMENT)
     });
 
     let mut ids: HashMap<(usize, &str), usize> = HashMap::new();
