@@ -21,8 +21,8 @@ domq = { path = "..", features = ["json", "query"] }
 criterion = "0.8"
 tl = "0.7"
 scraper = "0.29"
-html5ever = "0.39"
-markup5ever_rcdom = "0.39"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
 # Real-page comparison (benches/real_pages.rs, pages from `sh fetch-pages.sh`).
 astral-html = "=0.0.4"
 
