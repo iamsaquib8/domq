@@ -599,7 +599,9 @@ clients). The WASI build works too: `"command": "wasmtime", "args":
 Long results come in pages: `markdown` and `text` return `max_chars`
 characters from `offset` and say where the next part starts (`next_offset`);
 the list tools return `limit` items and a `next_cursor` to pass back as
-`cursor`.
+`cursor`. A cursor belongs to the call that made it: pass it back with the
+same other arguments, or the call is refused, so a cursor cannot walk a
+list it was not made for.
 
 All tools are read-only (`readOnlyHint`) and closed-world: they work on the
 `html` argument alone and never fetch URLs. Started with `--allow-read DIR`

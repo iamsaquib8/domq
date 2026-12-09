@@ -93,7 +93,12 @@ a time, and every page says how to get the next:
   text outline, refs and all, and a note with the cursor.
 
 Cursors and offsets hold no state on the server: a call with the same
-arguments and the next cursor gets the next page.
+arguments and the next cursor gets the next page. A cursor belongs to the
+call that made it: it carries a checksum of the tool, the arguments that
+decide what the list is and the page it read, so a cursor passed with
+another tool, another page or another set of arguments is refused with a
+tool error, instead of returning a page of a list that was never asked
+for.
 
 ## Limits
 

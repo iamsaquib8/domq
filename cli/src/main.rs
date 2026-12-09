@@ -13,9 +13,11 @@ macro_rules! warn {
 
 mod args;
 mod completions;
+mod cursor;
 mod diff;
 mod extract;
 mod files;
+mod hash;
 mod hints;
 mod http;
 mod json;
