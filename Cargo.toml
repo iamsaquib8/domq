@@ -67,6 +67,9 @@ insta = "1"
 proptest = "1"
 # Drives the `serde` Serialize impl in the JSON-equality roundtrip test.
 serde_json = "1"
+# The WHATWG URL parser, to compare `resolve_url` against in the differential
+# property test (dev-only; the runtime stays zero-dependency).
+url = "2"
 
 [package.metadata.docs.rs]
 # Document all features (incl. query + serde) on docs.rs.

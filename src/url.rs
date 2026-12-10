@@ -41,11 +41,24 @@ use alloc::vec::Vec;
 /// `https:foo` on an `https` page, is relative.
 ///
 /// This covers what pages commonly contain, not the whole WHATWG URL
-/// standard: other characters are not percent-encoded, international hosts
-/// are not converted to punycode, default ports are kept, an empty path after
-/// a host stays empty (`https://example.com`, where a browser adds `/`), and a
-/// special scheme with no `//` that differs from the base's (`http:foo` on an
-/// `https` page, a browser's `http://foo/`) is kept as written.
+/// standard. Where it deliberately differs from a browser (and from the `url`
+/// crate, which `tests/url_properties.rs` compares against):
+///
+/// - Characters other than a space are not percent-encoded: `a<b>` stays
+///   `a<b>`, where a browser writes `a%3Cb%3E`, and a non-ASCII path or host
+///   is not UTF-8 encoded.
+/// - International hosts are not converted to punycode:
+///   `https://bücher.example/` keeps its host as written.
+/// - Default ports are kept: `https://example.com:443/a` does not lose `:443`.
+/// - An empty path after a host stays empty (`https://example.com`, where a
+///   browser adds `/`), and so does an empty host (`http:///x`, a browser's
+///   `http://x/`).
+/// - A special scheme with no `//` that differs from the base's is kept as
+///   written (`http:foo` on an `https` page, a browser's `http://foo/`).
+///
+/// The differential test normalizes only the empty path after a host and an
+/// explicit default port, and it generates only characters both sides encode
+/// the same way.
 ///
 /// ```
 /// use domq::resolve_url;
