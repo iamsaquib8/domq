@@ -88,11 +88,12 @@ a time, and every page says how to get the next:
   the whole.
 - `select`, `links`, `chunks`, `outline`, `tables`, `extract` and `lint`
   return at most `limit` items, with `count` (how many there are in all) and
-  `next_cursor`: pass it back as `cursor`, with the same arguments, for
-  the next page (`null` on the last one). `limit` is the one argument that
-  may change: it cuts the list into pages, it does not change what the
-  list is. `outline` writes its page of the text outline, refs and all, and
-  a note with the cursor.
+  `next_cursor`: pass it back as `cursor`, with the same list-defining
+  arguments and the same page content, for the next page (`null` on the
+  last one). `limit` is the one argument that may change between pages:
+  it cuts the list into pages, it does not change what the list is.
+  `outline` writes its page of the text outline, refs and all, and a
+  note with the cursor.
 
 Cursors and offsets hold no state on the server: a call with the same
 arguments and the next cursor gets the next page. A cursor belongs to the
