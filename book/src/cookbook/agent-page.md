@@ -105,7 +105,10 @@ for `[7]` to `select`:
 
 `select` returns up to `limit` matches (default 50). `truncated` says there
 were more, `count` is the real total, and `next_cursor`, passed back as
-`cursor`, gets the next page. Text is cut at `max_chars` (1000).
+`cursor`, gets the next page. A cursor belongs to the call that made it:
+pass it back with the same list-defining arguments and the same page
+content (`limit` may change). Text is cut at
+`max_chars` (1000).
 
 ## 3. Read the repeated items: `extract`
 
@@ -184,7 +187,7 @@ the handshake and one `select` call, and prints the result:
 ```
 
 ```json
-{"count":3,"next_cursor":"2","truncated":true,"matches":[{"tag":"span","attrs":{"class":"price","data-value":"9.5"},"text":"$9.50"},{"tag":"span","attrs":{"class":"price","data-value":"12"},"text":"$12"}]}
+{"count":3,"next_cursor":"2:3baec0c2c428d5fc","truncated":true,"matches":[{"tag":"span","attrs":{"class":"price","data-value":"9.5"},"text":"$9.50"},{"tag":"span","attrs":{"class":"price","data-value":"12"},"text":"$12"}]}
 ```
 
 ## What can go wrong

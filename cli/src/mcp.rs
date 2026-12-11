@@ -33,6 +33,7 @@ use std::process::ExitCode;
 use domq::{Dom, NodeRef};
 
 use crate::args::McpOptions;
+use crate::cursor::{self, Cursor};
 use crate::extract::{self, Field};
 use crate::json::{self, Value};
 use crate::lint::{self, Level};
@@ -87,7 +88,8 @@ parts of a page; `lint` checks HTML for accessibility and markup \
 problems. Invalid selectors come back as errors that point at the problem. \
 Long results come in pages: to continue, call again with the same arguments \
 and `offset` set to the `next_offset` of the result (markdown, text) or \
-`cursor` set to its `next_cursor` (the tools that return lists).";
+`cursor` set to its `next_cursor` (the tools that return lists). A cursor \
+belongs to the call that made it: pass it back with the same arguments.";
 
 /// Serve requests from stdin until it closes.
 pub fn serve(opts: &McpOptions) -> ExitCode {
@@ -457,6 +459,7 @@ pub struct ToolResult {
 pub fn call_tool(name: &str, members: &[(String, Value)], opts: &McpOptions) -> Option<ToolResult> {
     let tool = TOOLS.iter().find(|t| t.name == name)?;
     let args = Args {
+        tool: tool.name,
         members,
         schema: json::parse(tool.input).unwrap_or(Value::Null),
         opts,
@@ -629,12 +632,15 @@ struct Window {
     start: usize,
     end: usize,
     total: usize,
+    /// The cursor of the next page, if there is one: opaque, and bound to
+    /// the call that made it.
+    next_cursor: Option<String>,
 }
 
 impl Window {
-    /// Where the next page starts, if there is one.
-    fn next(&self) -> Option<usize> {
-        (self.end < self.total).then_some(self.end)
+    /// Whether there is a next page.
+    fn has_next(&self) -> bool {
+        self.next_cursor.is_some()
     }
 
     /// The page of `items`.
@@ -646,8 +652,9 @@ impl Window {
     /// starts, or null) to `out`.
     fn fields(&self, out: &mut json::Object) {
         let next = self
-            .next()
-            .map_or_else(|| "null".to_string(), |n| json::string(&n.to_string()));
+            .next_cursor
+            .as_deref()
+            .map_or_else(|| "null".to_string(), json::string);
         out.field("count", &self.total.to_string())
             .field("next_cursor", &next);
     }
@@ -655,11 +662,12 @@ impl Window {
     /// The note that tells the model how to get the next page of `tool`'s
     /// `items`, if there is one.
     fn note(&self, tool: &str, items: &str) -> Option<String> {
-        let next = self.next()?;
+        let next = self.next_cursor.as_deref()?;
         Some(format!(
-            "[{items} {} to {next} of {}. For more, call {tool} again with cursor \"{next}\" \
+            "[{items} {} to {} of {}. For more, call {tool} again with cursor \"{next}\" \
              and the same other arguments.]",
             self.start + 1,
+            self.end,
             self.total
         ))
     }
@@ -668,6 +676,9 @@ impl Window {
 /// A tool call's arguments, read with type checks. Input mistakes are tool
 /// errors (not protocol errors), so the model sees them and can retry.
 struct Args<'a> {
+    /// The name of the tool being called: part of what a cursor belongs
+    /// to.
+    tool: &'static str,
     members: &'a [(String, Value)],
     /// The tool's input schema: the arguments it takes, with the defaults
     /// and ranges of the numbers.
@@ -726,26 +737,42 @@ impl Args<'_> {
     /// The page of a list of `total` items that the `limit` and `cursor`
     /// arguments ask for. The cursor is where the page starts; it is opaque
     /// to the model, which passes back the `next_cursor` it was given.
+    ///
+    /// A cursor belongs to the call that made it: one from another tool,
+    /// another page or another set of arguments is refused, so a list
+    /// cannot be walked with a cursor that was made for another one.
     fn window(&self, total: usize) -> Result<Window, String> {
         let limit = self.int("limit")?;
+        let checksum = cursor::checksum(self.tool, &self.schema, self.members, self.html()?);
         let start = match self.str("cursor")? {
             None => 0,
-            Some(cursor) => cursor
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .filter(|&start| start <= total)
-                .ok_or_else(|| {
-                    format!(
-                        "invalid `cursor` {cursor:?}: pass back the next_cursor of the previous \
-                         result, with the same other arguments"
-                    )
-                })?,
+            Some(text) => {
+                let cursor = Cursor::decode(text.trim())
+                    .filter(|cursor| cursor.checksum == checksum)
+                    .filter(|cursor| cursor.start <= total)
+                    .ok_or_else(|| {
+                        format!(
+                            "invalid cursor {text:?}: it does not belong to this call. Pass back \
+                             the next_cursor of the previous result, with the same arguments \
+                             (only `limit` may change)."
+                        )
+                    })?;
+                cursor.start
+            }
         };
+        let end = start.saturating_add(limit).min(total);
+        let next_cursor = (end < total).then(|| {
+            Cursor {
+                start: end,
+                checksum,
+            }
+            .encode()
+        });
         Ok(Window {
             start,
-            end: start.saturating_add(limit).min(total),
+            end,
             total,
+            next_cursor,
         })
     }
 
@@ -955,13 +982,13 @@ macro_rules! page_args {
             r#","description":"Return at most this many "#,
             $items,
             r#"; count still reports how many there are in all."},"#,
-            r#""cursor":{"type":"string","description":"Continue a long result: the next_cursor of the previous call, with the same other arguments."}"#
+            r#""cursor":{"type":"string","description":"Continue a long result: the next_cursor of the previous call, with the same other arguments. A cursor belongs to the call that made it: one from another tool, another page or another set of arguments is refused."}"#
         )
     };
 }
 macro_rules! page_schema {
     () => {
-        r#""count":{"type":"integer","description":"How many there are in all."},"next_cursor":{"type":["string","null"],"description":"Pass it as cursor to get the next page; null on the last one."}"#
+        r#""count":{"type":"integer","description":"How many there are in all."},"next_cursor":{"type":["string","null"],"description":"Pass it as cursor to get the next page, with the same other arguments; null on the last one."}"#
     };
 }
 // `max_chars` and `offset`, for `markdown` and `text`; and what the result
@@ -1530,7 +1557,7 @@ fn select(args: &Args<'_>) -> Result<Output, String> {
     });
     let mut out = json::Object::default();
     page.fields(&mut out);
-    out.field("truncated", &page.next().is_some().to_string())
+    out.field("truncated", &page.has_next().to_string())
         .field("matches", &json::array(items));
     Ok(Output::json(out.finish()))
 }
@@ -1768,6 +1795,14 @@ mod tests {
                 .filter_map(|i| i.get("text").and_then(Value::as_str).map(String::from))
                 .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// The `next_cursor` of a result.
+    fn cursor_of(result: &Value) -> String {
+        match field(result, "next_cursor") {
+            Value::String(next) => next,
+            other => panic!("no next_cursor: {}", other.to_json()),
         }
     }
 
@@ -2753,7 +2788,12 @@ mod tests {
             assert_eq!(items, everything, "{tool}: the pages make the whole list");
         }
         // The outline's text is the page too, refs and all, with a note.
-        let second = call("outline", &args(r#","limit":2,"cursor":"2""#));
+        let first = call("outline", &args(r#","limit":2"#));
+        let cursor = cursor_of(&first);
+        let second = call(
+            "outline",
+            &args(&format!(r#","limit":2,"cursor":"{cursor}""#)),
+        );
         let texts = texts_of(&second);
         assert!(
             texts[0].starts_with("[3] heading 2 \"Part 2\""),
@@ -2761,19 +2801,23 @@ mod tests {
             texts[0]
         );
         assert_eq!(texts[0].lines().count(), 2);
-        assert!(texts[1].contains("cursor \"4\""), "{}", texts[1]);
+        assert!(texts[1].contains("cursor \""), "{}", texts[1]);
         // select keeps `truncated`.
         let first = call("select", &args(r#","selector":"p","limit":29"#));
         assert_eq!(field(&first, "truncated"), Value::Bool(true));
+        let cursor = cursor_of(&first);
         let last = call(
             "select",
-            &args(r#","selector":"p","limit":29,"cursor":"29""#),
+            &args(&format!(
+                r#","selector":"p","limit":29,"cursor":"{cursor}""#
+            )),
         );
         assert_eq!(field(&last, "truncated"), Value::Bool(false));
         // Bad cursors and limits are tool errors.
         for (extra, message) in [
-            (r#","cursor":"31""#, "invalid `cursor`"),
-            (r#","cursor":"abc""#, "invalid `cursor`"),
+            (r#","cursor":"31""#, "invalid cursor"),
+            (r#","cursor":"abc""#, "invalid cursor"),
+            (r#","cursor":"2:0000000000000000""#, "invalid cursor"),
             (r#","cursor":5"#, "`cursor` must be a string"),
             (r#","limit":0"#, "`limit` must be an integer from 1 to 5000"),
             (
@@ -2785,10 +2829,109 @@ mod tests {
             assert!(is_error(&bad), "{extra}");
             assert!(text_of(&bad).contains(message), "{}", text_of(&bad));
         }
-        // An empty page at the very end.
-        let end = call("links", &args(r#","cursor":"30""#));
-        assert_eq!(field(&end, "links"), Value::Array(Vec::new()));
-        assert_eq!(field(&end, "next_cursor"), Value::Null);
+        // The last page of a list: one item, and no cursor after it.
+        let first = call("links", &args(r#","limit":29"#));
+        let cursor = cursor_of(&first);
+        let last = call(
+            "links",
+            &args(&format!(r#","limit":29,"cursor":"{cursor}""#)),
+        );
+        let Value::Array(links) = field(&last, "links") else {
+            panic!("no links");
+        };
+        assert_eq!(links.len(), 1);
+        assert_eq!(field(&last, "next_cursor"), Value::Null);
+    }
+
+    /// A cursor belongs to the call that made it: one from another tool,
+    /// another page or another set of arguments is refused.
+    #[test]
+    fn a_cursor_belongs_to_its_call() {
+        let page = long_page();
+        let other_page = format!("<p>{}</p>", "other page. ".repeat(30));
+        let args = |html: &str, extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(html));
+        let first = call("select", &args(&page, r#","selector":"p","limit":10"#));
+        let cursor = cursor_of(&first);
+        // The same call gets the next page.
+        let second = call(
+            "select",
+            &args(
+                &page,
+                &format!(r#","selector":"p","limit":10,"cursor":"{cursor}""#),
+            ),
+        );
+        assert!(!is_error(&second), "{}", text_of(&second));
+        let Value::Array(matches) = field(&second, "matches") else {
+            panic!("no matches");
+        };
+        assert_eq!(matches.len(), 10);
+        // Another selector: refused.
+        let other = call(
+            "select",
+            &args(
+                &page,
+                &format!(r#","selector":"h2","limit":10,"cursor":"{cursor}""#),
+            ),
+        );
+        assert!(is_error(&other), "{}", text_of(&other));
+        assert!(
+            text_of(&other).contains("invalid cursor"),
+            "{}",
+            text_of(&other)
+        );
+        // Another tool: refused.
+        let other = call(
+            "links",
+            &args(&page, &format!(r#","limit":10,"cursor":"{cursor}""#)),
+        );
+        assert!(is_error(&other), "{}", text_of(&other));
+        // Another page: refused.
+        let other = call(
+            "select",
+            &args(
+                &other_page,
+                &format!(r#","selector":"p","limit":10,"cursor":"{cursor}""#),
+            ),
+        );
+        assert!(is_error(&other), "{}", text_of(&other));
+        // The limit is not part of the list: the cursor still works with
+        // another one.
+        let other = call(
+            "select",
+            &args(
+                &page,
+                &format!(r#","selector":"p","limit":5,"cursor":"{cursor}""#),
+            ),
+        );
+        assert!(!is_error(&other), "{}", text_of(&other));
+    }
+
+    /// A cursor belongs to the call that made it: the fields of one
+    /// `extract` call and the fields of another are not the same call,
+    /// even when one of them names a field the other has as an
+    /// argument.
+    #[test]
+    fn a_cursor_belongs_to_its_fields() {
+        let page = "<div class=card><p>A</p></div><div class=card><p>B</p></div>";
+        let args = |extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(page));
+        let first = call(
+            "extract",
+            &args(r#","fields":{"a":"p"},"selector":".card","limit":1"#),
+        );
+        let cursor = cursor_of(&first);
+        // The same fields, but `selector` is one of them: another call.
+        let other = call(
+            "extract",
+            &args(&format!(
+                r#","fields":{{"a":"p","selector":".card"}},"limit":1,"cursor":"{cursor}""#
+            )),
+        );
+        assert!(is_error(&other), "{}", text_of(&other));
+        assert!(
+            text_of(&other).contains("invalid cursor"),
+            "{}",
+            text_of(&other)
+        );
     }
 
     #[test]
