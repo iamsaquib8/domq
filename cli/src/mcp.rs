@@ -753,8 +753,8 @@ impl Args<'_> {
                     .ok_or_else(|| {
                         format!(
                             "invalid cursor {text:?}: it does not belong to this call. Pass back \
-                             the next_cursor of the previous result, with the same other \
-                             arguments."
+                             the next_cursor of the previous result, with the same arguments \
+                             (only `limit` may change)."
                         )
                     })?;
                 cursor.start
@@ -2904,6 +2904,34 @@ mod tests {
             ),
         );
         assert!(!is_error(&other), "{}", text_of(&other));
+    }
+
+    /// A cursor belongs to the call that made it: the fields of one
+    /// `extract` call and the fields of another are not the same call,
+    /// even when one of them names a field the other has as an
+    /// argument.
+    #[test]
+    fn a_cursor_belongs_to_its_fields() {
+        let page = "<div class=card><p>A</p></div><div class=card><p>B</p></div>";
+        let args = |extra: &str| format!(r#"{{"html":{}{extra}}}"#, json::string(page));
+        let first = call(
+            "extract",
+            &args(r#","fields":{"a":"p"},"selector":".card","limit":1"#),
+        );
+        let cursor = cursor_of(&first);
+        // The same fields, but `selector` is one of them: another call.
+        let other = call(
+            "extract",
+            &args(&format!(
+                r#","fields":{{"a":"p","selector":".card"}},"limit":1,"cursor":"{cursor}""#
+            )),
+        );
+        assert!(is_error(&other), "{}", text_of(&other));
+        assert!(
+            text_of(&other).contains("invalid cursor"),
+            "{}",
+            text_of(&other)
+        );
     }
 
     #[test]

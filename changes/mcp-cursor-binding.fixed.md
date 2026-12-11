@@ -5,4 +5,5 @@ the list is and the page it read, so a cursor passed with another tool,
 another page or another set of arguments is refused with a tool error
 instead of returning a page of a list that was never asked for. The same
 call with the next cursor still gets the next page, with no state on the
-server.
+server. `limit` is the one argument that may change between pages: it
+cuts the list into pages, it does not change what the list is.

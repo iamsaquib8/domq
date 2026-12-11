@@ -116,12 +116,20 @@ fn hash_value(hash: &mut Fnv, value: &Value) {
         }
         Value::Array(items) => {
             hash.field(b"array");
+            // The count: a list has no end marker either, so without
+            // it the items of one list and the fields around it hash
+            // the same.
+            hash.field(items.len().to_string().as_bytes());
             for item in items {
                 hash_value(hash, item);
             }
         }
         Value::Object(members) => {
             hash.field(b"object");
+            // The count of members: an object has no end marker, so
+            // without it the members of one object and the fields
+            // around it hash the same.
+            hash.field(members.len().to_string().as_bytes());
             // Sorted by name: the order the members came in is not part
             // of the call.
             let mut members: Vec<&(String, Value)> = members.iter().collect();
@@ -152,5 +160,26 @@ mod tests {
         for text in ["", "50", "abc:0123", "50:", "50:zz", "-1:00"] {
             assert_eq!(Cursor::decode(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_members_of_an_object_are_counted() {
+        // The fields of one `extract` call and the fields of another
+        // hash the same without a count: `fields` with one member and
+        // `selector` beside it, or `fields` with both as members.
+        let schema = crate::json::parse(
+            r#"{"properties":{"fields":{"type":"object"},"selector":{"type":"string"}}}"#,
+        )
+        .expect("the schema");
+        let arguments = |text: &str| match crate::json::parse(text).expect("the arguments") {
+            Value::Object(members) => members,
+            _ => panic!("not an object"),
+        };
+        let beside = arguments(r#"{"fields":{"a":"p"},"selector":".card"}"#);
+        let inside = arguments(r#"{"fields":{"a":"p","selector":".card"}}"#);
+        assert_ne!(
+            checksum("extract", &schema, &beside, "<p>"),
+            checksum("extract", &schema, &inside, "<p>")
+        );
     }
 }
