@@ -2,41 +2,10 @@
 //! from the document. Measured with a counting allocator, so this file holds
 //! a single test (nothing else allocates while it measures).
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+mod counting;
 
+use counting::allocations;
 use domq::{NodeIterExt, parse};
-
-/// Counts allocations (including reallocations).
-struct Counting;
-
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static GLOBAL: Counting = Counting;
-
-/// What `run` returns, and how many allocations it made.
-fn allocations(run: impl FnOnce() -> usize) -> (usize, usize) {
-    let before = ALLOCATIONS.load(Relaxed);
-    let found = run();
-    (found, ALLOCATIONS.load(Relaxed) - before)
-}
 
 #[test]
 fn attrs_borrow_every_value() {
