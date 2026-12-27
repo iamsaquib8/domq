@@ -10,7 +10,9 @@ The extraction tabs work on the whole document. Try **Blog article** in
 **Reader** and use **Show in tree** to find the selected article. **Metadata**,
 **Links** and **Resources** share an optional base URL for resolving relative
 paths. The playground displays these URLs as text. **Chunks** lets you set
-the Markdown character budget. **Tables** shows the grids and copies CSV.
+the Markdown character budget. **Tables** previews up to 5,000 cells
+in a worker. **Copy CSV** exports all rows as raw CSV. In a spreadsheet, import
+the values as text to preserve the original cell contents.
 The example link includes the base URL and character budget.
 
 ## Run it locally

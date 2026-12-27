@@ -41,6 +41,7 @@ const ui = {
 const TABS = Array.from(ui.tabs.querySelectorAll("[role=tab]"), (tab) => tab.dataset.tab);
 const MAX_PAINT = 150_000; // characters; bigger inputs are edited unhighlighted
 const MAX_TREE_NODES = 5_000;
+const MAX_TABLE_CELLS = 5_000;
 const MAX_MATCHES = 300;
 const MAX_REPAIRS = 500;
 
@@ -52,9 +53,12 @@ const state = {
   showSpace: false,
 };
 
+let parsedHtml = "";
+let tableWorker = null;
 let doc = null; // the parsed Document, reused for every selector change
 let tree = null; // doc.tree(), with depth-first indices added
 let nodeCount = 0;
+let treeLimit = Infinity; // first index beyond the preview when whitespace is hidden
 let repairs = [];
 let matches = [];
 let matched = new Set(); // nodeIndex of every match
@@ -118,18 +122,24 @@ function parseNow() {
   } while (elapsed < 6 && runs < 500);
   parseMs = elapsed / runs;
 
-  doc = new Document(state.html);
+  parsedHtml = state.html;
+  doc = new Document(parsedHtml);
   tree = doc.tree();
   nodeCount = indexTree(tree);
   repairs = doc.errors();
-  selectNow();
+  selectNow(true);
   renderStats();
   paintMarks();
 }
 
+const isSpace = (node) => node.type === "text" && !/\S/.test(node.value);
+const inTree = (index) => index < (state.showSpace ? MAX_TREE_NODES : treeLimit);
+
 /** Give every node its depth-first index (`i`) and subtree size (`n`), the
  *  order `Match.nodeIndex` refers to. Iterative: documents can be very deep. */
 function indexTree(root) {
+  treeLimit = Infinity;
+  let visible = 0;
   let i = 0;
   const stack = [];
   for (let k = root.children.length - 1; k >= 0; k--) stack.push(root.children[k]);
@@ -137,6 +147,10 @@ function indexTree(root) {
   while (stack.length) {
     const node = stack.pop();
     node.i = i++;
+    if (visible < MAX_TREE_NODES && !isSpace(node)) {
+      visible++;
+      if (visible === MAX_TREE_NODES) treeLimit = i;
+    }
     order.push(node);
     if (node.children) for (let k = node.children.length - 1; k >= 0; k--) stack.push(node.children[k]);
   }
@@ -147,7 +161,7 @@ function indexTree(root) {
   return i;
 }
 
-function selectNow() {
+function selectNow(reparsed = false) {
   selectorError = null;
   matches = [];
   if (state.selector.trim() && doc) {
@@ -169,7 +183,8 @@ function selectNow() {
   matched = new Set(matches.map((m) => m.nodeIndex));
   matchedSorted = [...matched].sort((a, b) => a - b);
   renderQuery();
-  renderPanel();
+  // Changing the selector alone doesn't affect whole-document tables.
+  if (reparsed || state.tab !== "tables") renderPanel();
   markPresets();
   saveHash();
 }
@@ -384,6 +399,8 @@ function highlight(src, marks = new Map()) {
 // --- rendering: output panel --------------------------------------------------------
 
 function renderPanel(focusIndex) {
+  tableWorker?.terminate();
+  tableWorker = null;
   for (const tab of ui.tabs.querySelectorAll("[role=tab]")) {
     const on = tab.dataset.tab === state.tab;
     tab.setAttribute("aria-selected", String(on));
@@ -449,7 +466,8 @@ function renderMatches() {
     const name = document.createElement("span");
     name.className = "match-name";
     name.textContent = describe(m.tag, m.attrs);
-    head.append(name, treeButton(m.nodeIndex));
+    head.append(name);
+    if (inTree(m.nodeIndex)) head.append(treeButton(m.nodeIndex));
     li.append(head, preEl(m.html, true));
     if (m.text) {
       const t = document.createElement("p");
@@ -508,7 +526,6 @@ function emptyState(title, body, treeLink = false) {
 function renderTree(focusIndex) {
   const total = nodeCount;
   const openAll = total <= 600;
-  const isSpace = (node) => node.type === "text" && !/\S/.test(node.value);
   // Is any match strictly inside `node`'s subtree [i + 1, i + n)?
   const hasMatchInside = (node) => {
     let lo = 0;
@@ -738,7 +755,7 @@ function renderReader() {
   }
   setCaption("Main content as Markdown.");
   const preview = preEl(copyText);
-  if (article.nodeIndex < MAX_TREE_NODES) ui.panel.replaceChildren(treeButton(article.nodeIndex), preview);
+  if (inTree(article.nodeIndex)) ui.panel.replaceChildren(treeButton(article.nodeIndex), preview);
   else ui.panel.replaceChildren(preview);
 }
 
@@ -828,25 +845,32 @@ function renderChunks() {
 }
 
 function renderTables() {
-  const tables = doc.tables();
-  copyText = doc.toCsv();
-  setCaption(`${quantity(tables.length, "table")} in the document.`);
-  if (!tables.length) {
-    ui.panel.replaceChildren(emptyState("No tables.", "Try the Product table example or paste an HTML table."));
-    return;
-  }
+  copyText = "";
+  setCaption("Reading tables…");
   ui.panel.replaceChildren();
-  // Bound the preview even for a single wide table. Copy CSV keeps the full result.
-  let remaining = MAX_TREE_NODES;
-  for (const [i, rows] of tables.entries()) {
-    if (i === MAX_MATCHES || !remaining) return showLimit();
-    // Document.tables() gives rectangular rows.
-    const width = rows[0]?.length || 1;
-    const preview = rows.slice(0, Math.floor(remaining / width));
-    ui.panel.append(grid(`Table ${i + 1} · ${quantity(rows.length, "row")}`, null, preview));
-    if (preview.length < rows.length) return showLimit();
-    remaining -= preview.length * width;
-  }
+  const worker = new Worker(new URL("./table-preview.js", import.meta.url), { type: "module" });
+  tableWorker = worker;
+  const finish = (result) => {
+    if (worker !== tableWorker) return;
+    worker.terminate();
+    tableWorker = null;
+    if (!result) return setCaption("Could not load the table preview.");
+    const { count, hasRows, preview, more } = result;
+    ui.copyOutput.disabled = !hasRows;
+    setCaption(`${quantity(count, "table")} in the document.` +
+      (hasRows ? " Copy exports raw CSV. Import cells as text in spreadsheets." : ""));
+    if (!count) {
+      ui.panel.replaceChildren(emptyState("No tables.", "Try the Product table example or paste an HTML table."));
+      return;
+    }
+    for (const [i, table] of preview.entries()) {
+      ui.panel.append(grid(`Table ${i + 1} · ${quantity(table.rows, "row")}`, null, table.cells));
+    }
+    if (more) showLimit();
+  };
+  worker.onmessage = ({ data }) => finish(data);
+  worker.onerror = () => finish(null);
+  worker.postMessage({ html: parsedHtml, maxTables: MAX_MATCHES, maxCells: MAX_TABLE_CELLS });
 }
 
 function showLimit() {
@@ -909,6 +933,12 @@ async function pipe(bytes, transform) {
 
 async function buildHash() {
   const params = new URLSearchParams();
+  // Capture the whole example before compression yields to the next edit.
+  params.set("s", state.selector);
+  params.set("t", state.tab);
+  if (state.scope !== "matches") params.set("scope", state.scope);
+  if (ui.baseUrl.value) params.set("base", ui.baseUrl.value);
+  if (ui.budget.value !== ui.budget.defaultValue) params.set("budget", ui.budget.value);
   const preset = presets.find((p) => p.html === state.html);
   if (preset) {
     params.set("p", preset.id);
@@ -920,11 +950,6 @@ async function buildHash() {
       params.set("r", b64url.encode(utf8));
     }
   }
-  params.set("s", state.selector);
-  params.set("t", state.tab);
-  if (state.scope !== "matches") params.set("scope", state.scope);
-  if (ui.baseUrl.value) params.set("base", ui.baseUrl.value);
-  if (ui.budget.value !== ui.budget.defaultValue) params.set("budget", ui.budget.value);
   return `#${params.toString()}`;
 }
 
@@ -1083,7 +1108,10 @@ function wireEvents() {
     for (const d of ui.panel.querySelectorAll("details")) d.open = false;
   });
 
-  ui.copyOutput.addEventListener("click", () => copy(copyText, ui.copyOutput));
+  ui.copyOutput.addEventListener("click", () => {
+    // Export all rows only on request, even for a shared link to Tables.
+    copy(state.tab === "tables" ? doc.toCsv() : copyText, ui.copyOutput);
+  });
   for (const b of document.querySelectorAll("[data-copy]")) {
     b.addEventListener("click", () => copy($(b.dataset.copy).textContent, b));
   }
