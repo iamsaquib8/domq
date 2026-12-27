@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>domq playground smoke test</title>
+<p id="result">Running the playground with its local wasm build…</p>
+<iframe title="Playground" width="960" height="720"></iframe>
+<script type="module">
+  const frame = document.querySelector("iframe");
+  const result = document.querySelector("#result");
+  const check = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  const html = `<title>Field notes</title><article><h1>Birds</h1>
+    <p>${"A robin sings. ".repeat(30)}</p>
+    <a href="notes">Notes</a><img src="bird.jpg">
+    <table><tr><td>Robins</td><td>2</td></tr></table></article>`;
+  frame.src = "../playground/index.html#" + new URLSearchParams({
+    r: btoa(html).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""),
+    s: "h1", t: "chunks", base: "https://example.org/", budget: "100",
+  });
+  try {
+    const start = performance.now();
+    while (!frame.contentDocument?.querySelector("#boot[hidden]")) {
+      check(performance.now() - start < 10000, "Build playground/pkg and serve the repository over HTTP.");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const get = (id) => frame.contentDocument.getElementById(id);
+    const panel = get("panel");
+    const tab = (id) => {
+      get("tab-" + id).click();
+      check(panel.getAttribute("aria-labelledby") === "tab-" + id, id + " tab label");
+      return panel.textContent;
+    };
+    check(get("tab-chunks").getAttribute("aria-selected") === "true", "Restore the tab");
+    check(panel.querySelectorAll("li").length > 1, "Restore the chunk budget");
+    get("chunk-budget").value = "1500";
+    get("chunk-budget").dispatchEvent(new Event("input"));
+    check(panel.querySelectorAll("li").length === 1, "Regroup the Markdown");
+    check(tab("metadata").includes("Field notes"), "Title");
+    check(tab("links").includes("https://example.org/notes"), "Absolute link");
+    check(tab("resources").includes("https://example.org/bird.jpg"), "Absolute resource");
+    check(!panel.querySelector("img"), "Keep resources as text");
+    check(tab("tables").includes("Robins") && get("copy-output").textContent === "Copy CSV", "Table");
+    check(tab("reader").includes("# Birds"), "Article Markdown");
+    panel.querySelector("button[data-node]").click();
+    check(panel.querySelector(".flash")?.textContent.includes("article"), "Show the article in the tree");
+    result.textContent = "All playground checks passed.";
+  } catch (error) {
+    result.textContent = "Failed: " + error.message;
+    throw error;
+  }
+</script>

@@ -25,6 +25,11 @@ const ui = {
   panel: $("panel"),
   caption: $("panel-caption"),
   scope: $("scope"),
+  urlTools: $("url-tools"),
+  baseUrl: $("base-url"),
+  chunkTools: $("chunk-tools"),
+  budget: $("chunk-budget"),
+  budgetValue: $("budget-value"),
   treeTools: $("tree-tools"),
   showSpace: $("show-space"),
   copyOutput: $("copy-output"),
@@ -33,7 +38,7 @@ const ui = {
   boot: $("boot"),
 };
 
-const TABS = ["matches", "tree", "text", "markdown", "json", "html"];
+const TABS = Array.from(ui.tabs.querySelectorAll("[role=tab]"), (tab) => tab.dataset.tab);
 const MAX_PAINT = 150_000; // characters; bigger inputs are edited unhighlighted
 const MAX_TREE_NODES = 5_000;
 const MAX_MATCHES = 300;
@@ -387,9 +392,17 @@ function renderPanel(focusIndex) {
   ui.panel.setAttribute("aria-labelledby", `tab-${state.tab}`);
   ui.scope.hidden = !(state.tab === "text" || state.tab === "markdown");
   ui.treeTools.hidden = state.tab !== "tree";
+  ui.urlTools.hidden = !["metadata", "links", "resources"].includes(state.tab);
+  ui.chunkTools.hidden = state.tab !== "chunks";
+  ui.copyOutput.dataset.label = state.tab === "tables" ? "Copy CSV" : "Copy";
+  ui.copyOutput.textContent = ui.copyOutput.dataset.label;
   if (!doc) return;
-  const render = { matches: renderMatches, tree: renderTree, text: renderText, markdown: renderMarkdown, json: renderJson, html: renderHtml };
+  const render = {
+    matches: renderMatches, tree: renderTree, text: renderText, markdown: renderMarkdown, json: renderJson, html: renderHtml,
+    reader: renderReader, metadata: renderMetadata, links: renderUrls, resources: renderUrls, chunks: renderChunks, tables: renderTables,
+  };
   render[state.tab](focusIndex);
+  ui.copyOutput.disabled = !copyText;
 }
 
 function setCaption(...parts) {
@@ -436,12 +449,7 @@ function renderMatches() {
     const name = document.createElement("span");
     name.className = "match-name";
     name.textContent = describe(m.tag, m.attrs);
-    const show = document.createElement("button");
-    show.type = "button";
-    show.className = "quiet";
-    show.dataset.node = String(m.nodeIndex);
-    show.textContent = "Show in tree";
-    head.append(name, show);
+    head.append(name, treeButton(m.nodeIndex));
     li.append(head, preEl(m.html, true));
     if (m.text) {
       const t = document.createElement("p");
@@ -656,6 +664,15 @@ const classes = (value) =>
     .map((c) => `.${c}`)
     .join("");
 
+function treeButton(index) {
+  const show = document.createElement("button");
+  show.type = "button";
+  show.className = "quiet";
+  show.dataset.node = String(index);
+  show.textContent = "Show in tree";
+  return show;
+}
+
 function revealNode(index) {
   const li = ui.panel.querySelector(`li[data-i="${index}"]`);
   if (!li) return;
@@ -707,6 +724,136 @@ function renderHtml() {
   copyText = doc.toHtml();
   setCaption("Re-serialized: every element closed and properly nested, attributes quoted.");
   ui.panel.replaceChildren(preEl(copyText, true));
+}
+
+// --- whole-document extraction ------------------------------------------------
+
+function renderReader() {
+  const article = doc.mainContent();
+  copyText = article?.markdown ?? "";
+  if (!article) {
+    setCaption("Reader mode");
+    ui.panel.replaceChildren(emptyState("No main content found.", "Try the Blog article example or paste a page with a body of text."));
+    return;
+  }
+  setCaption("Main content as Markdown.");
+  const preview = preEl(copyText);
+  if (article.nodeIndex < MAX_TREE_NODES) ui.panel.replaceChildren(treeButton(article.nodeIndex), preview);
+  else ui.panel.replaceChildren(preview);
+}
+
+const quantity = (n, unit) => `${n.toLocaleString()} ${unit}${n === 1 ? "" : "s"}`;
+
+// Values are text, including URLs and markup in cells. Never load a pasted URL.
+function grid(label, headers, rows) {
+  const table = document.createElement("table");
+  table.className = "extract";
+  table.setAttribute("aria-label", label);
+  if (headers) {
+    const row = table.createTHead().insertRow();
+    for (const heading of headers) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = heading;
+      row.append(th);
+    }
+  } else table.createCaption().textContent = label;
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) row.insertCell().textContent = value;
+  }
+  return table;
+}
+
+function renderMetadata() {
+  const meta = doc.metadata(ui.baseUrl.value || undefined);
+  const rows = [];
+  for (const [name, value] of Object.entries(meta)) {
+    if (name === "language" || value === null || value.length === 0) continue; // language aliases lang
+    rows.push([name, Array.isArray(value) ? JSON.stringify(value, null, 2) : value]);
+  }
+  copyText = JSON.stringify(meta, null, 2);
+  setCaption("Page metadata. Copy as JSON.");
+  if (!rows.length) {
+    ui.panel.replaceChildren(emptyState("No metadata found.", "Try a title or a meta description in the head."));
+    return;
+  }
+  const table = grid("Page metadata", ["Field", "Value"], rows);
+  table.classList.add("metadata");
+  ui.panel.replaceChildren(table);
+}
+
+function renderUrls() {
+  const links = state.tab === "links";
+  const base = ui.baseUrl.value || undefined;
+  const items = links ? doc.links(base) : doc.resources(base);
+  const name = links ? "links" : "resources";
+  copyText = JSON.stringify(items, null, 2);
+  setCaption(`${quantity(items.length, links ? "link" : "resource")}. Copy as JSON.`);
+  if (!items.length) {
+    ui.panel.replaceChildren(emptyState(`No ${name} found.`, links ? "Try an anchor with an href." : "Try an image with a src."));
+    return;
+  }
+  const rows = items.slice(0, MAX_MATCHES).map((item) => links
+    ? [item.text, item.href, item.url]
+    : [item.tag, item.attr, item.value, item.url]);
+  const headers = links ? ["Text", "href", "URL"] : ["Tag", "Attribute", "Value", "URL"];
+  ui.panel.replaceChildren(grid(name, headers, rows));
+  if (items.length > rows.length) showLimit();
+}
+
+function renderChunks() {
+  ui.budgetValue.value = ui.budget.value;
+  const chunks = doc.toMarkdownChunks(ui.budget.valueAsNumber);
+  copyText = JSON.stringify(chunks, null, 2);
+  setCaption(`${quantity(chunks.length, "Markdown chunk")}. Copy as JSON.`);
+  if (!chunks.length) {
+    ui.panel.replaceChildren(emptyState("No chunks.", "Nothing visible to convert to Markdown."));
+    return;
+  }
+  const list = document.createElement("ol");
+  list.className = "matches";
+  for (const [i, chunk] of chunks.slice(0, MAX_MATCHES).entries()) {
+    const item = document.createElement("li");
+    item.className = "match";
+    const head = document.createElement("div");
+    head.className = "match-head match-name";
+    head.textContent = [`#${i + 1}`, chunk.context, `${chunk.byteSize} bytes`].filter(Boolean).join(" · ");
+    item.append(head, preEl(chunk.markdown));
+    list.append(item);
+  }
+  ui.panel.replaceChildren(list);
+  if (chunks.length > MAX_MATCHES) showLimit();
+}
+
+function renderTables() {
+  const tables = doc.tables();
+  copyText = doc.toCsv();
+  setCaption(`${quantity(tables.length, "table")} in the document.`);
+  if (!tables.length) {
+    ui.panel.replaceChildren(emptyState("No tables.", "Try the Product table example or paste an HTML table."));
+    return;
+  }
+  ui.panel.replaceChildren();
+  // Bound the preview even for a single wide table. Copy CSV keeps the full result.
+  let remaining = MAX_TREE_NODES;
+  for (const [i, rows] of tables.entries()) {
+    if (i === MAX_MATCHES || !remaining) return showLimit();
+    // Document.tables() gives rectangular rows.
+    const width = rows[0]?.length || 1;
+    const preview = rows.slice(0, Math.floor(remaining / width));
+    ui.panel.append(grid(`Table ${i + 1} · ${quantity(rows.length, "row")}`, null, preview));
+    if (preview.length < rows.length) return showLimit();
+    remaining -= preview.length * width;
+  }
+}
+
+function showLimit() {
+  const more = document.createElement("p");
+  more.className = "more";
+  more.textContent = "Preview shortened. Copy includes the full result.";
+  ui.panel.append(more);
 }
 
 // --- presets -------------------------------------------------------------------------
@@ -776,6 +923,8 @@ async function buildHash() {
   params.set("s", state.selector);
   params.set("t", state.tab);
   if (state.scope !== "matches") params.set("scope", state.scope);
+  if (ui.baseUrl.value) params.set("base", ui.baseUrl.value);
+  if (ui.budget.value !== ui.budget.defaultValue) params.set("budget", ui.budget.value);
   return `#${params.toString()}`;
 }
 
@@ -806,6 +955,8 @@ async function readHash() {
   state.selector = params.get("s") ?? "";
   state.tab = TABS.includes(params.get("t")) ? params.get("t") : "matches";
   state.scope = params.get("scope") === "document" ? "document" : "matches";
+  ui.baseUrl.value = params.get("base") ?? "";
+  ui.budget.value = params.get("budget") ?? ui.budget.defaultValue;
   ui.html.value = state.html;
   ui.selector.value = state.selector;
   ui.scope.querySelector(`input[value="${state.scope}"]`).checked = true;
@@ -830,7 +981,7 @@ async function copy(text, button, done = "Copied") {
     const label = button.dataset.label ?? button.textContent;
     button.dataset.label = label;
     button.textContent = done;
-    setTimeout(() => (button.textContent = label), 1500);
+    setTimeout(() => (button.textContent = button.dataset.label), 1500);
   }
 }
 
@@ -915,6 +1066,12 @@ function wireEvents() {
     renderPanel();
     saveHash();
   });
+  for (const input of [ui.baseUrl, ui.budget]) {
+    input.addEventListener("input", () => {
+      renderPanel();
+      saveHash();
+    });
+  }
   ui.showSpace.addEventListener("change", () => {
     state.showSpace = ui.showSpace.checked;
     renderPanel();
@@ -934,7 +1091,7 @@ function wireEvents() {
     const hash = await buildHash();
     history.replaceState(null, "", hash);
     await copy(location.href, ui.copyLink, "Link copied");
-    ui.shareNote.textContent = `Copied a ${location.href.length.toLocaleString()}-character link with your HTML, selector and tab.`;
+    ui.shareNote.textContent = `Copied a ${location.href.length.toLocaleString()}-character link with your HTML, selector and output settings.`;
   });
 
   window.addEventListener("hashchange", () => readHash());

@@ -126,6 +126,8 @@ export interface MainContent {
   markdown: string;
   /** HTML of the main content. */
   html: string;
+  /** Zero-based position in the document tree, as in Match.nodeIndex. */
+  nodeIndex: number;
 }
 
 /** Page metadata from title, meta, link tags, OpenGraph, Twitter Cards, and JSON-LD. */
@@ -355,6 +357,8 @@ impl Document {
                 push_str(&mut out, &node.to_markdown());
                 out.push_str(",\"html\":");
                 push_str(&mut out, &node.outer_html());
+                out.push_str(",\"nodeIndex\":");
+                push_uint(&mut out, node.id().index());
                 out.push('}');
                 json(&out)
             }
