@@ -41,10 +41,9 @@ enum ElementRole<'a> {
 }
 
 fn classify_element<'a>(node: NodeRef<'a>) -> ElementRole<'a> {
-    if let Some(r) = node.attr("role") {
-        let first_token = r.split(is_space).find(|t| !t.is_empty()).unwrap_or("");
+    for first_token in node.attr("role").unwrap_or("").split(is_space) {
         match first_token.to_ascii_lowercase().as_str() {
-            "none" | "presentation" => return ElementRole::None,
+            "none" | "presentation" | "generic" => return ElementRole::None,
             "banner" | "navigation" | "main" | "complementary" | "contentinfo" | "region"
             | "article" | "dialog" | "search" | "feed" => {
                 return ElementRole::Landmark(first_token);
@@ -70,14 +69,14 @@ fn classify_element<'a>(node: NodeRef<'a>) -> ElementRole<'a> {
     match tag {
         "header" => {
             if in_sectioning_content(node) {
-                ElementRole::Landmark("header")
+                ElementRole::None
             } else {
                 ElementRole::Landmark("banner")
             }
         }
         "footer" => {
             if in_sectioning_content(node) {
-                ElementRole::Landmark("footer")
+                ElementRole::None
             } else {
                 ElementRole::Landmark("contentinfo")
             }
@@ -86,7 +85,10 @@ fn classify_element<'a>(node: NodeRef<'a>) -> ElementRole<'a> {
         "nav" => ElementRole::Landmark("navigation"),
         "aside" => ElementRole::Landmark("complementary"),
         "article" => ElementRole::Landmark("article"),
-        "section" => ElementRole::Landmark("region"),
+        "section" if compute_accessible_name(node, node.dom(), "region").is_some() => {
+            ElementRole::Landmark("region")
+        }
+        "search" => ElementRole::Landmark("search"),
         "dialog" => ElementRole::Landmark("dialog"),
         "form" => ElementRole::Form,
         "h1" => ElementRole::Heading(1),
@@ -176,16 +178,16 @@ fn extract_outline_tree(
                 let depth = container_stack.len();
                 let ref_id = nodes.len() + 1;
                 let (role_str, level) = match role {
-                    ElementRole::Landmark(r) => (r.to_string(), None),
+                    ElementRole::Landmark(r) => (r.to_ascii_lowercase(), None),
                     ElementRole::Heading(lvl) => ("heading".to_string(), Some(lvl)),
-                    ElementRole::Control(c) => (c.to_string(), None),
+                    ElementRole::Control(c) => (c.to_ascii_lowercase(), None),
                     ElementRole::Form => ("form".to_string(), None),
                     ElementRole::None => (String::new(), None), // (not reached: checked above)
                 };
 
-                let name = compute_accessible_name(node, dom);
+                let name = compute_accessible_name(node, dom, &role_str);
                 let selector = synthesize_selector(node, dom);
-                let href = if matches!(role, ElementRole::Control("link")) {
+                let href = if role_str == "link" {
                     node.attr("href").map(String::from)
                 } else {
                     None
@@ -218,7 +220,7 @@ fn extract_outline_tree(
     });
 }
 
-fn compute_accessible_name(node: NodeRef<'_>, dom: &Dom) -> Option<String> {
+fn compute_accessible_name(node: NodeRef<'_>, dom: &Dom, role: &str) -> Option<String> {
     // 1. aria-labelledby
     if let Some(ids) = node.attr("aria-labelledby") {
         let mut parts = Vec::new();
@@ -272,48 +274,26 @@ fn compute_accessible_name(node: NodeRef<'_>, dom: &Dom) -> Option<String> {
             cur = p.parent();
         }
 
-        // Placeholder
-        if let Some(ph) = node.attr("placeholder") {
-            let c = collapse(ph);
-            if !c.is_empty() {
-                return Some(truncate_name(c));
-            }
-        }
-
-        // Value attribute for buttons
-        if let Some(val) = node.attr("value") {
-            let c = collapse(val);
-            if !c.is_empty() {
-                return Some(truncate_name(c));
-            }
-        } else if node
-            .attr("type")
-            .map(str::trim)
-            .is_some_and(|t| t.eq_ignore_ascii_case("submit"))
-        {
-            return Some("Submit".to_string());
-        }
-
-        // Alt attribute for image inputs
-        if let Some(alt) = node.attr("alt") {
-            let c = collapse(alt);
-            if !c.is_empty() {
-                return Some(truncate_name(c));
-            }
-        }
+        let ty = node.attr("type").unwrap_or("").trim().to_ascii_lowercase();
+        let value = node.attr("value");
+        let get = |key| node.attr(key).map(collapse).filter(|s| !s.is_empty());
+        let name = match (tag, ty.as_str(), value) {
+            ("input", "submit", None) => Some("Submit".to_string()),
+            ("input", "reset", None) => Some("Reset".to_string()),
+            ("input", "image", _) => get("alt")
+                .or_else(|| get("title"))
+                .or_else(|| Some("Submit".to_string())),
+            ("input", "button" | "submit" | "reset", _) => get("value").or_else(|| get("title")),
+            _ => get("title").or_else(|| get("placeholder")),
+        };
+        return name.map(truncate_name);
     }
 
     // 4. Inner readable text (headings, buttons, links, summaries)
-    let is_text_element = matches!(
-        tag,
-        "a" | "button" | "summary" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-    ) || node.attr("role").is_some_and(|r| {
-        matches!(
-            r.trim().to_ascii_lowercase().as_str(),
-            "heading" | "button" | "link" | "tab" | "menuitem"
-        )
-    });
-    if is_text_element {
+    if matches!(
+        role,
+        "heading" | "button" | "link" | "tab" | "menuitem" | "switch" | "checkbox" | "radio"
+    ) {
         let t = collapse(&node.to_text());
         if !t.is_empty() {
             return Some(truncate_name(t));
