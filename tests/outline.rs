@@ -121,6 +121,114 @@ fn accessible_name_priorities() {
 }
 
 #[test]
+fn only_named_sections_and_top_level_headers_and_footers_add_depth() {
+    let dom = parse(
+        r#"<header></header><main>
+             <section><header><h2>Title</h2></header><footer><a href="/">Home</a></footer></section>
+             <section aria-labelledby="missing" aria-label=" "></section>
+             <section aria-labelledby="s"><h2 id="s">News</h2></section>
+             <search><input type=search></search>
+           </main><footer></footer>"#,
+    );
+    let outline = dom.outline();
+    let roles: Vec<_> = outline
+        .nodes()
+        .iter()
+        .map(|n| (n.role.as_str(), n.depth))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("banner", 0),
+            ("main", 0),
+            ("heading", 1),
+            ("link", 1),
+            ("region", 1),
+            ("heading", 2),
+            ("search", 1),
+            ("searchbox", 2),
+            ("contentinfo", 0),
+        ]
+    );
+    assert_eq!(outline.nodes()[4].name.as_deref(), Some("News"));
+    let header = dom.find_by_tag("header").nth(1).unwrap();
+    assert_eq!(header.outline().to_text(), "[1] heading 2 \"Title\"");
+}
+
+#[test]
+fn input_names_distinguish_button_labels_from_field_values() {
+    let dom = parse(
+        r#"<input name=q value="shoes"><input type=checkbox value=on>
+           <input type=IMAGE alt="Go" value="v"><input type=reset>
+           <input type=reset value="Clear"><input type=button value="Pick">
+           <input type=submit><input type=image aria-label="Send" alt="Go">
+           <input type=reset value="" title="Restart">
+           <input type=image alt="" title="Search" value="v">
+           <input title="Query" placeholder="Enter text" value="shoes">"#,
+    );
+    let outline = dom.outline();
+    let names: Vec<_> = outline.nodes().iter().map(|n| n.name.as_deref()).collect();
+    assert_eq!(
+        names,
+        [
+            None,
+            None,
+            Some("Go"),
+            Some("Reset"),
+            Some("Clear"),
+            Some("Pick"),
+            Some("Submit"),
+            Some("Send"),
+            Some("Restart"),
+            Some("Search"),
+            Some("Query"),
+        ]
+    );
+}
+
+#[test]
+fn first_supported_role_drives_both_the_role_and_the_name() {
+    let dom = parse(
+        r#"<div role="Navigation"><span role="button primary">Save</span>
+           <a href="/" role="unknown LINK button">Home</a>
+           <div role="unknown HeAdInG" aria-level="3">Help</div>
+           <button role="none button">Omitted</button></div>"#,
+    );
+    let outline = dom.outline();
+    let roles: Vec<_> = outline
+        .nodes()
+        .iter()
+        .map(|n| (n.role.as_str(), n.name.as_deref()))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("navigation", None),
+            ("button", Some("Save")),
+            ("link", Some("Home")),
+            ("heading", Some("Help")),
+        ]
+    );
+    assert_eq!(outline.nodes()[2].href.as_deref(), Some("/"));
+    assert_eq!(outline.nodes()[3].level, Some(3));
+}
+
+#[test]
+fn toggle_roles_keep_names_from_button_contents() {
+    for (tokens, role) in [
+        ("switch checkbox", "switch"),
+        ("checkbox", "checkbox"),
+        ("radio", "radio"),
+    ] {
+        let html = format!(r#"<button role="{tokens}" aria-checked="false">Dark mode</button>"#);
+        let outline = parse(&html).outline();
+        let toggle = &outline.nodes()[0];
+        assert_eq!(toggle.role, role);
+        assert_eq!(toggle.name.as_deref(), Some("Dark mode"), "{tokens}");
+    }
+}
+
+#[test]
 fn hidden_elements_are_excluded() {
     let html = r#"<body>
   <nav>
@@ -169,7 +277,7 @@ fn unique_selector_synthesis_types() {
     let submit = &outline.nodes()[2];
     assert_eq!(submit.selector, ".primary-btn");
 
-    let link_b = &outline.nodes()[5];
+    let link_b = &outline.nodes()[4];
     assert_eq!(link_b.selector, "#s1 > a:nth-of-type(2)");
 
     #[cfg(feature = "query")]
@@ -329,11 +437,11 @@ fn deeply_nested_buttons_and_sections_with_short_selectors_scale() {
     );
     assert_eq!(outline.nodes()[3].selector, "#b3");
     let sections: String = (0..n)
-        .map(|i| format!("<section id=s{i}><header>h "))
+        .map(|i| format!("<section id=s{i} aria-label=S><header><h2 id=h{i}>h</h2>"))
         .collect();
     let outline = scales("nested sections", &sections, 2 * n);
-    // A header in a section is a plain header, not a banner.
-    assert_eq!(outline.nodes()[1].role, "header");
+    assert_eq!(outline.nodes()[1].role, "heading");
+    assert_eq!(outline.nodes()[1].depth, 1);
 }
 
 #[test]
@@ -348,7 +456,7 @@ fn nested_elements_without_ids_take_time_in_proportion_to_their_selectors() {
         outline.nodes()[n - 1].selector.matches(" > ").count(),
         n - 1
     );
-    let sections = "<section><header>h ".repeat(n);
+    let sections = "<section aria-label=S><header><h2>h</h2>".repeat(n);
     scales("nested section/header", &sections, 2 * n);
 }
 
