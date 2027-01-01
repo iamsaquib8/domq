@@ -1,0 +1,90 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>domq playground smoke test</title>
+<p id="result">Running the playground with its local wasm build…</p>
+<iframe title="Playground" width="960" height="720"></iframe>
+<script type="module">
+  const frame = document.querySelector("iframe");
+  const result = document.querySelector("#result");
+  const check = (condition, message) => {
+    if (!condition) throw new Error(message);
+  };
+  const html = `<title>Field notes</title><article><h1>Birds</h1>
+    <p>${"A robin sings. ".repeat(30)}</p>
+    <a href="notes">Notes</a><img src="bird.jpg">
+    <table><tr><td>Robins</td><td>2</td></tr></table></article>`;
+  frame.src = "../playground/index.html#" + new URLSearchParams({
+    r: btoa(html).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""),
+    s: "h1", t: "chunks", base: "https://example.org/", budget: "100",
+  });
+  try {
+    const waitFor = async (test, message) => {
+      const start = performance.now();
+      while (!test()) {
+        check(performance.now() - start < 10000, message);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    await waitFor(() => frame.contentDocument?.querySelector("#boot[hidden]"),
+      "Build playground/pkg and serve the repository over HTTP.");
+    const get = (id) => frame.contentDocument.getElementById(id);
+    const panel = get("panel");
+    const tab = (id) => {
+      get("tab-" + id).click();
+      check(panel.getAttribute("aria-labelledby") === "tab-" + id, id + " tab label");
+      return panel.textContent;
+    };
+    check(get("tab-chunks").getAttribute("aria-selected") === "true", "Restore the tab");
+    check(panel.querySelectorAll("li").length > 1, "Restore the chunk budget");
+    get("chunk-budget").value = "1500";
+    get("chunk-budget").dispatchEvent(new Event("input"));
+    check(panel.querySelectorAll("li").length === 1, "Regroup the Markdown");
+    check(tab("metadata").includes("Field notes"), "Title");
+    check(tab("links").includes("https://example.org/notes"), "Absolute link");
+    check(tab("resources").includes("https://example.org/bird.jpg"), "Absolute resource");
+    check(!panel.querySelector("img"), "Keep resources as text");
+    tab("tables");
+    await waitFor(() => panel.textContent.includes("Robins"), "Table");
+    check(get("copy-output").textContent === "Copy CSV", "Table export");
+    check(tab("reader").includes("# Birds"), "Article Markdown");
+    panel.querySelector("button[data-node]").click();
+    check(panel.querySelector(".flash")?.textContent.includes("article"), "Show the article in the tree");
+
+    // Hidden whitespace doesn't count towards the Tree preview limit.
+    get("html").value = "<div></div> ".repeat(2500) + html;
+    get("html").dispatchEvent(new Event("input"));
+    await waitFor(() => panel.querySelector('li[data-i="5000"]'), "Render beyond hidden whitespace");
+    tab("reader");
+    check(panel.querySelector("button[data-node]"), "Show a visible article beyond index 5000");
+    tab("tree");
+    get("show-space").click();
+    tab("reader");
+    check(!panel.querySelector("button[data-node]"), "Hide the shortcut for a truncated article");
+
+    // Rows can have different lengths, even in one table.
+    get("html").value = "<table><tr><td>First</td></tr>" +
+      '<tr><td colspan="100">Next</td></tr>'.repeat(50) + "</table>";
+    get("html").dispatchEvent(new Event("input"));
+    await waitFor(() => get("match-count").textContent === "0", "Parse the table");
+    tab("tables");
+    await waitFor(() => panel.querySelector("td"), "Preview the table");
+    check(panel.querySelectorAll("td").length === 5000 && panel.querySelector(".more"), "Limit actual cells");
+
+    // Copy preserves rows beyond the preview and takes all share settings at click time.
+    let copied;
+    Object.defineProperty(frame.contentWindow.navigator, "clipboard", {
+      value: { writeText: async (text) => { copied = text; } },
+    });
+    get("copy-output").click();
+    check(copied.split("Next").length === 5001, "Export all cells");
+    get("copy-link").click();
+    get("base-url").value = "https://example.org/edited";
+    await waitFor(() => copied.startsWith("http"), "Copy the example link");
+    const params = new URLSearchParams(new URL(copied).hash.slice(1));
+    check(params.get("base") === "https://example.org/", "Use the base URL from before compression");
+    result.textContent = "All playground checks passed.";
+  } catch (error) {
+    result.textContent = "Failed: " + error.message;
+    throw error;
+  }
+</script>

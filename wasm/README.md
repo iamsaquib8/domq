@@ -184,7 +184,7 @@ does.
 
 | Function | Returns |
 |---|---|
-| `mainContent(html)` | `MainContent \| undefined`: reader mode article body (`text`, `markdown`, `html`) |
+| `mainContent(html)` | `MainContent \| undefined`: reader mode article body (`text`, `markdown`, `html`) and its zero-based `nodeIndex` in the tree |
 | `metadata(html, baseUrl?)` | `Metadata`: title, description, canonical, language, OpenGraph, Twitter Cards, JSON-LD, feeds |
 | `links(html, baseUrl?)` | `Link[]`: resolved links (`url`, `text`, `href`) |
 | `resources(html, baseUrl?)` | `Resource[]`: embedded URLs (`url`, `attr`, `value`, `tag`) |

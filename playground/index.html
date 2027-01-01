@@ -18,7 +18,7 @@
     <div class="brand">
       <h1 class="wordmark"><span class="angle" aria-hidden="true">&lt;</span>domq<span class="angle" aria-hidden="true">&gt;</span></h1>
       <p class="pitch">Messy HTML in. Clean tree, text, Markdown, or JSON out.</p>
-      <p class="sub">A zero-dependency Rust parser with CSS selectors, running right here as a <span data-wasm-size>small</span> WebAssembly module. Nothing you paste leaves this page.</p>
+      <p class="sub">A zero-dependency Rust parser with CSS selectors, running right here as a <span data-wasm-size>small</span> WebAssembly module. Nothing you paste leaves this page. <!-- build-info --></p>
     </div>
     <nav class="links" aria-label="Project">
       <a class="star" href="https://github.com/iamsaquib8/domq">
@@ -78,10 +78,24 @@
           <button role="tab" id="tab-markdown" aria-controls="panel" data-tab="markdown">Markdown</button>
           <button role="tab" id="tab-json" aria-controls="panel" data-tab="json">JSON</button>
           <button role="tab" id="tab-html" aria-controls="panel" data-tab="html">HTML</button>
+          <button role="tab" id="tab-reader" aria-controls="panel" data-tab="reader">Reader</button>
+          <button role="tab" id="tab-metadata" aria-controls="panel" data-tab="metadata">Metadata</button>
+          <button role="tab" id="tab-links" aria-controls="panel" data-tab="links">Links</button>
+          <button role="tab" id="tab-resources" aria-controls="panel" data-tab="resources">Resources</button>
+          <button role="tab" id="tab-chunks" aria-controls="panel" data-tab="chunks">Chunks</button>
+          <button role="tab" id="tab-tables" aria-controls="panel" data-tab="tables">Tables</button>
         </div>
       </div>
       <div class="panel-tools" id="panel-tools">
         <p class="panel-caption" id="panel-caption"></p>
+        <label class="extract-control" id="url-tools" hidden>Base URL
+          <input id="base-url" type="url" placeholder="https://example.org/" spellcheck="false" autocomplete="off">
+        </label>
+        <div class="extract-control" id="chunk-tools" hidden>
+          <label for="chunk-budget">Characters</label>
+          <input type="range" id="chunk-budget" min="100" max="4000" step="100" value="1500">
+          <output for="chunk-budget" id="budget-value">1500</output>
+        </div>
         <div class="scope" id="scope" role="radiogroup" aria-label="Convert" hidden>
           <label><input type="radio" name="scope" value="matches" checked> Matches</label>
           <label><input type="radio" name="scope" value="document"> Whole document</label>
@@ -114,7 +128,7 @@
     </div>
     <div class="share">
       <button type="button" class="primary" id="copy-link">Copy link to this example</button>
-      <p class="share-note" id="share-note" aria-live="polite">The link holds your HTML, selector and tab.</p>
+      <p class="share-note" id="share-note" aria-live="polite">The link includes your HTML, selector and output settings.</p>
     </div>
   </footer>
 

@@ -101,6 +101,7 @@ assert.ok(mc);
 assert.ok(mc.text.includes("Understanding domq"));
 assert.ok(mc.markdown.includes("# Understanding domq"));
 assert.ok(mc.html.includes("class=\"post\""));
+assert.equal(mc.nodeIndex, selectFirst(articleHtml, ".post").nodeIndex);
 assert.equal(mainContent("<nav><a href='/'>Only Nav</a></nav>"), undefined);
 
 const metaHtml = `<html lang="en"><head><title>Title</title><meta name="description" content="Desc"><link rel="canonical" href="sub/doc"><script type="application/ld+json">{"@type":"Blog"}</script></head></html>`;

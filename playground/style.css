@@ -376,21 +376,25 @@ button {
 
 /* --- output --------------------------------------------------------------- */
 
-.output-bar { padding-bottom: 0; align-items: flex-end; }
-
+.output-bar { container-type: inline-size; }
 .tabs {
-  display: flex;
-  gap: 0.15rem;
-  overflow-x: auto;
-  scrollbar-width: none;
-  margin-bottom: -1px;
+  display: grid;
+  grid-template-columns: repeat(6, auto);
+  width: 100%;
+  gap: 0.25rem;
+  font-size: var(--step-0);
+}
+@container (max-width: 32rem) {
+  .tabs { grid-template-columns: repeat(4, auto); }
+}
+@container (max-width: 23rem) {
+  .tabs { grid-template-columns: repeat(3, auto); }
 }
 .tabs [role="tab"] {
   background: transparent;
   border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  padding: 0.45rem 0.8rem 0.5rem;
+  border-radius: var(--radius-sm);
+  padding: 0.3rem 0.35rem;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -400,7 +404,7 @@ button {
   font-weight: 600;
   background: var(--pane);
   border-color: var(--rule);
-  box-shadow: inset 0 2px 0 var(--match-dot);
+  box-shadow: inset 0 -2px 0 var(--match-dot);
 }
 .tabs [role="tab"]:focus-visible { outline-offset: -2px; }
 .count {
@@ -473,6 +477,35 @@ button {
   padding: 0.25rem 0.55rem;
 }
 .suggestions button:hover { border-color: var(--match-dot); }
+
+/* Extraction controls and previews */
+.extract-control { display: inline-flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; min-width: 0; }
+.extract-control input { min-width: 0; max-width: 100%; accent-color: var(--match-dot); }
+#base-url {
+  padding: 0.25rem 0.5rem;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-sm);
+  font: var(--step-0) var(--code);
+}
+#budget-value { min-width: 4ch; font-variant-numeric: tabular-nums; }
+.extract { border-collapse: collapse; width: 100%; font-size: var(--step-0); }
+.extract + .extract { margin-top: 1.2rem; }
+.extract caption { text-align: left; color: var(--muted); padding-bottom: 0.4rem; }
+.extract th, .extract td {
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.extract th { background: var(--paper); }
+.extract td { font-family: var(--code); }
+.extract.metadata td:first-child { width: 1%; white-space: nowrap; }
+.panel > .quiet + .code { margin-top: 0.8rem; }
+.match-head.match-name { overflow-wrap: anywhere; }
 
 /* Matches */
 .matches { list-style: none; margin: 0; padding: 0; }
@@ -612,14 +645,6 @@ button {
 
 @media (max-width: 520px) {
   :root { --step-3: 1.2rem; --step-4: 1.5rem; }
-  /* Six tabs don't fit in a row: wrap them as pills instead of scrolling. */
-  .output-bar { padding-bottom: 0.5rem; }
-  .tabs { flex-wrap: wrap; margin-bottom: 0; gap: 0.25rem; }
-  .tabs [role="tab"] { padding: 0.3rem 0.6rem; border-radius: var(--radius-sm); }
-  .tabs [role="tab"][aria-selected="true"] {
-    border-bottom: 1px solid var(--rule);
-    box-shadow: inset 0 -2px 0 var(--match-dot);
-  }
   .masthead { padding-top: 1.1rem; }
   .presets-label { display: none; }
   .panel { padding: 0.75rem 0.75rem 1.25rem; }

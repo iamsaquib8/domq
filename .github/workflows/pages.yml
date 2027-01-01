@@ -58,6 +58,9 @@ jobs:
         run: |
           mkdir -p _site
           cp -R playground/. _site/
+          # Identify the deployed wasm build, which may be ahead of npm.
+          version=$(awk -F'"' '/^version = / { print $2; exit }' wasm/Cargo.toml)
+          sed "s/<!-- build-info -->/domq-wasm $version ($(git rev-parse --short HEAD))/" playground/index.html > _site/index.html
           # An absolute path: mdBook 0.5 resolves --dest-dir against the
           # current directory, not the book, so ../_site/docs landed outside
           # the workspace and the guide was never deployed.
