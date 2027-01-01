@@ -3,16 +3,16 @@ name = "domq"
 version = "0.7.0"
 edition = "2024"
 rust-version = "1.88"
-authors = ["iamsaquib8 <saquibulhassan6@gmail.com>"]
+authors = ["iamsaquib8"]
 description = "Tiny, zero-dependency, forgiving HTML parser: turn messy real-world HTML into a clean DOM tree (and JSON). WASM-first, no_std-friendly."
 repository = "https://github.com/iamsaquib8/domq"
-homepage = "https://github.com/iamsaquib8/domq"
+homepage = "https://iamsaquib8.github.io/domq/docs/"
 documentation = "https://docs.rs/domq"
 readme = "README.md"
 license = "MIT"
 keywords = ["html", "parser", "css-selector", "markdown", "wasm"]
 categories = ["parser-implementations", "wasm", "web-programming", "no-std"]
-exclude = ["/.github", "/benchmarks", "/fuzz", "/wasm", "/cli", "/derive", "/python", "/packaging", "/playground", "/docs/launch", "/conformance"]
+include = ["/src", "/tests", "/examples", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [lib]
 name = "domq"

@@ -74,7 +74,7 @@ const HIERARCHICAL: &[char] = &['\\', '/', '>', '»'];
 /// The weights were chosen on the development split of the WCXB benchmark:
 /// there, pages scoring 0.5 or more were extracted with a mean word F1 of
 /// 0.84, and pages below 0.5 with 0.39 (0.87 and 0.47 on the held-out test
-/// split). `docs/reader-quality.md` has the numbers by score band.
+/// split). `docs/reader-mode.md` has the numbers by score band.
 ///
 /// # Reasons
 ///

@@ -15,8 +15,11 @@ body:
       options:
         - Rust library (scraping / extraction)
         - CLI (shell pipelines)
+        - MCP server (AI agents)
+        - Lint (`domq lint`)
         - LLM / RAG pipeline (text or Markdown output)
         - JavaScript / WASM (browser, edge, Node, Deno, Bun)
+        - Python
         - Something else
     validations:
       required: true

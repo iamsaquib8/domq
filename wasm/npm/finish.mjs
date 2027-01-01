@@ -75,6 +75,8 @@ const own = (name) => [
 ordered.files = [...new Set([...(manifest.files ?? []), ...own(""), ...own("extract/"), "LICENSE"])];
 // node.js instantiates the module when imported: never tree-shake it away.
 ordered.sideEffects = [...new Set([...(manifest.sideEffects ?? []), "./node.js", "./extract/node.js"])];
+ordered.bugs = manifest.bugs ?? { url: "https://github.com/iamsaquib8/domq/issues" };
+ordered.engines = manifest.engines ?? { node: ">=20.19.0" };
 
 // The extraction API: what the core build must not declare in its types, and
 // the extract build must. Functions and methods are found by `name(`, types by

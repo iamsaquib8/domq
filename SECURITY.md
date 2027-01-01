@@ -61,11 +61,11 @@ crate. If you need to clean untrusted HTML, use
 
 ## Reporting
 
-Please report privately, not in a public issue:
-
-1. Preferred: GitHub's **[Report a vulnerability](https://github.com/iamsaquib8/domq/security/advisories/new)**
-   form (Security tab → Advisories).
-2. Or email the maintainer at the address in `Cargo.toml` (`authors`).
+Please report privately, not in a public issue, using GitHub's
+**[Report a vulnerability](https://github.com/iamsaquib8/domq/security/advisories/new)**
+form (Security tab → Advisories). If that form is not available, open a
+minimal public issue stating only that you need a private contact channel — do
+not post exploit details or reproducer inputs publicly.
 
 Include the input that triggers the problem (attach it as a file if it's large
 or binary), the version, and the target (native, wasm, CLI). You'll get an

@@ -185,10 +185,8 @@ jobs:
       # must come with the regenerated report, so the diff shows it.
       - name: docs/conformance.md is up to date
         run: cargo run --release --manifest-path conformance/Cargo.toml -- --check docs/conformance.md
-      - name: docs/reader-mode.md is up to date
-        run: cargo run --release --manifest-path conformance/Cargo.toml --bin reader -- --check docs/reader-mode.md
-      - name: docs/reader-quality.md is up to date (AEB, WCXB)
-        run: cargo run --release --manifest-path conformance/Cargo.toml --bin quality -- --check docs/reader-quality.md
+      - name: docs/reader-mode.md is up to date (AEB, WCXB, Readability agreement)
+        run: cargo run --release --manifest-path conformance/Cargo.toml --bin quality -- --check docs/reader-mode.md
 
   book:
     name: guide (mdBook build + examples)

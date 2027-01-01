@@ -4,7 +4,7 @@ version = "0.0.0"
 publish = false
 edition = "2024"
 default-run = "conformance"
-description = "Measures domq against external test suites: the HTML tree-construction tests (docs/conformance.md), Readability's pages (docs/reader-mode.md) and the AEB and WCXB extraction benchmarks (docs/reader-quality.md)."
+description = "Measures domq against external test suites: the HTML tree-construction tests (docs/conformance.md) and the reader-mode benchmarks and Readability agreement (docs/reader-mode.md)."
 
 # Independent crate (excluded from the main workspace), like benchmarks/ and
 # fuzz/. The empty `[workspace]` keeps cargo from looking further up.

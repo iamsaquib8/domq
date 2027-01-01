@@ -11,8 +11,8 @@ description = "Tiny, forgiving HTML parser written in Rust: CSS selectors, reada
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
-license-files = ["LICENSE-MIT"]
-authors = [{ name = "iamsaquib8", email = "saquibulhassan6@gmail.com" }]
+license-files = ["LICENSE"]
+authors = [{ name = "iamsaquib8" }]
 keywords = ["html", "parser", "css-selector", "markdown", "scraping", "llm", "rag"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -20,6 +20,10 @@ classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Rust",
     "Topic :: Internet :: WWW/HTTP :: Indexing/Search",
@@ -29,9 +33,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/iamsaquib8/domq"
+Homepage = "https://iamsaquib8.github.io/domq/docs/"
 Repository = "https://github.com/iamsaquib8/domq"
-Documentation = "https://github.com/iamsaquib8/domq/tree/main/python#readme"
+Documentation = "https://iamsaquib8.github.io/domq/docs/python.html"
 Changelog = "https://github.com/iamsaquib8/domq/blob/main/CHANGELOG.md"
 Issues = "https://github.com/iamsaquib8/domq/issues"
 
@@ -48,6 +52,22 @@ module-name = "domq._domq"
 python-source = "."
 profile = "release"
 strip = true
+exclude = [
+    ".github/**",
+    "benchmarks/**",
+    "book/**",
+    "changes/**",
+    "cli/**",
+    "conformance/**",
+    "derive/**",
+    "docs/**",
+    "fuzz/**",
+    "packaging/**",
+    "playground/**",
+    "scripts/**",
+    "wasm/**",
+    "ROADMAP.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -121,5 +121,11 @@ and push, then `brew update && brew upgrade iamsaquib8/tap/domq && domq --versio
   <https://pypi.org/project/domq/> show it, and that
   <https://iamsaquib8.github.io/domq/docs/> (the guide) and
   <https://iamsaquib8.github.io/domq/> (the playground) load.
-- Confirm the README badges render (CI / crates.io / docs.rs).
-- Then run the launch checklist (see the launch drafts handed over separately).
+- Confirm the README badges render (CI / crates.io / npm / PyPI / docs.rs).
+- Check that the GitHub repo About description and social preview image
+  (`docs/assets/social-preview.png`) are current, and that Discussions are open
+  for release feedback.
+- Verify deprecated pre-0.4 package names point to `domq` / `domq-cli` /
+  `domq-wasm` (`dom-tree-rs`, `domtree-cli`, `dom-tree-wasm`).
+- Post release announcements outside the repository (drafts are kept privately,
+  not checked into git).
