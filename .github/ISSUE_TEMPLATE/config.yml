@@ -3,6 +3,12 @@ contact_links:
   - name: Ask a question or show what you built
     url: https://github.com/iamsaquib8/domq/discussions
     about: Questions, ideas and show-and-tell go in Discussions, so issues stay actionable.
+  - name: Read the guide
+    url: https://iamsaquib8.github.io/domq/docs/
+    about: Recipes, CLI/MCP/API reference, and migration notes.
   - name: Try it in the browser
     url: https://iamsaquib8.github.io/domq/
     about: The live playground — paste HTML, try selectors, see text/Markdown/JSON output.
+  - name: Report a security vulnerability
+    url: https://github.com/iamsaquib8/domq/security/advisories/new
+    about: Private reporting for panics, DoS, or file-access bugs (see SECURITY.md).

@@ -15,7 +15,7 @@ now reads JSON-LD (published time 48.5% → 97.0% agreement with Readability.js)
 Bytes in with encoding detection reached Rust, the CLI, Python and
 JavaScript, and the npm package splits into a core and an optional
 `domq-wasm/extract` module. Parsing, outline, Markdown and query time got
-several linear-time and allocation fixes ([docs/reader-quality.md](docs/reader-quality.md),
+several linear-time and allocation fixes ([docs/reader-mode.md](docs/reader-mode.md),
 [docs/conformance.md](docs/conformance.md)). The reports regenerate in CI on
 every PR.
 The [guide](https://iamsaquib8.github.io/domq/docs/) covers every surface. See
@@ -250,7 +250,7 @@ people rely on.
       `main_content()` on the Zyte/ScrapingHub article-extraction benchmark
       (AEB, 181 pages, MIT) and WCXB (2,008 pages in 7 page types,
       CC-BY-4.0), scored like their own `evaluate.py` (verified to match) and
-      checked in CI ([docs/reader-quality.md](docs/reader-quality.md)):
+      checked in CI ([docs/reader-mode.md](docs/reader-mode.md)):
       **AEB 0.898**, **WCXB 0.738 dev / 0.803 test** at first (0.747 dev
       after the `<noscript>` fix below), ~1–3 ms/page, next to
       the published scores (rs-trafilatura 0.970 / 0.859, Readability.js
@@ -269,7 +269,7 @@ people rely on.
 - [x] **S** `ai` An output-stability policy for `to_text`, `to_markdown` and
       chunks: output changes only in minor releases, under an "Output changes"
       heading in the changelog, so re-embedding an index is planned rather
-      than a surprise ([README](./README.md#output-stability); 0.5.0's
+      than a surprise ([output stability](https://iamsaquib8.github.io/domq/docs/install.html); 0.5.0's
       changes are listed that way in hindsight).
 
 ## 0.5.x — "Agents that don't pay for markup"
@@ -615,7 +615,7 @@ good first issues; each lands in whichever release is next.
 
 **Tracking:** epic [#260](https://github.com/iamsaquib8/domq/issues/260).
 
-- [ ] **S** `shell` Several inputs in one run (`-f` repeatable, globs), with
+- [x] **S** `shell` Several inputs in one run (`-f` repeatable, globs), with
       grep-style `FILE:` prefixes and a `file` field in `--jsonl`; batch output
       with `-o DIR --keep-dirs --parallel N` and `--deduplicate`. ([#26](https://github.com/iamsaquib8/domq/issues/26))
 - [x] **S** `shell` `--exit-status`: exit 1 when nothing matches, for
@@ -634,7 +634,7 @@ good first issues; each lands in whichever release is next.
       page. ([#227](https://github.com/iamsaquib8/domq/issues/227))
 - [ ] **S** `rust` Cookbook: fetching with `reqwest` / `ureq`, and parsing
       pages in parallel with rayon. ([#28](https://github.com/iamsaquib8/domq/issues/28))
-- [ ] **S** A counting-allocator test, so the allocations-per-parse budget is
+- [x] **S** A counting-allocator test, so the allocations-per-parse budget is
       enforced in CI. ([#27](https://github.com/iamsaquib8/domq/issues/27))
 - [ ] **S** Release automation: one command bumps every version in lock-step
       (crate, CLI, wasm, Python) and drafts the changelog; the release workflow
@@ -653,7 +653,7 @@ good first issues; each lands in whichever release is next.
       `src`, `srcset`, `poster`, `action`, `data-src`, CSS `url()` and meta
       refresh; `rewrite_urls(|u| …)`; `strip_tracking_params()`; CLI
       `--absolute` for HTML output. ([#229](https://github.com/iamsaquib8/domq/issues/229))
-- [ ] **S** `rust` `py` Text matchers: `:has-text()`, `:only-text`,
+- [x] **S** `rust` `py` Text matchers: `:has-text()`, `:only-text`,
       case-insensitive `:contains("x" i)`, and `NodeRef::own_text()` (direct
       text only), as dom_query and selectolax have. ([#24](https://github.com/iamsaquib8/domq/issues/24))
 - [ ] **S** `rust` Editing conveniences: `replace_with_html`, `remove_attrs` /
@@ -773,224 +773,16 @@ Ideas we like but haven't committed to. Prototypes and use-cases welcome.
 
 ## Shipped
 
-### 0.7.0 — 2026-11-07 · "Correct trees, Markdown built for models"
+Release details live in [CHANGELOG.md](./CHANGELOG.md).
 
-Details in the [changelog](./CHANGELOG.md#070--2026-11-07).
-
-- [x] Trees closer to a browser's on real pages: end tags stop at scope
-      boundaries, mismatched heading end tags, no nested links, the newline
-      after `<pre>`, a stray `<` in text, non-ASCII tag names, script
-      double-escaping and `<div =x>`. 61.8% → 65.3% of the html5lib tests
-      match a browser's tree structure; 0 panics.
-- [x] Reader mode widens a winner that holds under a tenth of the page's text
-      (WCXB 0.747 → 0.792 dev, 0.803 → 0.830 test; AEB 0.898 → 0.900).
-- [x] Markdown that renders as written: block syntax across nodes, nested
-      ordered lists, links in chunks and the links footer, table spans and
-      character references in URLs.
-- [x] Metadata from JSON-LD (published time agreement 48.5% → 97.0%).
-- [x] Bytes in with encoding detection in Rust, the CLI, Python and
-      JavaScript (`parse_bytes`, `decode`); UTF-8 rescue for rare invalid
-      sequences.
-- [x] The npm package is two modules, the core and `domq-wasm/extract`, with
-      a size gate on each (58,468 B and 79,534 B gzipped).
-- [x] Linear-time fixes for the outline, `*-of-type`, `:has(> x)`, reference
-      links, `derive` selectors and Python `links()`, and faster tag-name
-      matching in the parser.
-- [x] CLI and MCP fixes from the audits (#143–#152, #159); a guide organised
-      by task with use-case recipes and API references for JavaScript and
-      Python.
-
-### 0.6.0 — 2026-11-03 · "Where people are"
-
-Details in the [changelog](./CHANGELOG.md#060--2026-11-03).
-
-- [x] Python and JavaScript: reader mode, metadata, links and resources,
-      RAG chunks, tables and CSV, `resolve_url`; reusable `Selector` objects
-      and a page outline in Python.
-- [x] `MarkdownOptions` / `to_markdown_with()`: link style (inline,
-      reference, links footer), images (keep, alt, drop), dropping `data:`
-      URIs and a base URL, in Rust, the CLI, MCP and Python.
-- [x] A page outline for agents: `Dom::outline()`, `domq --outline` and an
-      MCP `outline` tool, with roles, accessible names, refs and selectors.
-- [x] Reader mode on human-labelled benchmarks (AEB, WCXB) and a real-page
-      parsing benchmark next to astral-html, `tl` and `scraper`.
-- [x] `<noscript>` content shown when it holds the page; `--exit-status`.
-
-### 0.5.0 — 2026-10-25 · "Trust, measured"
-
-Details in the [changelog](./CHANGELOG.md#050--2026-10-25).
-
-- [x] `domq mcp`: an MCP server over stdio with nine read-only tools
-      (markdown, text, select, extract, chunks, links, metadata, tables, lint)
-      on HTML the agent provides; MCP 2026-07-28 and the handshake-based
-      revisions back to 2024-11-05; zero dependencies.
-- [x] A conformance report: the 1,959 html5lib tree-construction tests (now
-      in web-platform-tests), 0 panics, tracked in CI
-      ([docs/conformance.md](docs/conformance.md)).
-- [x] Spec-aligned recovery where it's cheap: scoped implicit closes
-      (`<li><a>One<li>`, `<td><b>x<td>`, `<p><b>x<div>`), character references
-      without `;`, browser comment recovery, the other raw-text elements and
-      `<plaintext>`, stray `</p>`, `</br>`, `<image>`. Same structure as a
-      browser 55.5% → 61.8%; character references 100%.
-- [x] A reader-mode benchmark against Readability's 130 pages
-      ([docs/reader-mode.md](docs/reader-mode.md)) and tuning with it: 91.9% →
-      95.2% F1 agreement (whole page: 82.1%); hidden elements left out of
-      `to_text` / `to_markdown`.
-- [x] [The guide](https://iamsaquib8.github.io/domq/docs/): install, quick
-      start, cookbook, CLI / selector / MCP references, and migration guides
-      from htmlq, scraper, BeautifulSoup and cheerio, with tested examples.
-
-### 0.4.0 — 2026-10-22 · "Declarative scraping"
-
-Details in the [changelog](./CHANGELOG.md#040--2026-10-22).
-
-- [x] **One name everywhere:** the crate `domq`, the CLI `domq-cli` (binary
-      `domq`), the npm package `domq-wasm`, the PyPI package and import
-      `domq`, and `brew install iamsaquib8/tap/domq`.
-- [x] `#[derive(FromHtml)]` in the optional companion crate `domq-derive`
-      (the core stays zero-dependency): declarative extraction into structs
-      with `select`, `attr`, `html`, `markdown`, `default`, `with`, `Option<T>`,
-      `Vec<T>`, nested and generic structs, compile-time diagnostics, and
-      errors that name the field path and selector that failed.
-- [x] Python `domq.extract` / `extract_all`: the same extraction into
-      dataclasses with `Annotated[T, Select(...)]`, with the same error paths
-      and messages as Rust.
-- [x] MSRV 1.88, Python 3.11+; `to_text()` / `to_markdown()` called *on* a
-      hidden element return its content.
-
-### 0.3.0 — 2026-10-21 · "One-line scraping"
-
-Everything below shipped in 0.3.0 (what was planned as phases 0.3–0.7, plus
-distribution and two rounds of review fixes). Details in the
-[changelog](./CHANGELOG.md).
-
-<details>
-<summary>Everything in 0.3.0</summary>
-
-**Selectors** (the `query` feature, now on by default)
-
-- [x] `+` / `~` sibling combinators.
-- [x] Attribute operators `^=` `$=` `*=` `~=` `|=` with the `i` / `s` flags;
-      HTML's case-insensitive enumerated attributes (`type`, `method`, …).
-- [x] Structural pseudo-classes: `:first-child`, `:last-child`, `:only-child`,
-      `:nth-child(An+B [of S])`, `:nth-last-child`, `:first-of-type`,
-      `:last-of-type`, `:only-of-type`, `:nth-of-type`, `:nth-last-of-type`,
-      `:empty`, `:root`, `:scope`.
-- [x] Logical pseudo-classes: `:not()`, `:is()`, `:where()`, `:has()` with
-      relative selectors.
-- [x] `:checked`, `:disabled`, `:enabled`, CSS escapes (`.md\:flex`), and the
-      non-standard `:contains("text")`, clearly labelled.
-- [x] `Selector::parse` / `FromStr` with positioned errors; `select` accepts
-      `&str` or a compiled `&Selector`.
-- [x] Scoped queries: `NodeRef::select`, `select_first`, `matches`, `closest`;
-      `Dom::select_first`.
-- [x] Linear-time matching: per-query memo for `:nth-*`, sibling and ancestor
-      searches; bounded memo memory; scoped queries pay only for what they walk.
-
-**Getting content out**
-
-- [x] `to_text()`: readable text (blocks become lines, whitespace collapsed,
-      `<head>`/`<script>`/`<style>`/`<title>` dropped).
-- [x] `to_markdown()`: zero-dependency CommonMark + GFM (headings, emphasis,
-      links, images, nested lists, `<li value>`/`<ol reversed>`, code blocks
-      with languages, quotes, tables).
-- [x] `inner_html()`, `outer_html()`, `next_element_sibling()`,
-      `prev_element_sibling()`.
-- [x] Windows-1252 remapping for numeric references `&#128;`–`&#159;`.
-
-**Edit and point**
-
-- [x] Editing: `remove`, `set_attr`, `remove_attr`, `set_text`, `rename`,
-      `create_element` / `create_text`, `append_child`, `insert_before`,
-      `wrap` / `unwrap`, `append_html` / `prepend_html` /
-      `insert_html_before` / `insert_html_after`. No cycles; document order is
-      kept after every edit; `is_detached()`.
-- [x] Source spans: `NodeRef::source_range()` and `domq::line_col()`.
-- [x] Top-level nodes linked as siblings (`li + li` works on fragments).
-- [x] More WHATWG optional-tag rules: the full `<p>`-closing list, headings,
-      unclosed `<head>`, ruby, `<hr>` in `<select>`, captions / `colgroup` / `col`.
-- [x] `entities-full` feature: all 2,125 WHATWG named references (default: the
-      178 most common).
-
-**Fast and lean**
-
-- [x] One attribute arena per document; 52-byte nodes; no per-tag allocations
-      (~20 allocations per parse); unused arena capacity released after parsing.
-- [x] Word-at-a-time byte scanning; optional `simd` feature (`memchr`).
-- [x] Parsing 25–37% faster on markup and 69% on prose, ahead of `tl` on large
-      documents.
-- [x] `domq::events()`: streaming parse events with the same recovery as
-      the tree builder.
-- [x] Benchmarks against `tl`, `scraper` and `html5ever`, a memory report, and a
-      weekly benchmark workflow.
-- [x] Differential fuzzing against html5ever on the supported subset.
-- [x] Borrowed-tree mode evaluated and declined (see above).
-
-**Structure and data**
-
-- [x] `Dom::main_content()`: deterministic reader-mode heuristic.
-- [x] `to_markdown_chunks()`: heading-aware RAG chunks with heading paths.
-- [x] `Dom::links()` / `resources()` / `base_url()`, honouring `<base href>`
-      (but not inside `<template>`).
-- [x] `Dom::metadata()`: title, description, canonical, lang, OpenGraph,
-      Twitter cards, JSON-LD and feeds.
-- [x] `NodeRef::table_rows()` with colspan/rowspan expanded; `domq::to_csv`.
-- [x] `domq::resolve_url` / `resolve_srcset`: RFC 3986, HTML `srcset` rules,
-      and browsers' backslash handling.
-
-**CLI: `domq`** (htmlq-compatible: `-a -t -p -w -r -b -B -f -o`)
-
-- [x] Output: `--markdown`, `--json`, `--jsonl`, `--csv`, `--count`, `--first`,
-      pretty HTML; conflicting formats are a usage error.
-- [x] `-e NAME=SELECTOR[@attr][[]]` structured extraction, scoped per match.
-- [x] `--main` reader mode, `--links`, `--meta`, `--remove-nodes`, `--base`.
-- [x] Encoding detection (BOM, `<meta charset>`, UTF-8, Windows-1252) and
-      `--encoding`.
-- [x] `domq lint`: alt text, empty links and buttons, duplicate ids, heading
-      order and parse errors, as `file:line:col` or JSON, with CI exit codes.
-
-**JavaScript, Python and the browser**
-
-- [x] The npm package (`dom-tree-wasm` in 0.3.0, `domq-wasm` from 0.4.0): `parse`, `select`, `selectFirst`, `toText`,
-      `toMarkdown`, `toHtml`, `errors`, and a parse-once `Document`; full
-      TypeScript types; works in Node with no setup; ~41 KB gzipped.
-- [x] Playground: <https://iamsaquib8.github.io/domq/>.
-- [x] `domq` on PyPI (`import domq`): abi3 wheels for 5 platforms,
-      typed stubs, the GIL released on large inputs.
-
-**Distribution**
-
-- [x] crates.io: `domq` and `domq-cli`.
-- [x] Release binaries for Linux x86_64/arm64, macOS Intel/Apple Silicon and
-      Windows, with `SHA256SUMS`; `cargo binstall domq-cli`.
-- [x] WASI build (`domq.wasm`, runs under wasmtime).
-- [x] Homebrew: `brew install iamsaquib8/tap/domq`.
-- [x] npm and PyPI publishing from CI with trusted publishing (no stored
-      tokens; npm with provenance).
-
-**Quality and hardening**
-
-- [x] `Dom::errors()` no longer flags valid HTML (a bare `&`, optional end
-      tags); positions point at the problem.
-- [x] Two independent reviews. All findings fixed: quadratic paths (tag-name
-      hash collisions, scoped queries, `append_html`, chunk paths, nested tables,
-      CLI `--links`/`-e`), markup injection through edited content (raw-text
-      escaping, name validation), and URL/`<base>` edge cases.
-- [x] Never-panic proptests for selectors, output, editing and source spans;
-      fuzz targets for `parse`, `tokenize`, `select`, `markdown` and
-      `differential`; 100k-deep nesting tests.
-- [x] CI: tests (stable/beta), MSRV 1.85, `no_std`, clippy, fuzz smoke, wasm
-      size gate, zero-dependency gate, Python, WASI, Pages, release.
-- [x] Project: README redesign, `CODE_OF_CONDUCT.md`, `SECURITY.md`,
-      `docs/ARCHITECTURE.md`, issue/PR templates, dependabot, launch kit.
-
-</details>
-
-### 0.2 — 2026-06
-
-Never-panicking, error-tolerant parser; arena tree with O(1) traversal; a CSS
-subset; zero-dependency JSON; `to_html()`; `no_std + alloc`; WASM bindings;
-property tests, snapshot corpus, fuzzing and CI.
+| Release | Date | Summary |
+|---|---|---|
+| [0.7.0](./CHANGELOG.md#070--2026-11-07) | 2026-11-07 | Correct trees (65.3% html5lib structure), Markdown for models, JSON-LD metadata, bytes/encoding detection across Rust/CLI/Python/JS, split `domq-wasm/extract`, linear-time fixes |
+| [0.6.0](./CHANGELOG.md#060--2026-11-03) | 2026-11-03 | Python/JS parity (reader mode, metadata, links, chunks, tables), `MarkdownOptions`, page outline, AEB/WCXB benchmarks, `<noscript>` recovery, `--exit-status` |
+| [0.5.0](./CHANGELOG.md#050--2026-10-25) | 2026-10-25 | `domq mcp` server, html5lib conformance report, scoped recovery fixes, Readability agreement report, mdBook guide |
+| [0.4.0](./CHANGELOG.md#040--2026-10-22) | 2026-10-22 | Unified `domq` name across crates/npm/PyPI/Homebrew, `#[derive(FromHtml)]`, Python dataclass extraction, MSRV 1.88 |
+| [0.3.0](./CHANGELOG.md#030--2026-10-21) | 2026-10-21 | Full CSS selector suite, `to_text`/`to_markdown`, editing + source spans, arena speedups, streaming events, extraction helpers, `domq` CLI + lint, npm/PyPI/WASI/Homebrew |
+| [0.2.0](./CHANGELOG.md#020--2026-06-23) | 2026-06-23 | Never-panicking parser, arena tree, CSS subset, JSON, `to_html`, `no_std + alloc`, WASM bindings, proptest/fuzz/CI |
 
 ## Have an idea?
 

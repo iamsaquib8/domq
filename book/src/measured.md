@@ -23,7 +23,7 @@ content, …) and explains the gaps that are there by design.
 
 ## How well reader mode finds the article
 
-[docs/reader-quality.md](https://github.com/iamsaquib8/domq/blob/main/docs/reader-quality.md)
+[docs/reader-mode.md](https://github.com/iamsaquib8/domq/blob/main/docs/reader-mode.md)
 scores `main_content()` against **human-labelled ground truth** on the two
 public benchmarks other extractors publish: the Zyte/ScrapingHub article
 extraction benchmark (AEB, 181 articles) and WCXB (2,008 pages in seven page
@@ -32,9 +32,9 @@ published scores of trafilatura, Readability.js, dom_smoothie and others.
 Today: **0.900 F1 on AEB** and **0.793 / 0.832 on WCXB** (dev / test), at a
 few milliseconds per page.
 
-[docs/reader-mode.md](https://github.com/iamsaquib8/domq/blob/main/docs/reader-mode.md)
-measures something else: *agreement* with Readability (Firefox's reader view)
-on Readability's own 130 test pages, plus `metadata()` field by field.
+The same report also includes a separate **Agreement with Readability** section
+comparing `main_content()` and `metadata()` against Firefox's reader view on
+Readability's own 130 test pages.
 
 ## Run them yourself
 

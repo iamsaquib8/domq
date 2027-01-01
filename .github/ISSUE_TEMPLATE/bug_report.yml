@@ -7,6 +7,20 @@ body:
       value: |
         Thanks for reporting! The single most useful thing is a **small HTML input** that shows the problem.
         A panic or stack overflow on *any* input is always a bug — please include the input.
+        For security vulnerabilities (DoS, file-access bugs, or private disclosure), use [private vulnerability reporting](https://github.com/iamsaquib8/domq/security/advisories/new) instead.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - Rust library (`domq` / `domq-derive`)
+        - CLI (`domq`)
+        - MCP server (`domq mcp` / `domq serve`)
+        - JavaScript / WASM (`domq-wasm`)
+        - Python (`domq`)
+        - Playground (browser)
+    validations:
+      required: true
   - type: textarea
     id: input
     attributes:
@@ -19,8 +33,7 @@ body:
     id: code
     attributes:
       label: Code or command
-      description: e.g. `dom.select("a[href]")`, `domq -a href 'a'`, or the JS call.
-      render: rust
+      description: e.g. `dom.select("a[href]")`, `domq -a href 'a'`, JS/Python call, or MCP tool call.
   - type: textarea
     id: expected
     attributes:
@@ -37,5 +50,13 @@ body:
     id: version
     attributes:
       label: Version
-      description: crate / CLI / npm version, and where it ran (native, wasm, browser, Workers…)
-      placeholder: domq 0.7.0, native
+      description: Check with `domq --version` (CLI/MCP), `python -c "import domq; print(domq.__version__)"` (Python), `npm ls domq-wasm` (JS), or `Cargo.toml` (Rust).
+      placeholder: 0.7.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Runtime / OS
+      description: e.g. macOS arm64 / rustc 1.88, Linux x86_64 / Python 3.12, Node 22, Cloudflare Workers, Chrome…
+      placeholder: Linux x86_64, Node 22

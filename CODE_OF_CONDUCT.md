@@ -11,8 +11,9 @@ project space.
 ## Reporting
 
 If someone's behaviour makes you uncomfortable, contact the maintainer
-privately at the email address listed in `Cargo.toml` (`authors`). Reports are
-handled confidentially. The maintainer may remove, edit, or reject comments,
-commits, issues, and other contributions that break this code of conduct, and
-may temporarily or permanently ban a contributor for repeated or serious
-violations, following the Contributor Covenant's enforcement guidelines.
+(`@iamsaquib8`) privately — see [`.github/SUPPORT.md`](.github/SUPPORT.md) for
+the reporting path. Reports are handled confidentially. The maintainer may
+remove, edit, or reject comments, commits, issues, and other contributions that
+break this code of conduct, and may temporarily or permanently ban a contributor
+for repeated or serious violations, following the Contributor Covenant's
+enforcement guidelines.
