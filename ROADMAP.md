@@ -101,7 +101,7 @@ Numbers we hold ourselves to (✅ = enforced in CI):
 | stack use on deeply nested input | **bounded** ✅ 100k-deep tests | bounded |
 | super-linear time on adversarial input | **none** — every fix gets a timing test | none known |
 | clean debug build of the library | **< 1 s** (M-series) | 0.55 s |
-| allocations per parse | **O(1)**, not O(nodes) | ~20 |
+| allocations per parse | **O(1)** ✅ [< 40 on the five input shapes](tests/allocations.rs) | ~20 |
 | MSRV | **Rust 1.88** ✅ (raised only in minor releases, to versions ≥ ~6 months old) | 1.88 |
 | HTML → Markdown time | to be published (0.9), against mdream and htmd on the same pages | not measured |
 | CLI binary size, wheel size | to be set (0.9) | ~0.9 MB CLI (Apple Silicon) |
